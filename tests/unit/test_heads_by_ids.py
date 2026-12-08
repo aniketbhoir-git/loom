@@ -109,11 +109,13 @@ async def test_a_batch_of_ids_is_two_statements_answered_by_the_id_given() -> No
     }
 
 
-async def test_an_id_under_two_keys_answers_its_newer_head() -> None:
+@pytest.mark.parametrize("newer_first", [True, False])
+async def test_an_id_under_two_keys_answers_its_newer_head(newer_first: bool) -> None:
     (mid,) = _ids(1)
-    ch = _Memory([_row(mid, "old", 4), _row(mid, "restored", 2, session_id="s")])
+    rows = [_row(mid, "newer", 4), _row(mid, "older", 2, session_id="s")]
+    ch = _Memory(rows if newer_first else rows[::-1])
     heads = await reads.heads_by_ids("o", "n", [mid], ch=ch)
-    assert heads[mid].memory_key == "old"
+    assert (heads[mid].memory_key, heads[mid].version) == ("newer", 4)
     assert not any("select_sequential_consistency" in sql for sql in ch.statements)
 
 

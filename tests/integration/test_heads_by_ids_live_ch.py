@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from server.core import pg
 from server.core.ch import get_client
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.store import reads
@@ -38,6 +39,8 @@ def _ids(n: int) -> list[str]:
 async def test_a_batch_answers_each_id_as_a_read_of_it_alone(
     ch_client: Any, ch: Any, strong: bool
 ) -> None:
+    if pg.enabled():
+        pytest.skip("exercises the ClickHouse authority")
     org = unique_org("headsids")
     revised, plain, deleted, replaced, other_session, elsewhere, taker = _ids(7)
     gone = datetime(2026, 1, 2)
@@ -87,3 +90,26 @@ async def test_a_batch_answers_each_id_as_a_read_of_it_alone(
             taker: ("-", "taken", 2),
         }
     )
+
+
+async def test_an_id_under_two_keys_answers_its_newer_head(ch_client: Any, ch: Any) -> None:
+    """A restore can leave one id under two keys; the batch answers the newer head, and
+    `get_by_id` one of the two."""
+    if pg.enabled():
+        pytest.skip("exercises the ClickHouse authority")
+    org = unique_org("headsids")
+    (mid,) = _ids(1)
+    ch_client.insert(
+        "loom.memory",
+        [
+            [org, "n", "a", "-", "-", "old", "semantic", "old", 4, mid, None],
+            [org, "n", "a", "-", "s", "restored", "semantic", "restored", 2, mid, None],
+        ],
+        column_names=_COLUMNS,
+    )
+    batch = await reads.heads_by_ids(org, "n", [mid], ch=ch, strong=True)
+    assert (batch[mid].memory_key, batch[mid].version) == ("old", 4)
+    alone = await reads.get_by_id(
+        mid, org=org, namespace="n", ch=ch, scope=WHOLE_NAMESPACE, strong=True
+    )
+    assert alone is not None and (alone.memory_key, alone.version) in {("old", 4), ("restored", 2)}

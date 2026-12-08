@@ -12,6 +12,7 @@ import pytest
 
 from server.memory.api.models_graph import MemoryLinkInput
 from server.memory.domain.edge_relations import CANONICAL_RELATIONS, canonical_link_relation
+from tests.unit.memory_store import heads_from
 
 
 @pytest.mark.parametrize(
@@ -161,14 +162,24 @@ def test_contradicts_against_a_superseded_memory_opens_nothing() -> None:
         return _memory("id-" + key)
 
     async def get_by_id(memory_id, **kw):
-        return SimpleNamespace(memory_id=memory_id, status="superseded")
+        status = "superseded" if memory_id == "id-b" else "active"
+        return SimpleNamespace(memory_id=memory_id, status=status, conflict_with=[])
+
+    written: list[list[str]] = []
+
+    async def write(org, ids, update, **kw):
+        written.append(list(ids))
+        return len(ids)
 
     with (
         patch.object(memory_repo, "get_by_key", get_by_key),
         patch.object(memory_repo, "get_by_id", get_by_id),
+        patch.object(memory_repo, "heads_by_ids", heads_from(get_by_id)),
+        patch.object(memory_repo, "write_versions_by_ids", write),
     ):
         out = _link(fake, relation="contradicts")
     assert out.linked is True and out.conflict_opened is False and len(fake.rows) == 1
+    assert written == []
 
 
 def test_conflict_marking_failure_keeps_the_edge() -> None:

@@ -1020,7 +1020,6 @@ async def mark_peers_conflicted(
     # below skips it); closing that would need the new row's write confirmed, and
     # a mark is best effort.
     heads = await memory_repo.heads_by_ids(org, namespace, peer_ids, strong=True)
-    peers = [heads.get(p) for p in peer_ids]
 
     def _peer_moved(row: Any) -> bool:
         """A peer the judgement no longer covers: retired, or revised or pinned since."""
@@ -1031,11 +1030,7 @@ async def mark_peers_conflicted(
         judged = peer_sha256.get(str(row.memory_id), "")
         return bool(row.pinned) or str(row.content_sha256 or "") != judged
 
-    live = [
-        p
-        for p, row in zip(peer_ids, peers, strict=True)
-        if row is not None and not _peer_moved(row)
-    ]
+    live = [p for p in peer_ids if (row := heads.get(p)) is not None and not _peer_moved(row)]
     # Strong: the row was just written (or revised under its own id), and a stale
     # read would rebuild the version before it at a higher one. A row retired since
     # (by a verdict reached since, or the resolver's) is left retired, and so are its
