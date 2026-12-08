@@ -824,9 +824,24 @@ async def test_a_replica_of_the_other_authority_refuses(
             _AuthorityCH({"authority": "postgres", "epoch": 1, "deployment_id": "d"})
         )
     _configure(monkeypatch, "postgres")
-    with pytest.raises(AuthorityMismatch, match="needs a migration"):
+    with pytest.raises(AuthorityMismatch, match="is `loom authority migrate`"):
         await _require_authority(
             _AuthorityCH({"authority": "clickhouse", "epoch": 1, "deployment_id": "d"})
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("configured", ["clickhouse", "postgres"])
+async def test_a_replica_refuses_a_move_in_progress_naming_how_to_end_it(
+    monkeypatch: pytest.MonkeyPatch, authority: dict[str, object], configured: str
+) -> None:
+    from server.core.pg import AuthorityMismatch
+    from server.core.pg_profile import _require_authority
+
+    _configure(monkeypatch, configured)
+    with pytest.raises(AuthorityMismatch, match="migrate --apply.*migrate --abort"):
+        await _require_authority(
+            _AuthorityCH({"authority": "migrating", "epoch": 2, "deployment_id": "d"})
         )
 
 
@@ -838,7 +853,7 @@ async def test_postgres_never_takes_over_a_clickhouse_that_holds_memory(
     from server.core.pg_profile import _require_authority
 
     _configure(monkeypatch, "postgres")
-    with pytest.raises(AuthorityMismatch, match="already holds memory"):
+    with pytest.raises(AuthorityMismatch, match="already holds memory.*authority migrate"):
         await _require_authority(_AuthorityCH(None, holds_memory=True))
     assert "row" not in authority
 

@@ -14653,6 +14653,225 @@
       }
      ]
     },
+    "authority": {
+     "prog": "loom authority",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": [
+        "authority_cmd"
+       ]
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help"
+       ]
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [],
+       "dest": "authority_cmd",
+       "action": "_SubParsersAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": "A...",
+       "type": null,
+       "required": true,
+       "help": null,
+       "metavar": null,
+       "subcommands": {
+        "migrate": {
+         "prog": "loom authority migrate",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.authority_migrate:_cmd_migrate"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "precopy",
+            "status",
+            "threads",
+            "loom_user",
+            "next_user",
+            "pg_capacity_gb"
+           ]
+          }
+         ],
+         "mutually_exclusive": [
+          {
+           "required": true,
+           "dests": [
+            "precopy",
+            "status"
+           ]
+          }
+         ],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--precopy"
+           ],
+           "dest": "precopy",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "copy every scope changed since its last copy into Postgres and verify it; online and repeatable, read-only on ClickHouse",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--status"
+           ],
+           "dest": "status",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print the scopes changed since their last copy and the window they predict",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--threads"
+           ],
+           "dest": "threads",
+           "action": "_StoreAction",
+           "default": 4,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "builtins:int",
+           "required": false,
+           "help": "ClickHouse max_threads for the fingerprint reads (default 4)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--loom-user"
+           ],
+           "dest": "loom_user",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the ClickHouse user the deployment writes as, which --apply fences (required with --precopy)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--next-user"
+           ],
+           "dest": "next_user",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the ClickHouse user the deployment starts on after the switch, with its password in LOOM_MIGRATE_NEXT_CH_PASSWORD (required with --precopy)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--pg-capacity-gb"
+           ],
+           "dest": "pg_capacity_gb",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "builtins:float",
+           "required": false,
+           "help": "the free space of the Postgres primary, in GB (required with --precopy)",
+           "metavar": null
+          }
+         ]
+        }
+       },
+       "aliases_of": {
+        "migrate": "loom authority migrate"
+       },
+       "choices_help": [
+        {
+         "dest": "migrate",
+         "help": "Move the memory authority from ClickHouse to Postgres. Run it under a ClickHouse user of its own, with the deployment's LOOM_PG_DSN.",
+         "metavar": "migrate"
+        }
+       ]
+      }
+     ]
+    },
     "router": {
      "prog": "loom router",
      "usage": null,
@@ -20362,6 +20581,7 @@
     "namespaces-gc": "loom namespaces-gc",
     "erasure-re-verify": "loom erasure-re-verify",
     "reconcile": "loom reconcile",
+    "authority": "loom authority",
     "router": "loom router",
     "cell": "loom cell",
     "tracker-probe": "loom tracker-probe",
@@ -20617,6 +20837,11 @@
      "dest": "reconcile",
      "help": "After a restore of ClickHouse or Postgres, run again in the restored store the erasures and redactions the other records past the restore point, and (after a ClickHouse restore) publish again every revision committed after it. Stop every server and worker first. Dry run by default.",
      "metavar": "reconcile"
+    },
+    {
+     "dest": "authority",
+     "help": "The deployment's memory authority.",
+     "metavar": "authority"
     },
     {
      "dest": "router",

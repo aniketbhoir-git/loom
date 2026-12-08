@@ -252,7 +252,19 @@ async def _recorded_matching(ch: Any, *, warn: bool = True) -> dict[str, Any] | 
     return recorded
 
 
+MIGRATING = (
+    "this deployment's memory authority is being moved to Postgres (`migrating`, epoch "
+    "{epoch}): finish with `loom authority migrate --apply`, or undo with "
+    "`loom authority migrate --abort`"
+)
+MOVE_IT = (
+    "moving it to Postgres is `loom authority migrate` (docs/architecture/authority-migration.md)"
+)
+
+
 def _other_authority(recorded: dict[str, Any]) -> AuthorityMismatch:
+    if recorded["authority"] == "migrating":
+        return AuthorityMismatch(MIGRATING.format(epoch=recorded["epoch"]))
     return AuthorityMismatch(
         f"this deployment's memory authority is {recorded['authority']} "
         f"(epoch {recorded['epoch']}); set LOOM_STORAGE_AUTHORITY to match"
@@ -270,15 +282,15 @@ async def _require_authority(ch: Any) -> None:
         return
     held = await _pg_record()
     if recorded is not None and recorded["authority"] != "postgres":
+        if recorded["authority"] == "migrating":
+            raise _other_authority(recorded)
         raise AuthorityMismatch(
-            "this ClickHouse holds memory under the ClickHouse authority; moving it to "
-            "Postgres needs a migration this build does not provide"
+            f"this ClickHouse holds memory under the ClickHouse authority; {MOVE_IT}"
         )
     if recorded is None:
         if await _ch_holds_memory(ch):
             raise AuthorityMismatch(
-                "this ClickHouse already holds memory under the ClickHouse authority; "
-                "moving it to Postgres needs a migration this build does not provide"
+                f"this ClickHouse already holds memory under the ClickHouse authority; {MOVE_IT}"
             )
         if held is None:
             # Postgres first: a boot cut off between the two completes the record next time.

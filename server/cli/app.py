@@ -11,6 +11,7 @@ from typing import Any
 
 from server.cli._apply import add_apply_flags
 from server.cli.access import _add_mint_token_parser, _add_revoke_token_parser, _cmd_claim_release
+from server.cli.authority_migrate import add_parser as _add_authority_parser
 from server.cli.cell import _add_cell_parser
 from server.cli.dispatch import run_parsed
 from server.cli.doctor import _DOCTOR_HELP, _add_doctor_flags, _cmd_doctor, _cmd_report, _version
@@ -314,6 +315,7 @@ _SUBCOMMAND_BUILDERS: tuple[Any, ...] = (
     _add_doctor_report_parsers,
     _add_namespace_hygiene_parsers,
     _add_reconcile_parser,
+    _add_authority_parser,
     _add_router_parser,
     _add_cell_parser,
     *_TRACKER_REGISTRARS,
