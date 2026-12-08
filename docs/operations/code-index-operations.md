@@ -748,6 +748,22 @@ memory the workers process has. The full index of such a tree takes about an hou
   `run_typescript_delta.sh`, `run_python_delta.sh`, `run_go_monorepo_delta.sh`,
   `scip_to_delta.py`; see its README).
 
+### Full-index disk pressure
+
+A full index needs more than `code_scip_min_free_disk_gb` GiB (default 5) free on both
+the checkout's filesystem and the scratch filesystem (`code_scip_work_dir`, or the system
+temporary directory when it is empty). The worker checks both before it moves the
+checkout, every `code_scip_disk_check_interval_s` seconds (default 0.5, at most 0.5)
+while it moves the checkout and runs the harness, and again before it applies the delta.
+A check at or below the reserve, or one that cannot read the free space, stops the run:
+the harness and its children are reaped through the repository job's cleanup, the
+temporary output is removed, and the last published index and `scip_commit` stay as
+they were. The tier's health record reads `disk`.
+
+The check samples free space; it does not reserve it. Leave room above the reserve for
+the index output, the checkout and anything else writing to the same filesystems: the
+per-file size limit of a repository job does not bound the total size of compiler shards.
+
 ### Repository-job sandbox
 
 **Build-based tiers execute repository code.** The C/C++ tier runs the repository's own
