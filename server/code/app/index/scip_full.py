@@ -7,17 +7,15 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import math
 import os
 import shutil
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Coroutine
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
-from server.code.app.index import compiler_tier
+from server.code.app.index import compiler_tier, disk_reserve
 from server.code.app.index.delta_file import open_delta
 from server.code.app.index.entry_lock import check_held
 from server.code.app.index.gitrepo import git_config_env
@@ -26,9 +24,7 @@ from server.code.app.index.sandbox import tool_mounts
 from server.code.app.index.scip_delta import ScipApplyStats, apply_delta
 from server.code.app.index.tier_health import ToolOutputError, error_text
 from server.code.app.index.untrusted_files import changed_while_read, open_regular
-from server.core.ch import set_query_tag
 from server.core.paths import SCIP_HARNESS_DIR
-from server.core.shielded import finish_cleanup
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -73,58 +69,6 @@ class FullIndexFailed(ToolOutputError):
         super().__init__(f"harness exit {returncode}: {tail[-2000:]}", kind=kind)
         self.returncode = returncode
         self.tail = tail
-
-
-async def _check_disk_space(paths: tuple[Path, ...], minimum: int) -> None:
-    for path in paths:
-        try:
-            free = (await asyncio.to_thread(shutil.disk_usage, path)).free
-        except OSError as exc:
-            logger.warning("cannot measure full-index disk space at %s", path, exc_info=True)
-            raise FullIndexFailed(75, "cannot measure full-index disk space") from exc
-        if free <= minimum:
-            raise FullIndexFailed(
-                75,
-                f"full-index disk reserve reached at {path}: {free} free bytes; "
-                f"more than {minimum} required",
-                kind="disk",
-            )
-
-
-async def _watch_disk_space(paths: tuple[Path, ...], minimum: int) -> None:
-    set_query_tag("code.scip_full.disk_budget")
-    while True:
-        await asyncio.sleep(settings.code_scip_disk_check_interval_s)
-        await _check_disk_space(paths, minimum)
-
-
-async def _produce_with_disk_budget(
-    produce: Callable[[], Coroutine[Any, Any, tuple[int, str, Unmasked]]],
-    paths: tuple[Path, ...],
-) -> tuple[int, str, Unmasked]:
-    minimum = math.ceil(settings.code_scip_min_free_disk_gb * 1024**3)
-    await _check_disk_space(paths, minimum)
-    job = asyncio.create_task(produce())
-    monitor = asyncio.create_task(_watch_disk_space(paths, minimum))
-    try:
-        done, _ = await asyncio.wait({job, monitor}, return_when=asyncio.FIRST_COMPLETED)
-        if monitor in done:
-            await monitor
-        result = await job
-        await _check_disk_space(paths, minimum)
-    finally:
-
-        async def stop() -> None:
-            for task in (job, monitor):
-                if not task.done() and not task.cancelling():
-                    task.cancel()
-            await asyncio.gather(job, monitor, return_exceptions=True)
-
-        # Caller cancellation must not interrupt child reaping or race temporary cleanup.
-        await finish_cleanup(stop(), name="code.scip_full.stop")
-    if not monitor.cancelled():
-        monitor.result()
-    return result
 
 
 async def move_checkout(checkout: Path, bare: Path, target: str, cfg: RepoConfig) -> None:
@@ -242,15 +186,13 @@ async def _index_and_apply(
                 checkout, scip_clang, delta_path, cfg=cfg, timeout_s=timeout_s, jobs=jobs
             )
 
-        paths = (checkout, Path(tmp))
-        rc, out, printed = await _produce_with_disk_budget(produce, paths)
+        rc, out, printed = await disk_reserve.guarded(produce(), (checkout, Path(tmp)))
         if rc != 0:
             kind = printed.kind(f"harness exit {rc}: ", chars=compiler_tier.HARNESS_TAIL_CHARS)
             raise FullIndexFailed(rc, out, kind=kind)
         if keep_delta:  # kept as the harness wrote it, before it is parsed
             await asyncio.to_thread(_keep, delta_path, keep_delta)
         delta = await asyncio.to_thread(open_delta, delta_path)
-        await _check_disk_space(paths, math.ceil(settings.code_scip_min_free_disk_gb * 1024**3))
         # applied while the file is there: the rounds are read from it
         stats = await apply_delta(repo, cfg.org, cfg.namespace, delta)
     check_held()

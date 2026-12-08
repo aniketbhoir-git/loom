@@ -153,7 +153,7 @@ def _scip_full_paths(args: argparse.Namespace, cfg: Any) -> tuple[Path, Path, Pa
 
 async def _scip_full_locked(args: argparse.Namespace, org: str, ns: str, cfg: Any) -> int:
     """One entry's full compiler-tier run; the caller holds the entry lock."""
-    from server.code.app.index import scip_full, tier_health
+    from server.code.app.index import disk_reserve, scip_full, tier_health
     from server.code.app.index.compiler_tier import SANDBOX_REQUIRED_SKIP, unsandboxed_skip
     from server.code.app.index.entry_lock import EntryLockLost
     from server.code.store.index import CodeRepo
@@ -197,6 +197,10 @@ async def _scip_full_locked(args: argparse.Namespace, org: str, ns: str, cfg: An
         _write_tail(e.tail)
         print(f"harness failed (exit {e.returncode})", file=sys.stderr)
         _note(head=git_head[:12], harness_exit=e.returncode)
+        return 1
+    except disk_reserve.DiskReserveReached as e:
+        await tier_health.record(repo, org, ns, "clang_full", e)
+        print(f"stopped: {e}", file=sys.stderr)
         return 1
     except EntryLockLost:
         raise  # the entry is another host's now: no further write

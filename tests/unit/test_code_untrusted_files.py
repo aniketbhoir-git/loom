@@ -18,7 +18,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
-from server.code.app.index import scip_full, untrusted_files
+from server.code.app.index import disk_reserve, scip_full, untrusted_files
 from server.code.app.index import typescript_dependencies as deps
 from server.code.app.index.delta_file import open_delta
 from server.code.app.index.output_mask import Unmasked
@@ -579,7 +579,7 @@ def _clang_host(monkeypatch, tmp_path: Path) -> None:
 @pytest.fixture
 def _full_index_space(monkeypatch):
     # These file-validation cases need a known filesystem input to reach the delta.
-    monkeypatch.setattr(scip_full.shutil, "disk_usage", lambda path: SimpleNamespace(free=2**60))
+    monkeypatch.setattr(disk_reserve.shutil, "disk_usage", lambda path: SimpleNamespace(free=2**60))
 
 
 @pytest.mark.asyncio
