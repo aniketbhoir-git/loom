@@ -22,7 +22,7 @@ from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.scip_delta import ScipApplyStats
 from server.code.workers import crossref, scip_full
 from server.settings import settings
-from tests.unit.code_fixtures import repo_config
+from tests.unit.code_fixtures import ample_disk_space, repo_config
 
 
 @pytest.fixture(autouse=True)
@@ -36,7 +36,7 @@ def _lock_dir(monkeypatch, tmp_path):
 
 @pytest.fixture(autouse=True)
 def _ample_free_space(monkeypatch):
-    monkeypatch.setattr(disk_reserve.shutil, "disk_usage", lambda path: SimpleNamespace(free=2**60))
+    ample_disk_space(monkeypatch)
 
 
 def _cfg(tmp_path: Path, ns: str) -> Any:

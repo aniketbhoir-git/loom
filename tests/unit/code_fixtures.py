@@ -169,3 +169,13 @@ def grows_linearly(run: Callable[[int], object], small: int, big: int) -> None:
         return time.perf_counter() - t0
 
     assert_linear(cost, small, big, floor=0.05)
+
+
+def ample_disk_space(monkeypatch: Any) -> None:
+    """Report far more free space than the code-index disk reserve to every
+    `shutil.disk_usage` call, so a full index reaches its harness on any host."""
+    from types import SimpleNamespace
+
+    from server.code.app.index import disk_reserve
+
+    monkeypatch.setattr(disk_reserve.shutil, "disk_usage", lambda path: SimpleNamespace(free=2**60))
