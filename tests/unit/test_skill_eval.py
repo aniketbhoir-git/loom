@@ -330,6 +330,8 @@ class FakeLoom:
             [],
             vbytes,
         )
+        # The replay's namespace is far under the scan ceiling.
+        add("namespace_over_scan_ceiling", "info", 0, 0.0, [])
 
         crit = sum(1 for f in findings if f["severity"] == "critical")
         warn = sum(1 for f in findings if f["severity"] == "warning")

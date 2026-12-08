@@ -26,7 +26,7 @@ from server.memory.api.models_crud import (
     MemorySetInput,
     MemorySetOutput,
 )
-from server.memory.app import blacklist_guard, pg_admission
+from server.memory.app import blacklist_guard, pg_admission, scan_ceiling
 from server.memory.app import provenance as app_provenance
 from server.memory.app.reused_vectors import ReusedVectors
 from server.memory.app.set_commit import (
@@ -202,6 +202,8 @@ async def handle_memory_set(
     advisories = value_shape_advisories(input.value, input.memory_type)
     if advisories:
         out.advisories = [*out.advisories, *advisories]
+    if not input.dry_run:
+        scan_ceiling.flag_write(input.org, input.namespace)
     return out
 
 

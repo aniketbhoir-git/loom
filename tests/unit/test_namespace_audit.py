@@ -70,6 +70,7 @@ M_HASHKEY = "match(memory_key, {hash_key_re:String})"
 M_COORD = "hasAny(splitByChar('/', lower(m.memory_key))"
 M_EPI = "length(value) > {episodic_chars:UInt32}"
 M_VER = "FROM loom.memory_versions FINAL"
+M_SCAN = "AS vector_rows"
 # The one read after the checks: the live revision of every sampled row.
 M_CITE = "toString(memory_id) AS id, version, sensitivity"
 M_VALUE = "IN {keys:Array(Tuple(String, String, String, String))}"
@@ -142,7 +143,7 @@ async def test_empty_namespace_lists_every_check_as_info_and_is_healthy(
     out, ch = await _run(monkeypatch, {})
     assert out.healthy is True and (out.criticals, out.warnings) == (0, 0)
     assert [f.code for f in out.findings] == list(na.FINDING_CODES)
-    assert len(out.findings) == 13 and out.infos == 13
+    assert len(out.findings) == 14 and out.infos == 14
     assert all(f.count == 0 and f.share == 0.0 and f.samples == [] for f in out.findings)
     assert out.skipped == []
     assert out.window_seconds == 7 * 86400 and out.summary.get_search_ratio == 0.0
@@ -151,11 +152,15 @@ async def test_empty_namespace_lists_every_check_as_info_and_is_healthy(
     assert all(p["org"] == "o" and p["ns"] == "ns" and p["win"] == 7 * 86400 for p in ch.params)
     # the embed clip is the constant memory.set embeds by, not a literal
     assert all(p["clip"] == na.EXCERPT_LIMIT for p in ch.params) and "1200" not in "".join(ch.sqls)
-    # the ledger reads are bounded by the window; the value reads are FINAL-scoped
+    # the ledger reads are bounded by the window; the value reads are FINAL-scoped, but the
+    # scan ceiling's count, which counts the rows the vector scan reads
     assert all("INTERVAL {win:UInt32} SECOND" in s for s in ch.sqls if "agent_events" in s)
     assert all(
-        "FINAL" in s for s in ch.sqls if "FROM loom.memory " in s or "loom.memory_embeddings" in s
+        "FINAL" in s
+        for s in ch.sqls
+        if ("FROM loom.memory " in s or "loom.memory_embeddings" in s) and M_SCAN not in s
     )
+    assert sum(M_SCAN in s and "FINAL" not in s for s in ch.sqls) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -596,7 +601,7 @@ def test_no_check_reads_query_text() -> None:
 
 def test_every_finding_has_text_and_a_recipe_or_op_remedy() -> None:
     remedies = ("memory.", "working_memory", "knowledge.upsert", "context.offload", "guides/")
-    assert set(na._TEXT) == set(na.FINDING_CODES) and len(na.FINDING_CODES) == 13
+    assert set(na._TEXT) == set(na.FINDING_CODES) and len(na.FINDING_CODES) == 14
     for code, (detail, remedy) in na._TEXT.items():
         assert detail.endswith(".") and len(detail) > 40, code
         assert any(r in remedy for r in remedies), code
@@ -1789,3 +1794,27 @@ async def test_a_postgres_down_at_the_citation_read_leaves_the_findings_uncited(
     assert f.count == 3 and f.evidence == []
     assert "evidence" in out.coverage.rules_skipped and not out.coverage.complete
     assert "evidence: PostgresUnavailableError" in out.skipped
+
+
+# ---------------------------------------------------------------------------
+# namespace_over_scan_ceiling — the vector rows against the live ceiling.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_scan_ceiling_warns_past_the_setting_and_counts_the_rows_past_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "namespace_scan_ceiling_rows", 1000)
+    out, _ = await _run(monkeypatch, {M_SCAN: {"vector_rows": 1250}})
+    f = _finding(out, "namespace_over_scan_ceiling")
+    assert (f.severity, f.count, f.population, f.share) == ("warning", 250, 1250, 0.2)
+    assert f.kind == "system_state" and f.samples == [] and out.healthy
+
+    at, _ = await _run(monkeypatch, {M_SCAN: {"vector_rows": 1000}})
+    assert _finding(at, "namespace_over_scan_ceiling").severity == "info"
+    monkeypatch.setattr(settings, "namespace_scan_ceiling_rows", 0)  # off
+    off, _ = await _run(monkeypatch, {M_SCAN: {"vector_rows": 10**9}})
+    assert _finding(off, "namespace_over_scan_ceiling").count == 0

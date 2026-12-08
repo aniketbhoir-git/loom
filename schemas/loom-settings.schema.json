@@ -5632,6 +5632,12 @@
           "type": "number",
           "description": "Cosine floor: hits below it are dropped as noise (ANN always returns top_k). The backstop when rerank is bypassed or fails."
         },
+        "memory_search_org_vector_slots": {
+          "default": 32,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Memory searches one org may have scanning vectors at once, across the deployment: each process takes its share (divided by replicas × web workers, at least 1), and a search past it answers 429 RATE_LIMITED. 0 = no cap."
+        },
         "memory_search_page_ttl_s": {
           "default": 1800,
           "minimum": 1,
@@ -6094,6 +6100,18 @@
           "minimum": 0,
           "type": "integer",
           "description": "Largest value (bytes) namespace.audit, namespace.validate, memory.inspect and curator.status read to cite a row's content hash; a larger row gets none. 0 = no hash."
+        },
+        "namespace_scan_ceiling_rows": {
+          "default": 1000000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Rows of a namespace's vectors past which its exact vector scan is slower than search is sized for: a memory.set into it notes `namespace_over_scan_ceiling` on `degraded` and namespace.audit reports the finding. A flag, not a bound. 0 = off."
+        },
+        "namespace_scan_size_ttl_s": {
+          "default": 300,
+          "exclusiveMinimum": 0,
+          "type": "integer",
+          "description": "Seconds a namespace's vector row count is kept per process for that flag."
         },
         "namespace_taxonomy_ttl_s": {
           "default": 300.0,

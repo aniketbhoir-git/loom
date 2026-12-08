@@ -430,6 +430,30 @@ grows with namespace size. Quantized codes shrink the scan where the codec can b
 ([gated settings](clickhouse.md#gated-clickhouse-settings)).
 Details are in [ClickHouse](clickhouse.md#vector-storage).
 
+### Search cost per tenant
+
+With no vector index a search costs the size of the namespaces it reads, so one org can
+take the vector scans every other org waits on. Two bounds keep that cost per tenant
+(`server/core/tenant_slots.py`, `server/memory/app/scan_ceiling.py`):
+
+- **Vector-scan slots.** An org has at most `LOOM_MEMORY_SEARCH_ORG_VECTOR_SLOTS` memory
+  searches scanning vectors at once across the deployment (default 32, 0 = no cap). Each
+  process takes its share, divided by replicas × web workers as the org's in-flight
+  requests are (`LOOM_TENANT_MAX_CONCURRENT_REQUESTS`), at least one. A search past it
+  answers 429 `RATE_LIMITED` with `Retry-After: 1` before its vector legs start. A request
+  holds one slot however often it re-enters the search (a fallback, a re-read, a
+  sub-query), so a search never refuses itself.
+- **Scope-size flag.** Past `LOOM_NAMESPACE_SCAN_CEILING_ROWS` vector rows in one
+  namespace (default 1,000,000, the first ceiling the
+  [scale measurements](../benchmarks/results.md#memory-at-scale) name, where a search and
+  every write's conflict check read about 0.6 GB), a `memory.set` into it carries
+  `search: namespace_over_scan_ceiling` on `degraded`, and `namespace.audit` reports the
+  finding `namespace_over_scan_ceiling` with the rows past the ceiling. It is a flag, not
+  a bound: the write is stored. The write never waits for the count: each process keeps
+  it for `LOOM_NAMESPACE_SCAN_SIZE_TTL_S` (300 s) and counts again beside a write that
+  finds it missing or expired, so the first writes after a start or an expiry carry no
+  flag.
+
 ### Measuring
 
 This page states no latency or throughput numbers; they depend on the ClickHouse

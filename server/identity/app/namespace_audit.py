@@ -9,7 +9,7 @@ table consistent and recall useless. Each of those facts is derivable from `loom
 `loom.agent_events` with SQL; this op says it, so the namespace owner can run it and the
 optimize skill can act on it.
 
-Thirteen checks, each one read over existing tables scoped to (org, namespace).
+Fourteen checks, each one read over existing tables scoped to (org, namespace).
 No mutation, no new storage. A check that fails to run is reported in
 `skipped` and the rest still return. Samples carry keys and counts only,
 never a value. Under Postgres the checks start once ClickHouse holds what the
@@ -274,6 +274,13 @@ _TEXT: dict[str, tuple[str, str]] = {
         "Rewrite less — revise the claim, not the blob; documents that change belong in "
         "`knowledge.upsert`, checkpoints in `context.offload`.",
     ),
+    "namespace_over_scan_ceiling": (
+        "Vector rows past the namespace's scan ceiling (`namespace_scan_ceiling_rows`): "
+        "every search and every write's conflict check scans all of them, so both slow as "
+        "the namespace grows; the count is the rows past the ceiling.",
+        "Send new writes to narrower namespaces (one per project, team or user), and "
+        "retire what is no longer read with `memory.delete`.",
+    ),
 }
 
 FINDING_CODES: tuple[str, ...] = tuple(_TEXT)
@@ -443,6 +450,14 @@ _CONTRACT: dict[str, RuleContract] = {
             "A fact that really changes often leaves a long history that is not waste, and a "
             "row whose tags are edited over and over stores a copy each time that is not "
             "counted."
+        ),
+    ),
+    "namespace_over_scan_ceiling": RuleContract(
+        "system_state",
+        1,
+        exceptions=(
+            "Tombstoned vectors are not counted; a version not yet merged away is, as the "
+            "scan reads it. 0 in the setting turns the check off."
         ),
     ),
 }
@@ -1022,6 +1037,25 @@ class _Audit:
             bytes_=total_bytes,
             population=total,
             samples_complete=self.listed_all(rows),
+        )
+
+    async def namespace_over_scan_ceiling(self) -> None:
+        # Without FINAL: what the exact vector scan reads, as the write's flag counts it
+        # (`memory.store.embeddings.namespace_vector_rows`).
+        r = await self.one(
+            f"SELECT count() AS vector_rows FROM loom.memory_embeddings "
+            f"WHERE {_SCOPE} AND tombstoned_at IS NULL"
+        )
+        rows = int(r.get("vector_rows") or 0)
+        ceiling = int(settings.namespace_scan_ceiling_rows)
+        past = max(0, rows - ceiling) if ceiling > 0 else 0
+        self.add(
+            "namespace_over_scan_ceiling",
+            "warning" if past else "info",
+            past,
+            _share(past, rows),
+            [],
+            population=rows,
         )
 
 

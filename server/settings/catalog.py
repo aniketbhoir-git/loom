@@ -3395,6 +3395,12 @@ class MemorySettings(BaseModel):
     # most `memory_namespace_health_failure_ttl_s`). 0 disables the summary and its pack
     # section.
     namespace_health_ttl_seconds: int = 3600
+    # Rows of a namespace's vectors past which its exact vector scan is slower than search
+    # is sized for: a memory.set into it notes `namespace_over_scan_ceiling` on `degraded`
+    # and namespace.audit reports the finding. A flag, not a bound. 0 = off.
+    namespace_scan_ceiling_rows: Annotated[int, LIVE] = Field(default=1_000_000, ge=0)
+    # Seconds a namespace's vector row count is kept per process for that flag.
+    namespace_scan_size_ttl_s: Annotated[int, LIVE] = Field(default=300, gt=0)
     # Label-propagation communities over the entity co-occurrence graph, per
     # namespace, into loom.entity_communities (read by namespace.taxonomy and
     # graph-mode expansion). A CPU pass over every namespace's edges.
@@ -4148,6 +4154,10 @@ class MemorySearchSettings(BaseModel):
     # namespace visibility, not the caller's role; scoped tokens use their
     # priority order instead.
     memory_search_private_first_stop_similarity: Annotated[float, LIVE] = 0.30
+    # Memory searches one org may have scanning vectors at once, across the deployment:
+    # each process takes its share (divided by replicas × web workers, at least 1), and a
+    # search past it answers 429 RATE_LIMITED. 0 = no cap.
+    memory_search_org_vector_slots: Annotated[int, LIVE] = Field(default=32, ge=0)
 
     # Tier waterfall stop: a per-tier best similarity at or above this stops
     # the search before lower-priority tiers. A control cutoff, not a return
