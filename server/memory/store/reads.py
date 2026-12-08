@@ -470,7 +470,7 @@ async def get_by_id(
 # The identity keys any version of each id was written under, read without FINAL for
 # the reason `get_by_id` gives.
 _LOCATE_IDS_SQL = """
-        SELECT DISTINCT toString(memory_id) AS id, agent, user_id, session_id, memory_key
+        SELECT DISTINCT agent, user_id, session_id, memory_key
         FROM loom.memory
         WHERE memory_id IN {ids:Array(UUID)}
           AND org = {org:String} AND namespace = {ns:String}

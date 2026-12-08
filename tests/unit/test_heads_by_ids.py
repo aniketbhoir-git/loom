@@ -51,14 +51,14 @@ class _Memory:
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[dict]:
         self.statements.append(sql)
         p = params or {}
-        if "SELECT DISTINCT toString(memory_id) AS id" in sql:
+        if "SELECT DISTINCT agent, user_id, session_id, memory_key" in sql:
             ids = set(p["ids"])
             located = {
-                (r["memory_id"], *(r[c] for c in _COLUMNS))
+                tuple(r[c] for c in _COLUMNS)
                 for r in self.rows
                 if r["memory_id"] in ids and (r["org"], r["namespace"]) == (p["org"], p["ns"])
             }
-            return [dict(zip(("id", *_COLUMNS), t, strict=True)) for t in sorted(located)]
+            return [dict(zip(_COLUMNS, t, strict=True)) for t in sorted(located)]
         if "FROM loom.memory FINAL" in sql and "keys" in p:
             keys = {tuple(k) for k in p["keys"]}
             heads: dict[Any, dict[str, Any]] = {}
@@ -117,11 +117,16 @@ async def test_an_id_under_two_keys_answers_its_newer_head() -> None:
     assert not any("select_sequential_consistency" in sql for sql in ch.statements)
 
 
-async def test_no_id_to_read_sends_nothing() -> None:
+async def test_no_uuid_to_read_sends_no_statement() -> None:
     ch = _Memory([])
     assert await reads.heads_by_ids("o", "n", ["", "x"], ch=ch, strong=True) == {}
+    assert ch.statements == []
+
+
+async def test_ids_that_locate_no_key_send_only_the_locating_read() -> None:
+    ch = _Memory([])
     assert await reads.heads_by_ids("o", "n", _ids(3), ch=ch) == {}
-    assert len(ch.statements) == 1  # the locating read; no key to read heads of
+    assert len(ch.statements) == 1
 
 
 async def test_writing_versions_of_ten_rows_reads_them_in_two_statements(
