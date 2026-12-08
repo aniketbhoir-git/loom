@@ -175,6 +175,43 @@ async def test_hold_gives_the_outer_request_its_scans_back() -> None:
     assert tenant_slots._REQUEST_SCANS.get() is None
 
 
+async def test_a_nested_request_ended_elsewhere_leaves_the_outer_one_counting() -> None:
+    """A streamed tool call ends its `hold` in another context, so this context still
+    sees its ended counter: the scans here count on the outer request again."""
+    with tenant_slots.hold("acme"):
+        inner = tenant_slots.hold("acme")
+        inner.__enter__()
+
+        async def end_elsewhere() -> None:
+            inner.__exit__(None, None, None)
+
+        await asyncio.create_task(end_elsewhere())
+        with tenant_slots.vector_scan("acme"):
+            assert tenant_slots._VECTOR_SCANS == {"acme": 1}
+
+
+def test_a_requests_scan_of_another_org_takes_that_orgs_slot() -> None:
+    with tenant_slots.hold("acme"), tenant_slots.vector_scan("acme"):
+        tenant_slots._VECTOR_SCANS["beta"] = 2  # beta's share is in use
+        with pytest.raises(RateLimitedError), tenant_slots.vector_scan("beta"):
+            pass
+        assert tenant_slots._VECTOR_SCANS == {"acme": 1, "beta": 2}
+
+
+def test_a_cap_change_mid_request_keeps_the_slot_until_its_last_scan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with tenant_slots.hold("acme"):
+        first = tenant_slots.vector_scan("acme")
+        first.__enter__()
+        monkeypatch.setattr(settings, "memory_search_org_vector_slots", 0)
+        with tenant_slots.vector_scan("acme"):
+            monkeypatch.setattr(settings, "memory_search_org_vector_slots", 2)
+            first.__exit__(None, None, None)
+            assert tenant_slots._VECTOR_SCANS == {"acme": 1}  # the second still scans
+        assert tenant_slots._VECTOR_SCANS == {}
+
+
 def test_a_failing_scan_releases_its_slot() -> None:
     with tenant_slots.hold("acme"):
         for _ in range(3):
@@ -327,48 +364,6 @@ async def test_memory_search_past_the_share_answers_429_before_any_vector_scan(
     assert env.search_queries
 
 
-async def test_a_writes_read_of_the_rows_it_may_restate_is_not_refused(
-    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """`memory.set_from_messages` reads the stored rows a fact may restate or forget; a
-    refusal there would store a duplicate, so the read runs outside the count, as a
-    write's conflict check does."""
-    from server.memory.app import handlers
-
-    monkeypatch.setattr(handlers, "get_embedder", lambda: SimpleNamespace(model_name="m"))
-    identity = SimpleNamespace(org="o", namespace="ns", agent="a", user_id="-")
-    tenant_slots._VECTOR_SCANS["o"] = 2  # the org's share is in use
-    with tenant_slots.hold("o"):
-        assert await handlers.nearest_existing_rows(identity, "q", 5, query_vec=[0.1]) == []
-        assert tenant_slots._REQUEST_SCANS.get() is not None  # the request's count is back
-    assert env.slots_held == [{"o": 2}] and tenant_slots._VECTOR_SCANS == {"o": 2}
-
-
-async def test_a_failing_fact_leg_stops_its_sibling_legs(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The slot goes back when `vector_search` ends, so no leg may scan on after it."""
-    from server.memory.app.retrieval import search as retrieval_search
-
-    stopped = asyncio.Event()
-
-    async def failing() -> list[Any]:
-        await asyncio.sleep(0)
-        raise RuntimeError("fact leg failed")
-
-    async def slow_sibling() -> list[Any]:
-        try:
-            await asyncio.Event().wait()
-        finally:
-            stopped.set()
-        return []
-
-    q = SimpleNamespace()
-    monkeypatch.setattr(retrieval_search, "_plane_enabled", lambda q, plane: plane == "chunk")
-    monkeypatch.setattr(retrieval_search, "_search_memory_chunks", lambda *a, **k: slow_sibling())
-    with pytest.raises(RuntimeError, match="fact leg failed"):
-        await retrieval_search._gather_legs(None, q, {}, failing())
-    assert stopped.is_set()
-
-
 async def test_the_derived_probes_scan_on_the_requests_slot() -> None:
     """The current-state leg and the temporal-diff operand probe read memory vectors
     beside the legs; each takes the slot, and a refusal fails it open as any error."""
@@ -469,7 +464,9 @@ async def test_a_writes_read_of_the_rows_it_may_restate_is_not_counted(
     assert held == [{"o": 2}]
 
 
-async def test_a_failing_fact_leg_stops_the_legs_beside_it() -> None:
+async def test_a_failing_fact_leg_stops_the_legs_beside_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The fact leg fails: the chunk, lexical and record legs beside it are cancelled
     before the slot goes back, so no scan runs on uncounted."""
     from server.memory.app.retrieval import search as retrieval_search
@@ -499,10 +496,9 @@ async def test_a_failing_fact_leg_stops_the_legs_beside_it() -> None:
         search_mode="semantic",
         execution_planes=("fact", "chunk"),
     )
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(retrieval_search, "_search_memory_chunks", chunks)
-        with pytest.raises(RuntimeError, match="fact leg failed"):
-            await retrieval_search._gather_legs(None, q, {}, failing())  # type: ignore[arg-type]
+    monkeypatch.setattr(retrieval_search, "_search_memory_chunks", chunks)
+    with pytest.raises(RuntimeError, match="fact leg failed"):
+        await retrieval_search._gather_legs(None, q, {}, failing())  # type: ignore[arg-type]
     assert stopped.is_set()
 
 
@@ -516,7 +512,7 @@ def counts(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The namespace's vector rows the flag's count reads, and the counts it made."""
     state: dict[str, Any] = {"rows": 0, "calls": 0, "fail": False}
 
-    async def count(org: str, namespace: str, *, ch: Any = None) -> int:
+    async def count(org: str, namespace: str, model: str, *, ch: Any = None) -> int:
         state["calls"] += 1
         if state["fail"]:
             raise RuntimeError("clickhouse down")
@@ -652,24 +648,43 @@ async def test_the_count_is_the_namespaces_live_vector_rows_every_version_includ
     from server.memory.store.embeddings import namespace_vector_rows
 
     ch = _Recorder()
-    await namespace_vector_rows("o", "n", ch=ch)
+    await namespace_vector_rows("o", "n", "m", ch=ch)
     assert "FINAL" not in ch.sql
     rows = [
-        ("o", "n", "a", 1, "NULL"),
-        ("o", "n", "a", 2, "NULL"),  # a version not merged away yet: the scan reads it
-        ("o", "n", "b", 1, "now()"),  # tombstoned
-        ("o", "other", "a", 1, "NULL"),
-        ("x", "n", "a", 1, "NULL"),
+        ("o", "n", "a", 1, "NULL", "m", 3072),
+        ("o", "n", "a", 2, "NULL", "m", 3072),  # a version not merged away yet: the scan reads it
+        ("o", "n", "b", 1, "now()", "m", 3072),  # tombstoned
+        ("o", "n", "a", 1, "NULL", "old", 3072),  # a re-embed's old model: not scanned
+        ("o", "n", "c", 1, "NULL", "m", 0),  # no vector yet: not scanned
+        ("o", "other", "a", 1, "NULL", "m", 3072),
+        ("x", "n", "a", 1, "NULL", "m", 3072),
     ]
     inserts = [
         "INSERT INTO loom.memory_embeddings (org, namespace, memory_key, version, "
-        "tombstoned_at, embedding, memory_key_embedding) "
-        f"SELECT '{o}', '{n}', '{k}', {v}, {t}, arrayWithConstant(3072, 0.5), "
+        "tombstoned_at, embedding_model, embedding_dim, embedding, memory_key_embedding) "
+        f"SELECT '{o}', '{n}', '{k}', {v}, {t}, '{m}', {d}, arrayWithConstant(3072, 0.5), "
         "arrayWithConstant(3072, 0.5)"
-        for o, n, k, v, t in rows
+        for o, n, k, v, t, m, d in rows
     ]
-    out = run([*EMBEDDINGS, *inserts], ch.sql, ch.params)
+    # no merge may fold the two versions into one before the count
+    stop = "SYSTEM STOP MERGES loom.memory_embeddings"
+    out = run([*EMBEDDINGS, stop, *inserts], ch.sql, ch.params)
     assert [int(r["vector_rows"]) for r in out] == [2]
+
+
+async def test_the_flag_counts_the_model_searches_embed_with(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[str] = []
+
+    async def count(org: str, namespace: str, model: str, *, ch: Any = None) -> int:
+        seen.append(model)
+        return 0
+
+    monkeypatch.setattr(scan_ceiling.embeddings, "namespace_vector_rows", count)
+    monkeypatch.setattr(scan_ceiling, "get_embedder", lambda: SimpleNamespace(model_name="cur"))
+    await scan_ceiling.vector_rows("o", "n")
+    assert seen == ["cur"]
 
 
 async def test_the_kept_counts_are_bounded(
@@ -684,6 +699,10 @@ async def test_the_kept_counts_are_bounded(
     clock.advance(1)
     await scan_ceiling.refresh("o", "c")  # a kept namespace counted again evicts none
     assert set(scan_ceiling._counts) == {("o", "b"), ("o", "c")}
+    clock.advance(1)
+    await scan_ceiling.refresh("o", "b")  # b is now the newer count, kept first in order
+    await scan_ceiling.refresh("o", "d")
+    assert set(scan_ceiling._counts) == {("o", "b"), ("o", "d")}  # the oldest count went
 
 
 async def test_the_counts_running_at_once_are_bounded(

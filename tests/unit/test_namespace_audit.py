@@ -163,7 +163,7 @@ async def test_empty_namespace_lists_every_check_as_info_and_is_healthy(
         for s in ch.sqls
         if ("FROM loom.memory " in s or "loom.memory_embeddings" in s) and M_SCAN not in s
     )
-    assert sum(M_SCAN in s and "FINAL" not in s for s in ch.sqls) == 1
+    assert sum(M_SCAN in s and "final" not in s.lower() for s in ch.sqls) == 1
 
 
 # ---------------------------------------------------------------------------

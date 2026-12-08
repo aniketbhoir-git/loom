@@ -1162,12 +1162,16 @@ async def live_vectors(
     return {key_in_namespace(r): list(r["embedding"]) for r in rows}
 
 
-async def namespace_vector_rows(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
-    """The rows of the namespace's vectors that are not tombstoned, counted without
-    `FINAL`: what its exact vector scan reads, a version not yet merged away included."""
+async def namespace_vector_rows(
+    org: str, namespace: str, model: str, *, ch: _CHClient | None = None
+) -> int:
+    """The namespace's rows of `model`'s vectors that are not tombstoned, counted without
+    `FINAL`: what its exact vector scan reads, a version not yet merged away included.
+    Another model's rows, left beside them by a re-embed, are not read and not counted."""
     row = await (ch or _default_client()).query_one(
         "SELECT count() AS vector_rows FROM loom.memory_embeddings "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL",
-        {"org": org, "ns": namespace},
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND embedding_model = {model:String} AND embedding_dim > 0 AND tombstoned_at IS NULL",
+        {"org": org, "ns": namespace, "model": model},
     )
     return int(row["vector_rows"]) if row else 0

@@ -24,6 +24,7 @@ import time
 from typing import Any
 
 from server.core.background import create_deferred_task
+from server.embedding import get_embedder
 from server.memory.store import embeddings
 from server.observability import degradations
 from server.settings import settings
@@ -48,8 +49,9 @@ def reset() -> None:
 
 
 async def vector_rows(org: str, namespace: str, *, ch: Any = None) -> int:
-    """The namespace's vector rows its exact scan reads (`namespace_vector_rows`)."""
-    return await embeddings.namespace_vector_rows(org, namespace, ch=ch)
+    """The namespace's vector rows its exact scan reads (`namespace_vector_rows`), of the
+    model searches embed with."""
+    return await embeddings.namespace_vector_rows(org, namespace, get_embedder().model_name, ch=ch)
 
 
 async def refresh(org: str, namespace: str) -> None:

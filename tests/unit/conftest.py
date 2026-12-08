@@ -100,19 +100,13 @@ def auth_account_lifecycle(monkeypatch):
 def _no_search_scope_state() -> Iterator[None]:
     """The scope-size flag keeps each namespace's vector count per process, and a write
     starts a count beside its answer; the vector-scan slots are counted per org. Each test
-    starts with none, and a count a write left running is cancelled."""
+    starts with none."""
     from server.core import tenant_slots
     from server.memory.app import scan_ceiling
 
     scan_ceiling.reset()
     tenant_slots._VECTOR_SCANS.clear()
     yield
-    for task in list(scan_ceiling._refreshing.values()):
-        task.cancel()
-        loop = task.get_loop()
-        if not loop.is_closed() and not loop.is_running():
-            # wait the cancelled count out, so no task outlives its test
-            loop.run_until_complete(asyncio.gather(task, return_exceptions=True))
     scan_ceiling.reset()
     tenant_slots._VECTOR_SCANS.clear()
 
