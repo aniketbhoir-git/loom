@@ -27,6 +27,10 @@ describe("failureSummary", () => {
     expect(kindWord("")).toBe("unclassified error");
     expect(kindWord("newer_kind")).toBe("newer_kind");
   });
+
+  it("reads a disk failure as low disk space, which also fits a stop at the reserve", () => {
+    expect(kindWord("disk")).toBe("low disk space");
+  });
 });
 
 describe("unavailableTiers", () => {

@@ -35,7 +35,8 @@ class DiskReserveReached(ToolOutputError):
 async def check(paths: tuple[Path, ...]) -> None:
     """Raise `DiskReserveReached` when any of `paths` has no more than the reserve free,
     or when its free space cannot be read (kind `unknown`)."""
-    reserve = math.ceil(settings.code_min_free_disk_gb * GIB)
+    reserve_gb = settings.code_min_free_disk_gb  # once: a live override may land mid-check
+    reserve = math.ceil(reserve_gb * GIB)
     for path in paths:
         try:
             free = (await asyncio.to_thread(shutil.disk_usage, path)).free
@@ -47,7 +48,7 @@ async def check(paths: tuple[Path, ...]) -> None:
         if free <= reserve:
             raise DiskReserveReached(
                 f"{math.floor(free / GIB * 10) / 10:.1f} GiB free at {path}, at or below the "
-                f"{settings.code_min_free_disk_gb:g} GiB reserve (LOOM_CODE_MIN_FREE_DISK_GB)"
+                f"{reserve_gb:g} GiB reserve (LOOM_CODE_MIN_FREE_DISK_GB)"
             )
 
 

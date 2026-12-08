@@ -767,6 +767,8 @@ async def test_scip_full_records_the_full_run(
         return type("Stats", (), {"model_dump": lambda self: {}})(), ""
 
     monkeypatch.setattr(scip_full, "full_index", full_index)
+    notes: dict[str, Any] = {}
+    monkeypatch.setattr(code_scip, "_note", lambda **kw: notes.update(kw))
     repo = _StateRepo({"git_head": "b" * 40, "tier_health:clang_full": FAILING_FULL})
     with patch("server.code.store.index.CodeRepo", return_value=repo):
         if outcome in ("error", "lease_lost"):
@@ -777,6 +779,7 @@ async def test_scip_full_records_the_full_run(
             assert code == (0 if outcome == "ok" else 1)
     if outcome == "disk":
         assert "stopped: 4.0 GiB free at /cache" in capsys.readouterr().err
+        assert notes["stopped"] == "disk"
     health = tier_health.parse("clang_full", repo.state["tier_health:clang_full"])
     assert health is not None
     if outcome == "lease_lost":
