@@ -2351,6 +2351,16 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      commands are N's and need no server. `tests/unit/test_instance_transfers.py` checks
      the refusal; the mixed-version gate does not.
 
+133. **The authority mover's tables** (`loom.authority_mover_scopes`, Postgres migration
+     `018_authority_mover.sql`, and `loom.authority_copy`, migration
+     `157_authority_copy.sql`): N-1's erasure saga and redaction do not reach a
+     `loom authority migrate` pre-copy, and N-1's `loom cell` scan refuses a Postgres
+     holding a table its classification lacks. So the deployment runs N on every
+     replica before the first pre-copy pass, and `loom cell` commands run from N
+     ([authority migration](authority-migration.md)). N-1 reads neither table.
+     `tests/unit/test_authority_copy.py` checks the erasure step; the mixed-version
+     gate does not.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

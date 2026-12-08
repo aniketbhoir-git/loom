@@ -478,7 +478,7 @@ def revision(stored: Mapping[str, Any]) -> dict[str, Any]:
     user's profile versions); ClickHouse's history holds every other one. The typed
     metadata columns are what the table's trigger derives from the payload, so a
     cleared revision has them too. Its `seq` is assigned in Postgres, in the scope's
-    `(version, memory_id)` order."""
+    `SEQ_ORDER`."""
     profile = stored.get("agent") == "-" and stored.get("memory_type") == "profile"
     return {
         "user_id": stored["user_id"],
@@ -566,10 +566,12 @@ def _staging(name: str, columns: tuple[str, ...]) -> tuple[str, str]:
 
 _STAGE_REVISIONS = _staging("mover_revisions", REVISION_COLUMNS)
 _STAGE_HEADS = _staging("mover_heads", HEAD_COLUMNS)
-# A scope's revisions, numbered 1..n in `(version, memory_id)` order.
+# A scope's revisions, numbered 1..n in `SEQ_ORDER`: by version, then by the columns
+# that tell two revisions of one version apart, so a recopy numbers them the same.
+SEQ_ORDER = "version, memory_id, agent, user_id, session_id, memory_key"
 _INSERT_REVISIONS = (
     f"INSERT INTO loom.memory_revisions (org, namespace, seq, {', '.join(REVISION_COLUMNS)}) "
-    "SELECT $1, $2, row_number() OVER (ORDER BY version, memory_id), "
+    "SELECT $1, $2, row_number() OVER (ORDER BY " + SEQ_ORDER + "), "
     f"{', '.join(REVISION_COLUMNS)} FROM mover_revisions"
 )
 # A head's revision: the one of its memory, version and identity.
@@ -708,7 +710,7 @@ async def _read_back_digest(conn: Any, sql: str, scope: Scope) -> tuple[int, int
 async def verify_scope(scope: Scope, copied: Copied) -> list[str]:
     """What the Postgres copy of `scope` gets wrong, read back after its commit a page
     at a time: the rows hash as the ones the copy stored, the revisions are numbered in
-    `(version, memory_id)` order, each head's seq is a revision of its memory and
+    `SEQ_ORDER`, each head's seq is a revision of its memory and
     version, and no delivery is owed."""
     org, namespace = scope
     problems: list[str] = []
@@ -721,7 +723,7 @@ async def verify_scope(scope: Scope, copied: Copied) -> list[str]:
             conn, f"SELECT {', '.join(HEAD_COLUMNS)} FROM loom.memory_current {where}", scope
         )
         misnumbered = await conn.fetchval(
-            "SELECT count(*) FROM (SELECT seq, row_number() OVER (ORDER BY version, memory_id) "
+            f"SELECT count(*) FROM (SELECT seq, row_number() OVER (ORDER BY {SEQ_ORDER}) "
             f"AS n FROM loom.memory_revisions {where}) s WHERE seq <> n",
             org,
             namespace,
@@ -746,7 +748,7 @@ async def verify_scope(scope: Scope, copied: Copied) -> list[str]:
             f"{heads[0]} heads read back, {copied.heads} copied, or their hashes differ"
         )
     if misnumbered:
-        problems.append(f"{misnumbered} revisions are numbered out of (version, memory_id) order")
+        problems.append(f"{misnumbered} revisions are numbered out of seq order")
     if orphans:
         problems.append(f"{orphans} heads point at no revision of their memory and version")
     if owed:

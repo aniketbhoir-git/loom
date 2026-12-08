@@ -1238,6 +1238,7 @@ jobs:
           tests/integration/test_cell_bot_bootstrap_native.py
           tests/integration/test_capacity_observations_native.py
           tests/integration/test_cell_attach.py
+          tests/integration/test_authority_migrate.py
           tests/integration/test_cell_place.py
           tests/integration/test_cell_restore.py
           tests/integration/test_cell_restore_directory.py

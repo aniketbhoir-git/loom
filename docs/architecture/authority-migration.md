@@ -77,11 +77,11 @@ Every table the Postgres migrations create has a class, and a unit test
 | `authority`                           | mover record                   | `migrating` from the first pre-copy, then `postgres` at the switch                                                                                                                                                                                            |
 | `scope_generations`                   | derived at the switch          | each namespace's row is its highest seq; each org's `'*'` row and the global `''` row are 0                                                                                                                                                                   |
 | `memory_current`                      | copied, scope unit             | `loom.memory FINAL` heads, live and deleted, every column; `seq` points at the head's revision                                                                                                                                                                |
-| `memory_revisions`                    | copied, scope unit             | `loom.memory_versions FINAL` in `(version, memory_id)` order, `seq` 1..n per namespace; `committed_at` from the version's time; `audit` `{"migrated": true}`; the payload kept only where `CLEARABLE` excludes the row; the typed metadata columns always set |
+| `memory_revisions`                    | copied, scope unit             | `loom.memory_versions FINAL`, `seq` 1..n per namespace in `(version, memory_id, agent, user_id, session_id, memory_key)` order; `committed_at` from the version's time; `audit` `{"migrated": true}`; the payload kept only where `CLEARABLE` excludes the row; the typed metadata columns always set |
 | `memory_deliveries`                   | empty by design                | a delivered revision has no row                                                                                                                                                                                                                               |
 | `idempotency`                         | copied in the window           | rows unexpired at the read                                                                                                                                                                                                                                    |
 | `idempotency_fences`                  | empty by design                |                                                                                                                                                                                                                                                               |
-| `erased_memories`, `erased_documents` | empty by design                | they hold ids removed after the switch                                                                                                                                                                                                                        |
+| `erased_memories`, `erased_documents` | empty by design                | every writer is stopped and fenced before the switch, so no removal of the Postgres authority has run                                                                                                                                                         |
 | `erasure_ledger`                      | copied in the window, org unit | finished requests unexpired at the read                                                                                                                                                                                                                       |
 | `audit_outbox`                        | empty by design                | the audit trail stays in ClickHouse                                                                                                                                                                                                                           |
 | `knowledge_heads`                     | copied, scope unit             | the ClickHouse document heads `FINAL`                                                                                                                                                                                                                         |
@@ -119,14 +119,56 @@ causes a harmless re-check.
 **The order.** The fingerprint recorded for a scope is the one computed before its copy
 read. A write landing between the two then shows as a change on the next pass.
 
+**A lightweight update** (`UPDATE … SET`) writes patch parts under a partition id of
+their own, `patch-<hash>-<partition>`, and leaves the data partition's parts as they
+were. The part set of a partition counts its patch parts, so the partition is read
+again. The fingerprint leaves out `evidence_count`, `recall_count` and
+`last_recalled_at`, which reads change without a new version: the copy's counters can
+lag ClickHouse's, the usage fold brings them up to date after the switch, and the answer
+check before the switch leaves them out.
+
 **Within a copy**, the mover reads the scope's heads before its revisions. A write's
 revision lands with its head, through `loom.memory_versions_mv`, so a head read first
-finds its revision among those read later. A head that finds none rolls the copy back,
-which counts as a failed verification.
+finds its revision among those read later. A live head that finds none rolls the copy
+back, which counts as a failed verification. A head a ClickHouse-authority erasure
+tombstoned in place has lost its own revision (the erasure deletes the history it
+covers, and a summary that quoted the user may keep older ones); a Postgres-authority
+erasure deletes such a head, so the copy leaves it out.
+
+The mover reads a scope a page at a time in sort-key order and stages the pages in
+temporary tables of its transaction, so its memory is bounded by the page size. One
+scope is still one Postgres transaction, so the largest namespace bounds how long a copy
+holds its locks and how much WAL it writes at once.
+
+**Every read names its server.** Each statement of a pass returns `hostName()`, and the
+pass refuses when two servers answer it: a fingerprint read on one replica and a copy
+read on another could record a fingerprint the copy does not hold. The mover's client
+must address one ClickHouse server, not a load balancer that fails over between
+replicas; the runbook says how to address one replica.
+
+**The bookkeeping.** A copy writes the scope's mover rows, in its own transaction, as
+pending fingerprints; a scope that verifies promotes them. A pass that stops at any
+point leaves the scope's rows pending, which no fingerprint matches, so the next pass
+copies the scope again. Each partition's part set is recorded only when every changed
+scope of the pass verified. One pass runs at a time: a pass holds a Postgres advisory
+lock and a second one refuses.
+
+**An erasure or a redaction during the pre-copy.** The first pass sets a marker,
+`loom.authority_copy` in ClickHouse, before the copy holds any memory. While it is set,
+an erasure (a saga step after every ClickHouse step) and a redaction under the
+ClickHouse authority also delete the namespaces they touch from the copy and mark those
+namespaces to be copied again. A copy and a removal take the same per-org Postgres
+advisory lock, so a copy that read ClickHouse before an erasure commits before the
+erasure's removal. A process without `LOOM_PG_DSN` set fails that step, which the saga
+retries; the census counts the copy's rows too (`copy:loom.<table>`) and reopens the
+step while they remain. A build before this one has neither the marker nor the step, so
+the deployment runs this build on every replica before its first pre-copy pass.
 
 **Verification** is the mover's alone. It hashes, with one canonical form, every row it
-read from ClickHouse for the copy and every row it reads back from Postgres after the
-copy's commit, heads and revisions both; the two must match. It also checks structure:
+stored from its ClickHouse read and every row it reads back from Postgres after the
+copy's commit, heads and revisions both; the two must match. This proves the Postgres
+round trip, not the ClickHouse read: the fingerprint of the next pass and the answer
+check before the switch cover that. It also checks structure:
 each head's `seq` exists among the scope's revisions, and the scope has no delivery
 row. A scope that fails verification is copied again; three failures in a row stop the
 run, naming the scope.
@@ -143,7 +185,7 @@ readers. A difference stops the run before anything irreversible.
 - Its first pass writes `loom.authority` as `migrating` with the deployment id, which
   binds the Postgres to this deployment.
 - It runs under a ClickHouse `max_threads` cap (`--threads`, 4 by default) and reports
-  rows per second.
+  rows copied per second of copying.
 - For each scope, it computes the fingerprint. If that differs from the recorded one, it
   copies the scope and verifies it.
 - It records each scope's fingerprint per partition, and the active part set it was read
@@ -163,7 +205,7 @@ Each pass shrinks the set of changed scopes to those written since the last pass
    record says `migrating`, so an install or an upgrade cannot grant back. Then:
    - wait out a write lease;
    - require `system.asynchronous_inserts` to be empty on every replica;
-   - sync the replicated copied tables.
+   - sync the replicated copied tables on the server the mover reads.
 3. **Delta.** Check the mutation and erasure preconditions, then run one fingerprint pass
    per table. Copy again and verify every scope that changed since its last
    verification. Copy the window-only tables, then run the answer check.
@@ -196,8 +238,9 @@ be read. Otherwise it:
 The window is the freeze, the fence wait, one fingerprint `GROUP BY` per table, and the
 copy of the changed scopes. The fingerprint reads no content bytes and skips partitions
 whose part set did not change, so its cost follows the changed partitions, not the
-content. The budget is 15 minutes at a billion heads, when at most 1% of scopes changed
-since the last pre-copy pass. The runbook has the operator run pre-copy passes until the
+content. The target is 15 minutes at a billion heads, when at most 1% of scopes changed
+since the last pre-copy pass; `--apply`'s build measures it on a synthetic deployment
+before it ships. The runbook has the operator run pre-copy passes until the
 changed-scope count predicts a window inside the budget; `--status` prints that
 prediction. A full verification of every scope never runs inside the window.
 
