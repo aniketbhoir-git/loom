@@ -440,7 +440,7 @@ def fix_for(kind: str, text: str, *, name_where: bool = True) -> str:
             "timeout setting raises it, or, for a run under entry-lock, the caller's own "
             "time limit."
         )
-    if kind == "disk" and "cannot read the free space" in text:
+    if kind == "unknown" and "cannot read the free space" in text:
         return (
             "The tier could not read the free space of the path the error names: make it "
             "exist and readable by the user the workers run as."

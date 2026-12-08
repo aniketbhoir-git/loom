@@ -269,9 +269,9 @@ async def test_a_disk_reserve_refusal_is_recorded_as_disk_with_the_setting() -> 
     assert record is not None and record.kind == "disk"
     assert "/cache/checkout" in record.error and "harness" not in record.error
     assert "LOOM_CODE_MIN_FREE_DISK_GB" in record.fix
-    unreadable = DiskReserveReached("cannot read the free space at /cache/checkout")
+    unreadable = DiskReserveReached("cannot read the free space at /cache/checkout", kind="unknown")
     record = await recorder.record(repo, "o", "ns", "clang_full", unreadable)
-    assert record is not None and record.kind == "disk"
+    assert record is not None and record.kind == "unknown"
     assert "readable by the user the workers run as" in record.fix
     full = recorder.ToolOutputError("write delta.json: No space left on device")
     record = await recorder.record(repo, "o", "ns", "scip_py_delta", full)

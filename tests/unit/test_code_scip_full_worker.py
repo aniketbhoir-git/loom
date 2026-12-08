@@ -496,7 +496,7 @@ async def test_unreadable_free_space_fails_closed(full_run, monkeypatch):
     monkeypatch.setattr(disk_reserve.shutil, "disk_usage", unavailable)
     with pytest.raises(DiskReserveReached, match="cannot read the free space") as exc:
         await full_run.run()
-    assert exc.value.kind == "disk"
+    assert exc.value.kind == "unknown"
     assert "private volume detail" not in str(exc.value)
     full_index_app.move_checkout.assert_not_awaited()
     full_index_app.apply_delta.assert_not_awaited()

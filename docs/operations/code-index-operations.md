@@ -758,9 +758,10 @@ checkout and again before the harness starts, every `code_disk_check_interval_s`
 sampled, so a git step is never stopped midway. Free space at or below the reserve, or a
 check that cannot read it, stops the run: the harness and its children end through the
 repository job's cleanup, the temporary output is removed, and the last published index
-and `scip_commit` stay as they were. The tier's health record reads `disk` and names the
-path it checked (the checkout or the scratch directory), and the full index is retried
-after `code_scip_full_retry_s`. The delta tiers and the mirrors do not check the reserve.
+and `scip_commit` stay as they were. The tier's health record names the path it checked
+(the checkout or the scratch directory) and reads `disk`, or `unknown` when the free
+space could not be read; the full index is retried after `code_scip_full_retry_s`. The
+delta tiers and the mirrors do not check the reserve.
 
 The check samples free space; it does not reserve it. Leave room above the reserve for
 the index output, the checkout and anything else writing to the same filesystems: the

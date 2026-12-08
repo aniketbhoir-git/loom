@@ -24,11 +24,12 @@ GIB = 1024**3
 
 
 class DiskReserveReached(ToolOutputError):
-    """A filesystem the job writes is at or below `code_min_free_disk_gb`, or its free
-    space could not be read. Its record kind is `disk`."""
+    """A filesystem the job writes is at or below `code_min_free_disk_gb` (record kind
+    `disk`), or its free space could not be read (kind `unknown`: nothing says the disk
+    is full)."""
 
-    def __init__(self, message: str) -> None:
-        super().__init__(message, kind="disk")
+    def __init__(self, message: str, *, kind: str = "disk") -> None:
+        super().__init__(message, kind=kind)
 
 
 async def check(paths: tuple[Path, ...]) -> None:
@@ -39,7 +40,9 @@ async def check(paths: tuple[Path, ...]) -> None:
             free = (await asyncio.to_thread(shutil.disk_usage, path)).free
         except OSError as exc:
             logger.warning("cannot read the free space at %s", path, exc_info=True)
-            raise DiskReserveReached(f"cannot read the free space at {path}") from exc
+            raise DiskReserveReached(
+                f"cannot read the free space at {path}", kind="unknown"
+            ) from exc
         if free <= reserve:
             raise DiskReserveReached(
                 f"{free / GIB:.1f} GiB free at {path}, at or below the "
