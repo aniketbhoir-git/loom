@@ -22,6 +22,7 @@ from server.memory.domain.files import detect_value_files
 from server.memory.domain.sensitivity import detect_sensitivity
 from tests.unit.clickhouse_local import ddl
 from tests.unit.decision_inputs import record_input
+from tests.unit.memory_store import heads_from
 
 
 def test_decision_key_is_the_record_plane_identity_key() -> None:
@@ -813,7 +814,8 @@ def test_a_pinned_decision_peer_is_marked_conflicted_and_stays_pinned(monkeypatc
         return None
 
     monkeypatch.setattr(memory_repo, "get_by_id", get_by_id)
-    monkeypatch.setattr(lifecycle, "get_by_id", get_by_id)
+    monkeypatch.setattr(memory_repo, "heads_by_ids", heads_from(get_by_id))
+    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(get_by_id))
     monkeypatch.setattr(lifecycle, "insert_memory_versions", insert)
     monkeypatch.setattr(lifecycle, "mirror_status_to_embeddings", mirror)
     monkeypatch.setattr(lifecycle, "_default_client", lambda: object())

@@ -47,6 +47,7 @@ from server.workers import pass_context
 from tests.unit._hosts import resolves
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clock_fake import ManualClock
+from tests.unit.memory_store import heads_from
 from tests.unit.schema_ddl import column_names
 
 pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
@@ -821,7 +822,7 @@ async def test_a_blacklist_sweep_announces_the_rows_it_tombstones(
         return 0
 
     # The real cascade, so the events carry the version it wrote.
-    monkeypatch.setattr(lifecycle, "get_by_id", get)
+    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(get))
     monkeypatch.setattr(lifecycle, "insert_memory_versions", insert)
     monkeypatch.setattr(lifecycle, "mirror_status_to_embeddings", mirror)
     result = await blacklist_sweep.sweep_pattern(

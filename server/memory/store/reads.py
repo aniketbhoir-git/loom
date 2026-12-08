@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
+from uuid import UUID
 
 from server.core import pg
 from server.core.datetimes import naive_utc_now
@@ -464,6 +465,76 @@ async def get_by_id(
         return None
     hydrated = _hydrate(row)
     return await _overlay_usage_totals(hydrated, ch) if include_usage_totals else hydrated
+
+
+# The identity keys any version of each id was written under, read without FINAL for
+# the reason `get_by_id` gives.
+_LOCATE_IDS_SQL = """
+        SELECT DISTINCT toString(memory_id) AS id, agent, user_id, session_id, memory_key
+        FROM loom.memory
+        WHERE memory_id IN {ids:Array(UUID)}
+          AND org = {org:String} AND namespace = {ns:String}
+        """
+
+
+async def heads_by_ids(
+    org: str,
+    namespace: str,
+    memory_ids: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+    strong: bool = False,
+) -> dict[str, MemoryRow]:
+    """`get_by_id` over the whole namespace for many ids: each live id's head, keyed by each
+    spelling of the id given. An id that is not a UUID, deleted, or no longer the head of
+    its key is absent. On ClickHouse, two statements per slice of ids instead of two per id:
+    one locates the ids' keys, one reads those keys' heads under FINAL. `strong` reads both
+    with sequential consistency, as `get_by_id(strong=True)` does."""
+    canonical: dict[str, str] = {}  # each spelling given -> the id
+    for mid in map(str, memory_ids):
+        try:
+            canonical[mid] = str(UUID(mid))
+        except ValueError:
+            continue
+    ids = sorted(set(canonical.values()))
+    if not ids:
+        return {}
+    if pg.enabled():
+        heads = {
+            mid: _hydrate(row)
+            for mid, row in (await pg_memory.heads_by_ids(org, namespace, ids)).items()
+        }
+    else:
+        heads = await _clickhouse_heads_by_ids(org, namespace, ids, ch=ch, strong=strong)
+    return {given: heads[mid] for given, mid in canonical.items() if mid in heads}
+
+
+async def _clickhouse_heads_by_ids(
+    org: str, namespace: str, ids: list[str], *, ch: _CHClient | None, strong: bool
+) -> dict[str, MemoryRow]:
+    ch = ch or _default_client()
+    sequential = strong and read_your_writes_enabled()
+    located = await query_all_sliced(
+        ch,
+        _LOCATE_IDS_SQL + (_SEQUENTIAL if sequential else ""),
+        {"ids": ids, "org": org, "ns": namespace},
+        "ids",
+    )
+    keys = sorted(
+        {
+            (org, namespace, r["agent"], r["user_id"], r["session_id"], r["memory_key"])
+            for r in located
+        }
+    )
+    rows = await memory_rows_by_identity_keys(keys, ch=ch, sequential=sequential)
+    # An id found under two keys (a restore) answers with its newer head.
+    wanted = set(ids)
+    heads: dict[str, MemoryRow] = {}
+    for row in rows.values():
+        mid = str(row.memory_id)
+        if mid in wanted and (mid not in heads or row.version > heads[mid].version):
+            heads[mid] = row
+    return heads
 
 
 async def memory_rows_by_identity_keys(

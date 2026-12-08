@@ -50,6 +50,7 @@ from server.memory.store import conflicts as conflicts_repo
 from server.memory.store import lifecycle
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.rows import identity_key, memory_head_state
+from tests.unit.memory_store import heads_from
 
 NEW = "aaaaaaaa-1111-1111-1111-111111111111"
 OLD = "bbbbbbbb-2222-2222-2222-222222222222"
@@ -166,7 +167,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     async def announce(events: Any) -> None:
         return None
 
-    monkeypatch.setattr(lifecycle, "get_by_id", get_by_id)
+    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(get_by_id))
     monkeypatch.setattr("server.memory.store.get_by_id", get_by_id)
     monkeypatch.setattr(lifecycle, "insert_memory_versions", insert)
     monkeypatch.setattr(lifecycle, "mirror_status_to_embeddings", mirror)

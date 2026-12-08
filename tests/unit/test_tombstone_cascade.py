@@ -20,6 +20,7 @@ import pytest
 
 from server.memory import store as memory_repo
 from server.memory.store import lifecycle
+from tests.unit.memory_store import heads_from
 
 
 def _row(mid: str, key: str, ns: str = "ns") -> memory_repo.MemoryRow:
@@ -89,7 +90,7 @@ def cascade_spy(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             spy["mirror_versions"].append(r["version"])
         return 2 * len(built)
 
-    monkeypatch.setattr(lifecycle, "get_by_id", fake_get_by_id)
+    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(fake_get_by_id))
     monkeypatch.setattr(lifecycle, "insert_memory_versions", fake_insert)
     monkeypatch.setattr(lifecycle, "mirror_status_to_embeddings", fake_mirror)
     return spy
@@ -147,7 +148,7 @@ async def test_a_cascade_draws_one_tombstone_version_and_goes_above_a_newer_head
         return len(keys)
 
     monkeypatch.setattr(lifecycle, "next_version", draw)
-    monkeypatch.setattr(lifecycle, "get_by_id", read)
+    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(read))
     monkeypatch.setattr(lifecycle, "tombstone_decision_records", retire_records)
     tombstoned = await memory_repo.tombstone_cascade_by_ids(
         "o", ["m1", "newer", "m2"], when=datetime(2026, 9, 12), ch=object(), namespace="ns"
@@ -615,7 +616,7 @@ async def test_a_reject_goes_above_a_head_written_since_its_draw(
 
     monkeypatch.setattr("server.core.pg.enabled", lambda: False)
     monkeypatch.setattr(lifecycle, "next_version", lambda: 100)
-    monkeypatch.setattr(lifecycle, "get_by_id", _get_by_id)
+    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(_get_by_id))
     monkeypatch.setattr(lifecycle, "insert_memory_versions", _insert)
     monkeypatch.setattr(lifecycle, "mirror_status_to_embeddings", _mirror)
     assert len(await lifecycle.reject_by_identity("o", "ns", "a", "-", "k", "wrong", ch=_CH())) == 2

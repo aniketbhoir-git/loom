@@ -21,6 +21,7 @@ from server.memory.store.conflicts import (
     mark_active_by_ids,
     settle,
 )
+from tests.unit.memory_store import heads_from
 
 
 class StubCH:
@@ -162,7 +163,7 @@ async def test_settle_writes_rmt_versions(
             source_trace=trace,
         )
 
-    monkeypatch.setattr(lifecycle, "get_by_id", fake_get_by_id)
+    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(fake_get_by_id))
 
     async def fake_write_versions_by_ids(
         org, memory_ids, update, *, ch=None, namespace=None, skip=None, strong=False, **flags

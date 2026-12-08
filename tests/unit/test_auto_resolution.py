@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from server.memory.app import auto_resolution as ar
+from tests.unit.memory_store import heads_from
 
 
 @pytest.fixture(autouse=True)
@@ -341,7 +342,7 @@ async def test_the_real_store_reports_what_its_insert_wrote_before_the_mirror_fa
     async def mirror(*a, **k):
         raise RuntimeError("mirror down")
 
-    monkeypatch.setattr(lifecycle, "get_by_id", get_by_id)
+    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(get_by_id))
     monkeypatch.setattr(lifecycle, "build_memory_version_row", _version_row)
     monkeypatch.setattr(lifecycle, "insert_memory_versions", insert)
     monkeypatch.setattr(lifecycle, "mirror_status_to_embeddings", mirror)
@@ -403,7 +404,7 @@ async def test_a_retirement_a_later_write_overtook_is_not_reported_or_mirrored(m
     async def mirror(batch, *, ch=None, **_):
         mirrored.extend(r["memory_id"] for r in batch)
 
-    monkeypatch.setattr(lifecycle, "get_by_id", get_by_id)
+    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(get_by_id))
     monkeypatch.setattr(lifecycle, "build_memory_version_row", _version_row)
     monkeypatch.setattr(lifecycle, "insert_memory_versions", insert)
     monkeypatch.setattr(lifecycle, "mirror_status_to_embeddings", mirror)
@@ -430,7 +431,7 @@ async def test_the_real_store_reports_nothing_when_its_insert_fails(monkeypatch)
     async def insert(batch, *, ch=None, **callbacks):
         raise RuntimeError("insert down")
 
-    monkeypatch.setattr(lifecycle, "get_by_id", get_by_id)
+    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(get_by_id))
     monkeypatch.setattr(lifecycle, "build_memory_version_row", lambda row, **o: dict(o))
     monkeypatch.setattr(lifecycle, "insert_memory_versions", insert)
     tracker = ar.RetirementTracker()
@@ -930,7 +931,7 @@ async def test_an_unconfirmed_retirement_is_left_for_the_reconcile(monkeypatch) 
             cols = ("namespace", "agent", "user_id", "session_id", "memory_key")
             return [{**dict(zip(cols, k, strict=True)), "version": 1} for k in params["keys"]]
 
-    monkeypatch.setattr(lifecycle, "get_by_id", get_by_id)
+    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(get_by_id))
     monkeypatch.setattr(lifecycle, "build_memory_version_row", _version_row)
     monkeypatch.setattr(lifecycle, "insert_memory_versions", insert)
     monkeypatch.setattr(lifecycle, "mirror_status_to_embeddings", mirror)
@@ -997,6 +998,7 @@ async def _marks(
         return n
 
     monkeypatch.setattr(memory_repo, "get_by_id", get_by_id)
+    monkeypatch.setattr(memory_repo, "heads_by_ids", heads_from(get_by_id))
     monkeypatch.setattr(memory_repo, "write_versions_by_ids", write)
     await mark_peers_conflicted(org="o", namespace="ns", new_memory_id="n1", peer_ids=list(peers))
     return wrote
@@ -1043,6 +1045,7 @@ async def test_a_deferred_mark_with_every_peer_retired_says_if_the_row_moved(
         raise AssertionError("nothing is written")
 
     monkeypatch.setattr(memory_repo, "get_by_id", get_by_id)
+    monkeypatch.setattr(memory_repo, "heads_by_ids", heads_from(get_by_id))
     monkeypatch.setattr(memory_repo, "write_versions_by_ids", write)
     landed = await mark_peers_conflicted(
         org="o", namespace="ns", new_memory_id="n1", peer_ids=["q"], expected_sha256="judged"

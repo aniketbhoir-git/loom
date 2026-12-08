@@ -18,6 +18,7 @@ from server.memory.app import proposals as p
 from server.memory.domain import proposal_policy as pp
 from server.memory.domain import temporal_sql as ts
 from server.observability.audit import digest
+from tests.unit.memory_store import heads_from
 
 _HASH = sha256_value("candidate fact")
 
@@ -441,6 +442,7 @@ def test_mark_peers_keeps_a_proposal_on_trial(monkeypatch: pytest.MonkeyPatch) -
 
     monkeypatch.setattr(memory_repo, "write_versions_by_ids", _write)
     monkeypatch.setattr(memory_repo, "get_by_id", _get)
+    monkeypatch.setattr(memory_repo, "heads_by_ids", heads_from(_get))
     asyncio.run(
         conflicts.mark_peers_conflicted(
             org="o", namespace="ns", new_memory_id="new", peer_ids=["peer"]

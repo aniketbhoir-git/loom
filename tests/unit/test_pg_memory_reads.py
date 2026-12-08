@@ -198,6 +198,38 @@ async def test_head_by_id_answers_none_for_an_id_it_cannot_hold(fake: _PG) -> No
     assert args == (uuid.UUID(mid), "o", "n", "u")
 
 
+def _whole_head(mid: str) -> dict[str, Any]:
+    """A head with every column a `MemoryRow` needs."""
+    return _head(
+        memory_id=mid,
+        memory_type="semantic",
+        value="v",
+        confidence=1.0,
+        pinned=False,
+        created_at=datetime(2026, 1, 1),
+    )
+
+
+@pytest.mark.asyncio
+async def test_heads_by_ids_reads_every_id_in_one_statement(
+    fake: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.store import reads
+
+    a, b = str(uuid.uuid4()), str(uuid.uuid4())
+    assert await pg_memory.heads_by_ids(NUL, "n", [a]) == {}
+    assert fake.calls == []
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    fake.rows = [{"memory_id": uuid.UUID(a), "row": pg_memory.encode_row(_whole_head(a))}]
+    heads = await reads.heads_by_ids("o", "n", [a.upper(), b, "not-a-uuid", a])
+    assert list(heads) == [a.upper(), a] and heads[a.upper()] is heads[a]
+    assert heads[a].memory_id == a
+    sql, args = fake.only()
+    assert args == ([uuid.UUID(x) for x in sorted([a, b])], "o", "n")
+    assert "DISTINCT ON (memory_id)" in sql and "ORDER BY memory_id, version DESC" in sql
+    assert "tombstoned_at' IS NULL" in sql
+
+
 @pytest.mark.asyncio
 async def test_erased_ids_and_decision_writers_skip_what_cannot_be_stored(fake: _PG) -> None:
     mid = uuid.uuid4()

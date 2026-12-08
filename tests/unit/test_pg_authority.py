@@ -31,6 +31,7 @@ from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.store import pg_memory
 from server.memory.store.pg_publish import ClaimExpired
 from server.memory.store.rows import MemoryRow, _hydrate, identity_key
+from tests.unit.memory_store import heads_from
 from tests.unit.test_memory_verify import _row as _memory_head
 
 
@@ -3667,7 +3668,7 @@ async def test_a_copy_writer_commits_only_over_the_version_it_read(
     async def _publish(committed: Any, **_: Any) -> None:
         return None
 
-    monkeypatch.setattr(lifecycle, "get_by_id", _get_by_id)
+    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(_get_by_id))
     monkeypatch.setattr(pg_publish, "commit", _commit)
     monkeypatch.setattr(pg_publish, "publish", _publish)
     from server.memory.store.rows import build_memory_version_row
@@ -4868,7 +4869,7 @@ async def test_a_by_id_write_under_postgres_is_confirmed_unless_overtaken(
 
     identity = {"namespace": "n", "agent": "a", "user_id": "-", "session_id": "-"}
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(lifecycle, "get_by_id", _row)
+    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(_row))
     monkeypatch.setattr(
         lifecycle,
         "build_memory_version_row",
@@ -5479,7 +5480,7 @@ async def test_a_cascade_draws_its_version_once_every_row_is_read(
     async def _noop(*_: Any, **__: Any) -> None:
         return None
 
-    monkeypatch.setattr(lifecycle, "get_by_id", _row)
+    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(_row))
     monkeypatch.setattr(lifecycle, "next_version", _version)
     monkeypatch.setattr(lifecycle, "build_memory_version_row", lambda e, **kw: dict(kw))
     monkeypatch.setattr(lifecycle, "memory_change", lambda e, v: {"version": v})
@@ -5564,7 +5565,7 @@ def _sweep_heads(
     async def _records(org: str, ns: str, keys: list[str], **_: Any) -> None:
         retired.extend(keys)
 
-    monkeypatch.setattr(lifecycle, "get_by_id", _row)
+    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(_row))
     monkeypatch.setattr(
         lifecycle, "build_memory_version_row", lambda e, **kw: {"memory_id": e.memory_id, **kw}
     )

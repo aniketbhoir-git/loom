@@ -12,6 +12,7 @@ import pytest
 import server.memory.store.lifecycle as lc
 from server.memory.domain.lock import refuses_cross_key_retirement, refuses_retirement
 from server.memory.store.rows import MemoryRow, build_memory_version_row, identity_key
+from tests.unit.memory_store import heads_from
 
 
 def _row(mid: str, **kw: Any) -> MemoryRow:
@@ -75,7 +76,7 @@ async def test_supersede_leaves_a_locked_victim_live_in_both_tables(monkeypatch)
     async def _mirror(rows: Any, *, ch: Any = None, **_: Any) -> None:
         embedded.extend(r["memory_key"] for r in rows)
 
-    monkeypatch.setattr(lc, "get_by_id", _get)
+    monkeypatch.setattr(lc, "heads_by_ids", heads_from(_get))
     monkeypatch.setattr(lc, "reemit_embedding_rows_for_keys", _reemit)
     monkeypatch.setattr(lc, "mirror_status_to_embeddings", _mirror)
     victims = [

@@ -1832,6 +1832,25 @@ async def head_by_id(
     return decode_row(row["row"]) if row else None
 
 
+async def heads_by_ids(
+    org: str, namespace: str, memory_ids: Sequence[str]
+) -> dict[str, dict[str, Any]]:
+    """`head_by_id` over the whole namespace for many canonical ids, in one statement:
+    each live id's head, keyed by the id."""
+    if not memory_ids or pg.unstorable(org) or pg.unstorable(namespace):
+        return {}
+    rows = await pg.fetch(
+        "SELECT DISTINCT ON (memory_id) memory_id, row FROM loom.memory_current "
+        "WHERE memory_id = ANY($1::uuid[]) AND org = $2 AND namespace = $3"
+        + _live_sql(include_tombstoned=False, include_expired=True)
+        + " ORDER BY memory_id, version DESC",
+        [UUID(mid) for mid in memory_ids],
+        org,
+        namespace,
+    )
+    return {str(r["memory_id"]): decode_row(r["row"]) for r in rows}
+
+
 async def erased_ids(org: str, namespace: str, memory_ids: Sequence[str]) -> set[str]:
     """Which of these memories (canonical ids) an erasure removed from (org, namespace)
     while their deletion evidence is kept."""

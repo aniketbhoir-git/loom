@@ -1019,14 +1019,8 @@ async def mark_peers_conflicted(
     # row's write is still listed in the new row's `conflict_with` (the peer write
     # below skips it); closing that would need the new row's write confirmed, and
     # a mark is best effort.
-    peers = await asyncio.gather(
-        *(
-            memory_repo.get_by_id(
-                p, org=org, namespace=namespace, scope=WHOLE_NAMESPACE, fresh=True, strong=True
-            )
-            for p in peer_ids
-        )
-    )
+    heads = await memory_repo.heads_by_ids(org, namespace, peer_ids, strong=True)
+    peers = [heads.get(p) for p in peer_ids]
 
     def _peer_moved(row: Any) -> bool:
         """A peer the judgement no longer covers: retired, or revised or pinned since."""

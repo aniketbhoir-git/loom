@@ -331,6 +331,26 @@ def wire_memory_store(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> Re
     return recorded
 
 
+def heads_from(get_by_id: Any) -> Any:
+    """`heads_by_ids` answered by a per-id `get_by_id` fake, called as the write paths
+    called it before they read the ids in one batch."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+
+    async def heads_by_ids(
+        org: str, namespace: str, memory_ids: Any, *, ch: Any = None, strong: bool = False
+    ) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for mid in memory_ids:
+            row = await get_by_id(
+                mid, org=org, namespace=namespace, ch=ch, scope=WHOLE_NAMESPACE, strong=strong
+            )
+            if row is not None:
+                out[mid] = row
+        return out
+
+    return heads_by_ids
+
+
 async def one_holder(*_: Any, **__: Any) -> list[str]:
     """`namespaces_of_id` for a test whose stubbed `get_by_id` answers from one namespace."""
     return ["ns"]

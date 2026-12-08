@@ -288,6 +288,9 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         scope=WHOLE_NAMESPACE,
         namespace=NS,
     )
+    await M.heads_by_ids(
+        ORG, NS, ["00000000-0000-0000-0000-000000000001"], ch=ch, strong=c["as_of"]
+    )
     await M.list_by_namespace(
         ident,
         memory_type="preference" if c["as_of"] else None,

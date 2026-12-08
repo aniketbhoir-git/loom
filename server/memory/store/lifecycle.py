@@ -21,7 +21,6 @@ from server.core.datetimes import naive_utc_now, naive_utc_now_seconds
 from server.core.error_summary import error_summary
 from server.core.repo_base import _CHClient, _default_client
 from server.core.shielded import finish_cleanup
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.domain.lock import assert_unlocked
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.webhook_events import memory_change
@@ -37,7 +36,7 @@ from server.memory.store.inserts import (
     insert_embedding_rows,
     insert_memory_versions,
 )
-from server.memory.store.reads import get_by_id, memory_rows_by_identity_keys
+from server.memory.store.reads import heads_by_ids, memory_rows_by_identity_keys
 from server.memory.store.records import tombstone_decision_records
 from server.memory.store.redaction import delete_by_key
 from server.memory.store.rows import (
@@ -58,9 +57,6 @@ from server.observability.budget_shape import current_budget_shape, note_budget_
 from server.settings import settings
 
 _log = logging.getLogger(__name__)
-
-# Rows `write_versions_by_ids` reads concurrently.
-_READ_AT_ONCE = 16  # not a setting: the fan-out of one call
 
 
 async def write_versions_by_ids(
@@ -83,7 +79,7 @@ async def write_versions_by_ids(
     overrides on every persisted column carried forward, a fresh `version` unless it
     sets one; an `update` that raises writes nothing, since every row is built before
     any is written; `skip` and `update` run once every row is read. `namespace`: the
-    rows of that namespace (`reads.get_by_id`). `skip` leaves a row as it is; `strong`
+    rows of that namespace (`reads.heads_by_ids`). `skip` leaves a row as it is; `strong`
     reads read-your-writes, the status mirror's vector rows included.
     `on_written` / `on_unconfirmed` hear what the re-read confirmed or could not (see
     Lifecycle in memory-architecture.md). `judged`: the rows land a verdict reached
@@ -98,7 +94,9 @@ async def write_versions_by_ids(
     if not memory_ids:
         return 0
     ch = ch or _default_client()
-    found = await _heads_by_ids(org, namespace, memory_ids, ch=ch, strong=strong)
+    ids = list(dict.fromkeys(mid for mid in map(str, memory_ids) if mid))
+    read = await heads_by_ids(org, namespace, ids, ch=ch, strong=strong)
+    found = [read.get(mid) for mid in ids]
     rows: list[dict[str, Any]] = []
     sources: list[MemoryRow] = []
     for existing in found:
@@ -140,32 +138,6 @@ async def write_versions_by_ids(
         )
     await _mirror_statuses(rows, ch=ch, judged=judged, strict=strict, sequential=strong)
     return len(confirmed)
-
-
-async def _heads_by_ids(
-    org: str, namespace: str, memory_ids: list[str], *, ch: _CHClient, strong: bool
-) -> list[MemoryRow | None]:
-    """Each id's head in `namespace`, once each in the order given, at most
-    `_READ_AT_ONCE` reads in flight."""
-    ids = list(dict.fromkeys(mid for mid in map(str, memory_ids) if mid))
-    gate = asyncio.Semaphore(_READ_AT_ONCE)
-
-    async def read(mid: str) -> MemoryRow | None:
-        async with gate:
-            return await get_by_id(
-                mid, org=org, namespace=namespace, ch=ch, scope=WHOLE_NAMESPACE, strong=strong
-            )
-
-    reads = [asyncio.ensure_future(read(mid)) for mid in ids]
-    try:
-        return list(await asyncio.gather(*reads))
-    except BaseException:
-        # Stop the other reads, letting any already cancelled finish their cleanup.
-        for r in reads:
-            if not r.cancelling():
-                r.cancel()
-        await asyncio.gather(*reads, return_exceptions=True)
-        raise
 
 
 async def _mirror_statuses(

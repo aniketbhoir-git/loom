@@ -17,6 +17,7 @@ from server.core.datetimes import naive_utc_now
 from server.core.hashing import sha256_value
 from server.memory.api.models_temporal import MemoryOutcomeInput
 from server.memory.store.rows import MemoryRow, _hydrate, build_memory_version_row, identity_key
+from tests.unit.memory_store import heads_from
 
 
 @pytest.fixture(autouse=True)
@@ -162,7 +163,7 @@ def _wire_quarantine(monkeypatch, heads, outcome_reads=None):
     monkeypatch.setattr(settings, "memory_negative_demote_threshold", 3)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     monkeypatch.setattr(memory_repo, "get_by_id", get_first)
-    monkeypatch.setattr(lifecycle, "get_by_id", get_by_id)
+    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(get_by_id))
 
     async def current_heads(keys, **kwargs):
         return {key: _hydrate(row) for key, row in ch.current().items() if key in keys}
