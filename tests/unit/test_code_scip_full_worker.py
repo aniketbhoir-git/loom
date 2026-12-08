@@ -604,6 +604,23 @@ async def test_disk_pressure_uses_original_job_child_cleanup(full_run, monkeypat
             os.close(observed["pidfd"])
 
 
+@pytest.mark.asyncio
+async def test_cancellation_during_the_first_check_closes_the_unstarted_work(monkeypatch):
+    started = []
+
+    async def work():
+        started.append(True)
+
+    async def cancelled(paths):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(disk_reserve, "check", cancelled)
+    pending = work()
+    with pytest.raises(asyncio.CancelledError):
+        await disk_reserve.guarded(pending, ())
+    assert pending.cr_frame is None and started == []  # closed, never run nor left pending
+
+
 @pytest.mark.parametrize("reserve", [0, -1, float("inf"), float("nan")])
 def test_disk_reserve_is_positive_and_finite(reserve):
     from server.settings import Settings

@@ -443,7 +443,7 @@ def fix_for(kind: str, text: str, *, name_where: bool = True) -> str:
     if kind == "disk":
         return (
             "The disk is full, or at the reserve LOOM_CODE_MIN_FREE_DISK_GB keeps: free "
-            "space on the filesystem the error names."
+            "space on the filesystem the error names, or under the code-index work directory."
         )
     if kind == "dependency_unavailable":
         return (

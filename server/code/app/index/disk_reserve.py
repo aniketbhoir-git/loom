@@ -58,6 +58,13 @@ async def _watch(paths: tuple[Path, ...]) -> None:
         await check(paths)
 
 
+async def _stop(*tasks: asyncio.Task[Any]) -> None:
+    for task in tasks:
+        if not task.done():
+            task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
 async def guarded[T](work: Coroutine[Any, Any, T], paths: tuple[Path, ...]) -> T:
     """Run `work` while the reserve holds on `paths`: checked before it starts, sampled
     every `code_disk_check_interval_s` while it runs and once after it returns, since
@@ -66,8 +73,8 @@ async def guarded[T](work: Coroutine[Any, Any, T], paths: tuple[Path, ...]) -> T
     `DiskReserveReached`."""
     try:
         await check(paths)
-    except DiskReserveReached:
-        work.close()
+    except BaseException:
+        work.close()  # never started: nothing to clean up, and no un-awaited warning
         raise
     job = asyncio.create_task(work)
     monitor = asyncio.create_task(_watch(paths))
@@ -78,16 +85,9 @@ async def guarded[T](work: Coroutine[Any, Any, T], paths: tuple[Path, ...]) -> T
         result = await job
         await check(paths)
     finally:
-
-        async def stop() -> None:
-            for task in (job, monitor):
-                if not task.done() and not task.cancelling():
-                    task.cancel()
-            await asyncio.gather(job, monitor, return_exceptions=True)
-
         # A caller's cancellation must not cut the job's cleanup short, nor let the
         # caller remove the job's files while its children still write them.
-        await finish_cleanup(stop(), name="code.disk_reserve.stop")
+        await finish_cleanup(_stop(job, monitor), name="code.disk_reserve.stop")
     if not monitor.cancelled():
         monitor.result()
     return result
