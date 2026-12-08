@@ -28,7 +28,7 @@ def add_parser(sub: Any) -> None:
         "--precopy",
         action="store_true",
         help="copy every scope changed since its last copy into Postgres and verify it; "
-        "online and repeatable, read-only on ClickHouse",
+        "online and repeatable; it writes nothing to ClickHouse but its pass event",
     )
     mode.add_argument(
         "--status",
@@ -105,20 +105,25 @@ async def _closing_pg(work: Awaitable[int]) -> int:
 
 async def _precopy(ch: Any, args: argparse.Namespace) -> int:
     from server.cli import authority_mover as mover
+    from server.core import authority_copy
 
     mover.check_settings()
     recorded = await mover.ch_record(ch)
     await mover.check_no_ttl(ch)
     await mover.check_fenceable(ch, args.loom_user)
-    await mover.check_next_user(ch, args.next_user, os.environ.get(NEXT_PASSWORD_ENV, ""))
+    await mover.check_next_user(
+        ch, args.loom_user, args.next_user, os.environ.get(NEXT_PASSWORD_ENV, "")
+    )
     estimate = await mover.check_capacity(ch, args.pg_capacity_gb)
     await mover.bind_postgres(recorded)
+    # Before the copy holds any memory: erasures and redactions reach it from now on.
+    await authority_copy.mark(ch, str(recorded["deployment_id"]))
     report = await mover.precopy(ch, args.threads)
     await mover.record_pass(ch, report)
     changed = ", ".join(f"{t} {n}" for t, n in report.changed.items())
     print(
         f"pre-copy: {report.scopes} scopes copied and verified ({changed} changed), "
-        f"{report.rows} rows in {report.seconds:.1f} s, {report.rate:.0f} rows/s; "
+        f"{report.rows} rows in {report.seconds:.1f} s ({report.rate:.0f} rows/s copied); "
         f"estimated size {estimate / 1e9:.2f} GB"
     )
     return 0
@@ -137,7 +142,7 @@ async def _status(ch: Any, args: argparse.Namespace) -> int:
         print("predicted window: unknown until a pre-copy pass has copied rows")
     else:
         print(
-            f"last pass: {state.last_rate:.0f} rows/s; predicted window: "
+            f"last pass copied {state.last_rate:.0f} rows/s; predicted window: "
             f"{state.predicted_seconds:.0f} s"
         )
     return 0

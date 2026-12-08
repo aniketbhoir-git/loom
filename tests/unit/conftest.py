@@ -169,6 +169,28 @@ class RequestMarkers:
 
 
 @pytest.fixture(autouse=True)
+def _no_authority_copy(request: pytest.FixtureRequest) -> Iterator[None]:
+    """An erasure and a redaction ask ClickHouse whether a `loom authority migrate`
+    pre-copy exists (`server.core.authority_copy.held`): none does unless a test is
+    marked `authority_copy` and answers it. No `monkeypatch`, as above."""
+    from server.core import authority_copy
+
+    if request.node.get_closest_marker("authority_copy"):
+        yield
+        return
+    real = authority_copy.held
+
+    async def none(ch: object = None) -> bool:
+        return False
+
+    authority_copy.held = none  # type: ignore[assignment]
+    try:
+        yield
+    finally:
+        authority_copy.held = real  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
 def request_markers(monkeypatch):
     """A sync request and a sync turn read and write the source's request marker
     (`server.knowledge.store.source_requests`) beside the registry and the sync state a

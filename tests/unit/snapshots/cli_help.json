@@ -492,7 +492,7 @@
  ],
  "loom authority migrate": [
   "usage: loom authority migrate [-h] (--precopy | --status) [--threads THREADS] [--loom-user LOOM_USER] [--next-user NEXT_USER] [--pg-capacity-gb PG_CAPACITY_GB]",
-  "options: -h, --help show this help message and exit --precopy copy every scope changed since its last copy into Postgres and verify it; online and repeatable, read-only on ClickHouse --status print the scopes changed since their last copy and the window they predict --threads THREADS ClickHouse max_threads for the fingerprint reads (default 4) --loom-user LOOM_USER the ClickHouse user the deployment writes as, which --apply fences (required with --precopy) --next-user NEXT_USER the ClickHouse user the deployment starts on after the switch, with its password in LOOM_MIGRATE_NEXT_CH_PASSWORD (required with --precopy) --pg-capacity-gb PG_CAPACITY_GB the free space of the Postgres primary, in GB (required with --precopy)"
+  "options: -h, --help show this help message and exit --precopy copy every scope changed since its last copy into Postgres and verify it; online and repeatable; it writes nothing to ClickHouse but its pass event --status print the scopes changed since their last copy and the window they predict --threads THREADS ClickHouse max_threads for the fingerprint reads (default 4) --loom-user LOOM_USER the ClickHouse user the deployment writes as, which --apply fences (required with --precopy) --next-user NEXT_USER the ClickHouse user the deployment starts on after the switch, with its password in LOOM_MIGRATE_NEXT_CH_PASSWORD (required with --precopy) --pg-capacity-gb PG_CAPACITY_GB the free space of the Postgres primary, in GB (required with --precopy)"
  ],
  "loom router": [
   "usage: loom router [-h] {serve,migrate} ...",

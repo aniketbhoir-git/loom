@@ -13,7 +13,7 @@ from uuid import UUID
 import pytest
 
 from server.cli import authority_mover as mover
-from server.core import pg
+from server.core import authority_copy, pg
 from server.core.paths import PG_MIGRATIONS_DIR
 from server.memory.store import pg_memory
 from server.memory.store.rows import MEMORY_PERSISTED_COLS, build_first_version_row
@@ -27,7 +27,7 @@ def test_every_postgres_table_has_a_class() -> None:
         for path in sorted(PG_MIGRATIONS_DIR.glob("*.sql"))
         for m in re.finditer(r"CREATE TABLE IF NOT EXISTS loom\.(\w+)", path.read_text())
     }
-    assert created == set(mover.TABLE_CLASSES)
+    assert created == set(authority_copy.TABLE_CLASSES)
 
 
 def _ch_row(**over: Any) -> dict[str, Any]:

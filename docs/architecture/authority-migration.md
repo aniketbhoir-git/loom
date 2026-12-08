@@ -26,7 +26,7 @@ authority other than the configured one. The refusal names this command. On a
 ## Command
 
 ```
-loom authority migrate --precopy          # online, repeatable, read-only on ClickHouse
+loom authority migrate --precopy          # online, repeatable; writes only its pass event to ClickHouse
 loom authority migrate --apply            # fences writes, copies the changed scopes, switches
 loom authority migrate --status
 loom authority migrate --abort            # only while Postgres does not record `postgres`

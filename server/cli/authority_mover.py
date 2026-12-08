@@ -14,51 +14,20 @@ import hashlib
 import json
 import logging
 import time
-from collections.abc import AsyncIterator, Iterable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from server.core import pg
+from server.core import authority_copy, pg
 from server.core.ch import as_analyst, set_query_tag
+from server.core.errors import ValidationError
 from server.memory.store import pg_memory
 from server.memory.store.rows import MEMORY_PERSISTED_COLS, parse_memory_value
 from server.settings import settings
 
 log = logging.getLogger(__name__)
-
-# Every table the Postgres migrations create, by what the mover does with it
-# (docs/architecture/authority-migration.md, "Table classification").
-# `tests/unit/test_authority_mover.py` fails on a table this omits.
-TABLE_CLASSES: Mapping[str, str] = {
-    "authority": "mover record",
-    "scope_generations": "derived at the switch",
-    "memory_current": "copied, scope unit",
-    "memory_revisions": "copied, scope unit",
-    "memory_deliveries": "empty by design",
-    "idempotency": "copied in the window",
-    "idempotency_fences": "empty by design",
-    "erased_memories": "empty by design",
-    "erasure_ledger": "copied in the window, org unit",
-    "audit_outbox": "empty by design",
-    "knowledge_heads": "copied, scope unit",
-    "knowledge_deliveries": "empty by design",
-    "erased_documents": "empty by design",
-    "knowledge_jobs": "drained first",
-    "knowledge_datasets": "copied, org unit",
-    "memory_refusals": "copied, scope unit",
-    "cell_first": "empty by design",
-    "tenancy_mode": "empty by design",
-    "tenancy": "empty by design",
-    "cell_self": "empty by design",
-    "cell_probe": "empty by design",
-    "mcp_worker_enrollment_challenges": "empty by design",
-    "mcp_worker_accounts": "empty by design",
-    "mcp_worker_approvals": "empty by design",
-    "mcp_worker_source_readers": "empty by design",
-    "authority_mover_scopes": "mover state",
-}
 
 # The ClickHouse tables whose content must never expire: a TTL there would delete
 # ClickHouse's rows alone once Postgres holds them.
@@ -102,7 +71,7 @@ async def ch_record(ch: Any) -> dict[str, Any]:
     """ClickHouse's recorded authority, which must be `clickhouse` for a pre-copy."""
     from server.core import pg_profile
 
-    recorded = await pg_profile._ch_record_if_migrated(ch, warn=False)
+    recorded = await pg_profile.ch_record_if_migrated(ch, warn=False)
     if recorded is None:
         raise Refused(
             "this ClickHouse records no authority: boot the deployment once with "
@@ -141,7 +110,12 @@ async def check_no_ttl(ch: Any) -> None:
         "WHERE database = currentDatabase() AND name IN {names:Array(String)}",
         params={"names": list(CONTENT_TABLES)},
     )
-    held = [r["name"] for r in rows if " TTL " in str(r["create_table_query"])]
+    # The table's own clauses follow its ENGINE; a column's text precedes it.
+    held = [
+        r["name"]
+        for r in rows
+        if " TTL " in str(r["create_table_query"]).partition(" ENGINE = ")[2]
+    ]
     if held:
         raise Refused(f"these tables carry a TTL, which would delete memory: {', '.join(held)}")
 
@@ -182,19 +156,31 @@ async def check_fenceable(ch: Any, loom_user: str) -> None:
         raise Refused(
             f"{loom_user} holds no INSERT directly; a privilege through a role is not fenced"
         )
-    via_role = await ch.query_one(
-        "SELECT count() AS n FROM system.grants WHERE role_name IN "
-        "(SELECT granted_role_name FROM system.role_grants WHERE user_name = {u:String}) "
-        "AND (database IS NULL OR database = currentDatabase())",
+    roles = await ch.query_one(
+        "SELECT count() AS n FROM system.role_grants WHERE user_name = {u:String}",
         params={"u": loom_user},
     )
-    if via_role and int(via_role["n"]):
-        raise Refused(f"{loom_user} holds privileges through a role, which a REVOKE does not fence")
+    if roles and int(roles["n"]):
+        # A REVOKE from the user leaves a role's privileges, nested ones included.
+        raise Refused(f"{loom_user} holds roles, whose privileges a REVOKE does not fence")
 
 
-async def check_next_user(ch: Any, next_user: str, password: str) -> None:
-    """The ClickHouse user the deployment starts on after the switch connects and can
-    write memory."""
+async def check_next_user(ch: Any, loom_user: str, next_user: str, password: str) -> None:
+    """The ClickHouse user the deployment starts on after the switch: SQL-managed, neither
+    the user `--apply` fences nor the mover's own, and it connects and can write memory."""
+    mover = await ch.query_one("SELECT currentUser() AS u")
+    if next_user in (loom_user, mover["u"] if mover else None):
+        raise Refused(
+            f"the next user, {next_user}, must be a user of its own: --apply fences "
+            f"{loom_user} and the mover runs as {mover['u'] if mover else '?'}"
+        )
+    user = await ch.query_one(
+        "SELECT storage FROM system.users WHERE name = {u:String}", params={"u": next_user}
+    )
+    if user is None:
+        raise Refused(f"ClickHouse has no user {next_user}")
+    if user["storage"] == "users_xml":
+        raise Refused(f"{next_user} is defined in XML; create it with `loom ch-setup --user`")
     try:
         with as_analyst(next_user, password, {}):
             # Its one result column has no name, so it is read as text.
@@ -222,28 +208,20 @@ async def check_capacity(ch: Any, capacity_gb: float) -> int:
     return estimate
 
 
-async def bind_postgres(recorded: Mapping[str, Any]) -> None:
-    """Apply the Postgres migrations, then bind this Postgres to the deployment: absent
-    and empty, it records `migrating` with the deployment's id; holding a record, that
-    record must be this mover's own."""
-    from server.core.schema import pg_migrate
+_HELD = "SELECT authority, deployment_id FROM loom.authority"
 
-    await pg_migrate.migrate()
-    deployment = str(recorded["deployment_id"])
-    async with pg.transaction() as conn:
-        held = await conn.fetchrow("SELECT authority, deployment_id FROM loom.authority FOR UPDATE")
-        if held is None:
-            if await conn.fetchval("SELECT 1 FROM loom.memory_current LIMIT 1"):
-                raise Refused(
-                    "this Postgres holds memory and records no authority: name an empty one"
-                )
-            await conn.execute(
-                "INSERT INTO loom.authority (authority, epoch, deployment_id) "
-                "VALUES ('migrating', $1, $2)",
-                int(recorded["epoch"]),
-                deployment,
-            )
-            return
+
+async def _check_binding(
+    held: Mapping[str, Any] | None, deployment: str, fetchval: Callable[..., Awaitable[Any]]
+) -> None:
+    """Refuse a Postgres bound to anything but this mover's copy of `deployment`, and
+    one holding memory with no record."""
+    if held is None:
+        if await fetchval("SELECT to_regclass('loom.memory_current') IS NOT NULL") and (
+            await fetchval("SELECT 1 FROM loom.memory_current LIMIT 1")
+        ):
+            raise Refused("this Postgres holds memory and records no authority: name an empty one")
+        return
     if held["authority"] != "migrating" or held["deployment_id"] != deployment:
         raise Refused(
             f"this Postgres records {held['authority']} for deployment {held['deployment_id']}, "
@@ -251,7 +229,108 @@ async def bind_postgres(recorded: Mapping[str, Any]) -> None:
         )
 
 
+async def bind_postgres(recorded: Mapping[str, Any]) -> None:
+    """Bind this Postgres to the deployment: absent and empty, it records `migrating`
+    with the deployment's id; holding a record, that record must be this mover's own. A
+    record or memory already there is checked before the Postgres migrations run, so a
+    wrong LOOM_PG_DSN changes nothing."""
+    from server.core.schema import pg_migrate
+
+    deployment = str(recorded["deployment_id"])
+    if await pg.fetchval("SELECT to_regclass('loom.authority') IS NOT NULL"):
+        await _check_binding(await pg.fetchrow(_HELD), deployment, pg.fetchval)
+    await pg_migrate.migrate()
+    async with pg.transaction() as conn:
+        held = await conn.fetchrow(_HELD + " FOR UPDATE")
+        await _check_binding(held, deployment, conn.fetchval)
+        if held is not None:
+            return
+        await conn.execute(
+            "INSERT INTO loom.authority (authority, epoch, deployment_id) "
+            "VALUES ('migrating', $1, $2)",
+            int(recorded["epoch"]),
+            deployment,
+        )
+
+
+# ---- reading ClickHouse ------------------------------------------------------------------
+
+
+class ServerPin:
+    """The ClickHouse server a pass reads from. Each read names its server
+    (`hostName()`), and a pass whose reads land on two servers refuses: a fingerprint
+    read on one replica and a copy read on another that lags it would record a write the
+    copy never read."""
+
+    def __init__(self) -> None:
+        self.host: str | None = None
+
+    def check(self, host: Any) -> None:
+        host = str(host)
+        if self.host is None:
+            self.host = host
+        elif host != self.host:
+            raise Refused(
+                f"the mover's reads reached two ClickHouse servers ({self.host}, {host}): "
+                "point LOOM_CH_HOST at one server of the cluster"
+            )
+
+
+# The keyset columns' parameter types, for `_pages`.
+_KEY_TYPES = {
+    "agent": "String",
+    "user_id": "String",
+    "session_id": "String",
+    "memory_key": "String",
+    "version": "UInt64",
+}
+HEAD_ORDER = ("agent", "user_id", "session_id", "memory_key")
+# The table's sort key within a scope: the keyset reads a range of the primary index.
+REVISION_ORDER = (*HEAD_ORDER, "version")
+
+
+async def _pages(
+    ch: Any, table: str, scope: Scope, order: tuple[str, ...], threads: int, pin: ServerPin
+) -> AsyncIterator[list[dict[str, Any]]]:
+    """A scope's rows of `table` FINAL in `order`, a unique key of the table, a page at a
+    time, keyset-paginated on it."""
+    params: dict[str, Any] = {
+        "org": scope[0],
+        "ns": scope[1],
+        "limit": PAGE_ROWS,
+        "threads": threads,
+    }
+    columns = ", ".join(order)
+    after = ""
+    while True:
+        page = await ch.query_all(
+            f"SELECT *, hostName() AS mover_host FROM loom.{table} FINAL "
+            f"WHERE org = {{org:String}} AND namespace = {{ns:String}}{after} "
+            f"ORDER BY {columns} LIMIT {{limit:UInt32}} SETTINGS max_threads = {{threads:UInt32}}",
+            params=params,
+        )
+        if not page:
+            return
+        pin.check(page[0]["mover_host"])
+        yield page
+        if len(page) < PAGE_ROWS:
+            return
+        for i, k in enumerate(order):
+            params[f"k{i}"] = page[-1][k]
+        after = (
+            f" AND ({columns}) > ("
+            + ", ".join(f"{{k{i}:{_KEY_TYPES[k]}}}" for i, k in enumerate(order))
+            + ")"
+        )
+
+
 # ---- the fingerprint --------------------------------------------------------------------
+
+
+# A recorded fingerprint not yet verified: written with the copy, made the fingerprint
+# once the copy verifies. Its partitions are read again and its scope counts as changed
+# until then, so a copy cut short or failing verification is copied again.
+PENDING = "pending:"
 
 
 @dataclass
@@ -272,34 +351,45 @@ def row_count(fingerprint: str) -> int:
     return int(fingerprint.split(":")[1])
 
 
-async def _part_sets(ch: Any, table: str) -> dict[str, str]:
+async def _part_sets(ch: Any, table: str, pin: ServerPin) -> dict[str, str]:
+    """Each partition's active part set. A lightweight update writes its patch parts
+    under a partition of their own, `patch-<hash>-<partition>`; they count in the data
+    partition's set, whose own parts it does not rename."""
     rows = await ch.query_all(
-        "SELECT partition_id, toString(cityHash64(arraySort(groupArray(name)))) AS parts "
+        "SELECT replaceRegexpOne(partition_id, '^patch-[0-9a-f]+-', '') AS partition, "
+        "toString(cityHash64(arraySort(groupArray(name)))) AS parts, "
+        "hostName() AS mover_host "
         "FROM system.parts WHERE database = currentDatabase() AND table = {t:String} AND active "
-        "GROUP BY partition_id",
+        "GROUP BY partition",
         params={"t": table},
     )
-    return {str(r["partition_id"]): str(r["parts"]) for r in rows}
+    for r in rows:
+        pin.check(r["mover_host"])
+    return {str(r["partition"]): str(r["parts"]) for r in rows}
 
 
 async def _partition_fingerprints(
-    ch: Any, table: str, partition: str, threads: int
+    ch: Any, table: str, partition: str, threads: int, pin: ServerPin
 ) -> dict[Scope, str]:
     rows = await ch.query_all(
         f"SELECT org, namespace, count() AS n, uniqExact({FINGERPRINTED[table]}) AS u, "
         # Hashed as one tuple: cityHash64 of a NULL argument is NULL, which `sum` skips.
-        f"toString(sum(cityHash64(tuple({_IDENTITY}, {_SMALL})))) AS h "
+        f"toString(sum(cityHash64(tuple({_IDENTITY}, {_SMALL})))) AS h, "
+        "any(hostName()) AS mover_host "
         f"FROM loom.{table} FINAL WHERE _partition_id = {{p:String}} GROUP BY org, namespace "
         "SETTINGS max_threads = {threads:UInt32}",
         params={"p": partition, "threads": threads},
     )
+    for r in rows:
+        pin.check(r["mover_host"])
     return {(r["org"], r["namespace"]): f"{FORM}:{r['n']}:{r['u']}:{r['h']}" for r in rows}
 
 
-async def fingerprint_pass(ch: Any, table: str, threads: int) -> Pass:
+async def fingerprint_pass(ch: Any, table: str, threads: int, pin: ServerPin) -> Pass:
     """The scopes of `table` whose fingerprint differs from the one recorded at their
-    last copy. A partition whose active part set is the one recorded is skipped; one that
-    left ClickHouse changes every scope recorded in it."""
+    last verified copy. A partition is skipped only when every row recorded there holds
+    a verified fingerprint in the current form at its current part set; one that left
+    ClickHouse changes every scope recorded in it."""
     set_query_tag("authority.migrate.fingerprint")
     recorded: dict[str, dict[Scope, tuple[str, str]]] = {}
     for r in await pg.fetch(
@@ -312,7 +402,7 @@ async def fingerprint_pass(ch: Any, table: str, threads: int) -> Pass:
             r["parts"],
         )
     out = Pass()
-    current = await _part_sets(ch, table)
+    current = await _part_sets(ch, table, pin)
     for partition in sorted(set(current) | set(recorded)):
         before = recorded.get(partition, {})
         parts = current.get(partition)
@@ -324,7 +414,7 @@ async def fingerprint_pass(ch: Any, table: str, threads: int) -> Pass:
             for scope, (fingerprint, _parts) in before.items():
                 out.rows[scope] = out.rows.get(scope, 0) + row_count(fingerprint)
             continue
-        now = await _partition_fingerprints(ch, table, partition, threads) if parts else {}
+        now = await _partition_fingerprints(ch, table, partition, threads, pin) if parts else {}
         out.parts[partition] = parts or ""
         out.scopes[partition] = now
         for scope, fingerprint in now.items():
@@ -382,15 +472,15 @@ def committed_at(stored: Mapping[str, Any]) -> datetime:
     return _EPOCH + timedelta(microseconds=int(stored["version"]) // 1000)
 
 
-def revision(stored: Mapping[str, Any], seq: int) -> dict[str, Any]:
+def revision(stored: Mapping[str, Any]) -> dict[str, Any]:
     """The `loom.memory_revisions` row a migrated version becomes. The payload is kept
     only where the payload clearing pass keeps it (`pg_memory.CLEARABLE` excludes a
     user's profile versions); ClickHouse's history holds every other one. The typed
     metadata columns are what the table's trigger derives from the payload, so a
-    cleared revision has them too."""
+    cleared revision has them too. Its `seq` is assigned in Postgres, in the scope's
+    `(version, memory_id)` order."""
     profile = stored.get("agent") == "-" and stored.get("memory_type") == "profile"
     return {
-        "seq": seq,
         "user_id": stored["user_id"],
         "memory_id": str(stored["memory_id"]),
         "version": int(stored["version"]),
@@ -422,7 +512,6 @@ def head(stored: Mapping[str, Any]) -> dict[str, Any]:
 
 
 REVISION_COLUMNS = (
-    "seq",
     "user_id",
     "memory_id",
     "version",
@@ -449,9 +538,7 @@ HEAD_COLUMNS = (
     "content_sha256",
     "row",
 )
-
-_REVISION_TYPES = {
-    "seq": "bigint",
+_TYPES = {
     "memory_id": "uuid",
     "version": "bigint",
     "committed_at": "timestamptz",
@@ -459,44 +546,56 @@ _REVISION_TYPES = {
     "audit": "jsonb",
 }
 
-_INSERT_REVISIONS = (
-    f"INSERT INTO loom.memory_revisions (org, namespace, {', '.join(REVISION_COLUMNS)}) "
-    "SELECT $1, $2, * FROM unnest("
-    + ", ".join(
-        f"${i}::{_REVISION_TYPES.get(c, 'text')}[]" for i, c in enumerate(REVISION_COLUMNS, 3)
-    )
-    + ")"
-)
 
-# The scope's heads, read from ClickHouse before its revisions, wait in a temporary
-# table until the revisions are in: a head then always finds its revision, since a
-# write's revision lands with its head (`loom.memory_versions_mv`) and the revisions are
-# read later. A head that still finds none was written between the two reads' sight of
-# the tables; the copy rolls back and counts as a failed verification.
-_HEADS_TEMP = (
-    "CREATE TEMPORARY TABLE mover_heads (agent text, user_id text, session_id text, "
-    "memory_key text, memory_id uuid, version bigint, content_sha256 text, row jsonb) "
-    "ON COMMIT DROP"
+def _staging(name: str, columns: tuple[str, ...]) -> tuple[str, str]:
+    """A temporary table for a copy's rows read from ClickHouse, each with its `digest`,
+    dropped at the copy's commit, and the insert of a page into it."""
+    types = [_TYPES.get(c, "text") for c in columns]
+    create = (
+        f"CREATE TEMPORARY TABLE {name} ("
+        + ", ".join(f"{c} {t}" for c, t in zip(columns, types, strict=True))
+        + ", digest numeric) ON COMMIT DROP"
+    )
+    insert = (
+        f"INSERT INTO {name} SELECT * FROM unnest("
+        + ", ".join(f"${i}::{t}[]" for i, t in enumerate([*types, "numeric"], 1))
+        + ")"
+    )
+    return create, insert
+
+
+_STAGE_REVISIONS = _staging("mover_revisions", REVISION_COLUMNS)
+_STAGE_HEADS = _staging("mover_heads", HEAD_COLUMNS)
+# A scope's revisions, numbered 1..n in `(version, memory_id)` order.
+_INSERT_REVISIONS = (
+    f"INSERT INTO loom.memory_revisions (org, namespace, seq, {', '.join(REVISION_COLUMNS)}) "
+    "SELECT $1, $2, row_number() OVER (ORDER BY version, memory_id), "
+    f"{', '.join(REVISION_COLUMNS)} FROM mover_revisions"
 )
-_STAGE_HEADS = (
-    "INSERT INTO mover_heads SELECT * FROM unnest($1::text[], $2::text[], $3::text[], "
-    "$4::text[], $5::uuid[], $6::bigint[], $7::text[], $8::jsonb[])"
-)
+# A head's revision: the one of its memory, version and identity.
 _HEAD_REVISION = (
     "r.org = $1 AND r.memory_id = h.memory_id AND r.namespace = $2 "
     "AND r.version = h.version AND r.agent = h.agent AND r.user_id = h.user_id "
     "AND r.session_id = h.session_id AND r.memory_key = h.memory_key"
 )
-_UNMATCHED_HEADS = (
-    "SELECT count(*) FROM mover_heads h WHERE NOT EXISTS "
-    f"(SELECT 1 FROM loom.memory_revisions r WHERE {_HEAD_REVISION})"
+# An erased memory: the erasure tombstoned its head in place and deleted the head's
+# version (a summary quoting the user may keep older ones). A Postgres-authority erasure
+# deletes such a head, so the copy leaves it out; a live head without its revision is a
+# torn read.
+_ERASED = "h.row ? 'tombstoned_at'"
+_TORN_HEADS = (
+    "SELECT h.memory_key FROM mover_heads h WHERE NOT EXISTS "
+    f"(SELECT 1 FROM loom.memory_revisions r WHERE {_HEAD_REVISION}) AND NOT ({_ERASED}) "
+    "ORDER BY h.memory_key LIMIT 3"
 )
 _INSERT_HEADS = (
-    "INSERT INTO loom.memory_current (org, namespace, agent, user_id, session_id, memory_key, "
-    "memory_id, version, seq, content_sha256, row) "
+    "WITH copied AS (INSERT INTO loom.memory_current (org, namespace, agent, user_id, "
+    "session_id, memory_key, memory_id, version, seq, content_sha256, row) "
     "SELECT $1, $2, h.agent, h.user_id, h.session_id, h.memory_key, h.memory_id, h.version, "
-    "r.seq, h.content_sha256, h.row FROM mover_heads h "
-    f"JOIN loom.memory_revisions r ON {_HEAD_REVISION}"
+    f"r.seq, h.content_sha256, h.row FROM mover_heads h JOIN loom.memory_revisions r "
+    f"ON {_HEAD_REVISION} RETURNING agent, user_id, session_id, memory_key) "
+    "SELECT count(*) AS n, coalesce(sum(h.digest), 0) AS digest FROM mover_heads h "
+    "JOIN copied c USING (agent, user_id, session_id, memory_key)"
 )
 
 
@@ -504,59 +603,10 @@ class Torn(Exception):
     """A scope's copy read a head whose revision it did not read."""
 
 
-def _columns(rows: list[dict[str, Any]], names: Iterable[str]) -> list[list[Any]]:
-    return [[r[c] for r in rows] for c in names]
-
-
-async def _pages(
-    ch: Any, table: str, scope: Scope, order: str, threads: int
-) -> AsyncIterator[list[dict[str, Any]]]:
-    """A scope's rows of `table` FINAL in `order`, a page at a time, keyset-paginated on
-    `order`'s columns."""
-    params: dict[str, Any] = {
-        "org": scope[0],
-        "ns": scope[1],
-        "limit": PAGE_ROWS,
-        "threads": threads,
-    }
-    after = ""
-    keys = [c.strip() for c in order.split(",")]
-    while True:
-        page = await ch.query_all(
-            f"SELECT * FROM loom.{table} FINAL WHERE org = {{org:String}} "
-            f"AND namespace = {{ns:String}}{after} ORDER BY {order} LIMIT {{limit:UInt32}} "
-            "SETTINGS max_threads = {threads:UInt32}",
-            params=params,
-        )
-        if not page:
-            return
-        yield page
-        if len(page) < PAGE_ROWS:
-            return
-        last = page[-1]
-        for i, k in enumerate(keys):
-            params[f"k{i}"] = last[k]
-        after = (
-            f" AND ({order}) > ("
-            + ", ".join(f"{{k{i}:{_KEY_TYPES[k]}}}" for i, k in enumerate(keys))
-            + ")"
-        )
-
-
-_KEY_TYPES = {
-    "agent": "String",
-    "user_id": "String",
-    "session_id": "String",
-    "memory_key": "String",
-    "version": "UInt64",
-    "memory_id": "UUID",
-}
-
-
 @dataclass
 class Copied:
-    """What a scope's copy read from ClickHouse: its row counts and the sum of their
-    `digest`s, heads and revisions apart."""
+    """What a scope's copy stored from its ClickHouse read: its row counts and the sum
+    of their `digest`s, heads and revisions apart."""
 
     heads: int = 0
     revisions: int = 0
@@ -564,52 +614,69 @@ class Copied:
     revision_digest: int = 0
 
 
+def _convert(scope: Scope, raw: Mapping[str, Any]) -> dict[str, Any]:
+    """`stored_row`, refused naming the scope and key for a value Postgres cannot store."""
+    try:
+        return stored_row(raw)
+    except ValidationError as e:
+        raise Refused(
+            f"scope {scope[0]}/{scope[1]}, key {raw.get('memory_key')!r} version "
+            f"{raw.get('version')}: {e}; correct or delete it under the ClickHouse authority"
+        ) from None
+
+
+async def _stage(
+    conn: Any,
+    insert: str,
+    rows: list[dict[str, Any]],
+    columns: tuple[str, ...],
+) -> int:
+    digests = [digest(r) for r in rows]
+    await conn.execute(insert, *[[r[c] for r in rows] for c in columns], digests)
+    return sum(digests)
+
+
 async def copy_scope(
     ch: Any,
     scope: Scope,
-    recorded: Mapping[tuple[str, str], tuple[str, str]],
+    recorded: Mapping[tuple[str, str], str],
     threads: int,
+    pin: ServerPin,
 ) -> Copied:
     """Replace the scope's heads and revisions in Postgres with ClickHouse's, in one
-    transaction, with its mover rows: `recorded` maps each recomputed (table, partition)
-    to this scope's (fingerprint, part set) there, read before this copy. A recomputed
-    partition where the scope has no rows any more loses its row. Raises `Torn`, having
-    written nothing, when a head's revision was not among the revisions read."""
+    transaction, with its mover rows pending: `recorded` maps each recomputed (table,
+    partition) to this scope's fingerprint there, read before this copy (empty where the
+    scope has no rows there now). Heads are read before revisions; raises `Torn`,
+    having written nothing, when a head's revision was not among those read."""
     org, namespace = scope
     out = Copied()
     set_query_tag("authority.migrate.copy")
     async with pg.transaction() as conn:
+        # Held to the commit: an erasure's removal from the copy waits for this copy, which
+        # may have read ClickHouse before the erasure did (`authority_copy`).
+        await authority_copy.lock_org(conn, org)
         for table in ("memory_current", "memory_revisions"):
             await conn.execute(
                 f"DELETE FROM loom.{table} WHERE org = $1 AND namespace = $2", org, namespace
             )
-        await conn.execute(_HEADS_TEMP)
-        heads = _pages(ch, "memory", scope, "agent, user_id, session_id, memory_key", threads)
-        async for page in heads:
-            batch = [head(stored_row(raw)) for raw in page]
-            await conn.execute(_STAGE_HEADS, *_columns(batch, HEAD_COLUMNS))
-            out.heads += len(batch)
-            out.head_digest += sum(digest(h) for h in batch)
-        seq = 0
-        async for page in _pages(ch, "memory_versions", scope, "version, memory_id", threads):
-            batch = []
-            for raw in page:
-                seq += 1
-                batch.append(revision(stored_row(raw), seq))
-            await conn.execute(
-                _INSERT_REVISIONS, org, namespace, *_columns(batch, REVISION_COLUMNS)
-            )
+        for create, _insert in (_STAGE_HEADS, _STAGE_REVISIONS):
+            await conn.execute(create)
+        async for page in _pages(ch, "memory", scope, HEAD_ORDER, threads, pin):
+            batch = [head(_convert(scope, raw)) for raw in page]
+            await _stage(conn, _STAGE_HEADS[1], batch, HEAD_COLUMNS)
+        async for page in _pages(ch, "memory_versions", scope, REVISION_ORDER, threads, pin):
+            batch = [revision(_convert(scope, raw)) for raw in page]
+            out.revision_digest += await _stage(conn, _STAGE_REVISIONS[1], batch, REVISION_COLUMNS)
             out.revisions += len(batch)
-            out.revision_digest += sum(digest(r) for r in batch)
-        unmatched = await conn.fetchval(_UNMATCHED_HEADS, org, namespace)
-        if unmatched:
-            raise Torn(f"{unmatched} heads were read without their revision")
-        await conn.execute(_INSERT_HEADS, org, namespace)
-        keys = [k for k, (fingerprint, _parts) in recorded.items() if fingerprint]
+        await conn.execute(_INSERT_REVISIONS, org, namespace)
+        torn = [r["memory_key"] for r in await conn.fetch(_TORN_HEADS, org, namespace)]
+        if torn:
+            raise Torn(f"heads read without their revision, keys {torn}")
+        copied = await conn.fetchrow(_INSERT_HEADS, org, namespace)
+        out.heads, out.head_digest = int(copied["n"]), int(copied["digest"])
         await conn.execute(
             "DELETE FROM loom.authority_mover_scopes WHERE org = $1 AND namespace = $2 "
-            "AND (source_table, partition_id) IN "
-            "(SELECT * FROM unnest($3::text[], $4::text[]))",
+            "AND (source_table, partition_id) IN (SELECT * FROM unnest($3::text[], $4::text[]))",
             org,
             namespace,
             [t for t, _p in recorded],
@@ -618,61 +685,92 @@ async def copy_scope(
         await conn.execute(
             "INSERT INTO loom.authority_mover_scopes "
             "(org, namespace, source_table, partition_id, fingerprint, parts) "
-            "SELECT $1, $2, * FROM unnest($3::text[], $4::text[], $5::text[], $6::text[])",
+            "SELECT $1, $2, t, p, $5 || f, '' FROM unnest($3::text[], $4::text[], $6::text[]) "
+            "AS k(t, p, f)",
             org,
             namespace,
-            [t for t, _p in keys],
-            [p for _t, p in keys],
-            [recorded[k][0] for k in keys],
-            [recorded[k][1] for k in keys],
+            [t for t, _p in recorded],
+            [p for _t, p in recorded],
+            PENDING,
+            list(recorded.values()),
         )
     return out
 
 
+async def _read_back_digest(conn: Any, sql: str, scope: Scope) -> tuple[int, int]:
+    n = total = 0
+    async for r in conn.cursor(sql, *scope, prefetch=PAGE_ROWS):
+        n += 1
+        total += digest(dict(r))
+    return n, total
+
+
 async def verify_scope(scope: Scope, copied: Copied) -> list[str]:
-    """What the Postgres copy of `scope` gets wrong, read back after its commit: the rows
-    hash as the ones the copy read from ClickHouse, each head's seq is a revision of the
-    same memory and version, and no delivery is owed."""
+    """What the Postgres copy of `scope` gets wrong, read back after its commit a page
+    at a time: the rows hash as the ones the copy stored, the revisions are numbered in
+    `(version, memory_id)` order, each head's seq is a revision of its memory and
+    version, and no delivery is owed."""
     org, namespace = scope
     problems: list[str] = []
-    revisions = await pg.fetch(
-        f"SELECT {', '.join(REVISION_COLUMNS)} FROM loom.memory_revisions "
-        "WHERE org = $1 AND namespace = $2",
-        org,
-        namespace,
-    )
-    heads = await pg.fetch(
-        f"SELECT {', '.join(HEAD_COLUMNS)} FROM loom.memory_current "
-        "WHERE org = $1 AND namespace = $2",
-        org,
-        namespace,
-    )
-    if (len(heads), len(revisions)) != (copied.heads, copied.revisions):
-        problems.append(
-            f"{len(heads)} heads and {len(revisions)} revisions read back, "
-            f"{copied.heads} and {copied.revisions} copied"
+    where = "WHERE org = $1 AND namespace = $2"
+    async with pg.transaction() as conn:
+        revisions = await _read_back_digest(
+            conn, f"SELECT {', '.join(REVISION_COLUMNS)} FROM loom.memory_revisions {where}", scope
         )
-    elif sum(digest(dict(r)) for r in revisions) != copied.revision_digest:
-        problems.append("the revisions read back hash differently from the ones copied")
-    elif sum(digest(dict(h)) for h in heads) != copied.head_digest:
-        problems.append("the heads read back hash differently from the ones copied")
-    orphans = await pg.fetchval(
-        "SELECT count(*) FROM loom.memory_current c WHERE c.org = $1 AND c.namespace = $2 "
-        "AND NOT EXISTS (SELECT 1 FROM loom.memory_revisions r WHERE r.org = c.org "
-        "AND r.namespace = c.namespace AND r.seq = c.seq AND r.memory_id = c.memory_id "
-        "AND r.version = c.version)",
-        org,
-        namespace,
-    )
+        heads = await _read_back_digest(
+            conn, f"SELECT {', '.join(HEAD_COLUMNS)} FROM loom.memory_current {where}", scope
+        )
+        misnumbered = await conn.fetchval(
+            "SELECT count(*) FROM (SELECT seq, row_number() OVER (ORDER BY version, memory_id) "
+            f"AS n FROM loom.memory_revisions {where}) s WHERE seq <> n",
+            org,
+            namespace,
+        )
+        orphans = await conn.fetchval(
+            "SELECT count(*) FROM loom.memory_current c WHERE c.org = $1 AND c.namespace = $2 "
+            "AND NOT EXISTS (SELECT 1 FROM loom.memory_revisions r WHERE r.org = c.org "
+            "AND r.namespace = c.namespace AND r.seq = c.seq AND r.memory_id = c.memory_id "
+            "AND r.version = c.version)",
+            org,
+            namespace,
+        )
+        owed = await conn.fetchval(
+            f"SELECT 1 FROM loom.memory_deliveries {where} LIMIT 1", org, namespace
+        )
+    if revisions != (copied.revisions, copied.revision_digest):
+        problems.append(
+            f"{revisions[0]} revisions read back, {copied.revisions} copied, or their hashes differ"
+        )
+    if heads != (copied.heads, copied.head_digest):
+        problems.append(
+            f"{heads[0]} heads read back, {copied.heads} copied, or their hashes differ"
+        )
+    if misnumbered:
+        problems.append(f"{misnumbered} revisions are numbered out of (version, memory_id) order")
     if orphans:
         problems.append(f"{orphans} heads point at no revision of their memory and version")
-    if await pg.fetchval(
-        "SELECT 1 FROM loom.memory_deliveries WHERE org = $1 AND namespace = $2 LIMIT 1",
-        org,
-        namespace,
-    ):
+    if owed:
         problems.append("a delivery is owed")
     return problems
+
+
+async def _verified(scope: Scope) -> None:
+    """The scope's pending mover rows become its fingerprints, and a pending empty one,
+    a partition the scope left, goes."""
+    async with pg.transaction() as conn:
+        await conn.execute(
+            "DELETE FROM loom.authority_mover_scopes WHERE org = $1 AND namespace = $2 "
+            "AND fingerprint = $3",
+            *scope,
+            PENDING,
+        )
+        await conn.execute(
+            "UPDATE loom.authority_mover_scopes SET fingerprint = substr(fingerprint, $4), "
+            "verified_at = now() WHERE org = $1 AND namespace = $2 AND fingerprint LIKE $3",
+            *scope,
+            PENDING + "%",
+            len(PENDING) + 1,
+        )
 
 
 # ---- a pass -----------------------------------------------------------------------------
@@ -681,37 +779,38 @@ async def verify_scope(scope: Scope, copied: Copied) -> list[str]:
 @dataclass
 class Report:
     """One pass: the scopes that changed in each table, the scopes copied and the rows
-    they held, and how long it took."""
+    they held, how long the pass took and how long its copies and verifications took."""
 
     changed: dict[str, int] = field(default_factory=dict)
     scopes: int = 0
     rows: int = 0
     seconds: float = 0.0
+    copy_seconds: float = 0.0
 
     @property
     def rate(self) -> float:
-        return self.rows / self.seconds if self.seconds else 0.0
+        """Rows copied and verified per second of copying."""
+        return self.rows / self.copy_seconds if self.copy_seconds else 0.0
 
 
-async def fingerprints(ch: Any, threads: int) -> dict[str, Pass]:
-    return {table: await fingerprint_pass(ch, table, threads) for table in FINGERPRINTED}
+async def fingerprints(ch: Any, threads: int, pin: ServerPin) -> dict[str, Pass]:
+    return {table: await fingerprint_pass(ch, table, threads, pin) for table in FINGERPRINTED}
 
 
-def _recorded_for(
-    scope: Scope, passes: Mapping[str, Pass]
-) -> dict[tuple[str, str], tuple[str, str]]:
-    """The scope's (fingerprint, part set) in each recomputed partition: an empty
-    fingerprint where it has no rows there now."""
+def _recorded_for(scope: Scope, passes: Mapping[str, Pass]) -> dict[tuple[str, str], str]:
+    """The scope's fingerprint in each recomputed partition: empty where it has no rows
+    there now."""
     return {
-        (table, partition): (now.get(scope, ""), p.parts[partition])
+        (table, partition): now.get(scope, "")
         for table, p in passes.items()
         for partition, now in p.scopes.items()
     }
 
 
 async def _settle_parts(passes: Mapping[str, Pass]) -> None:
-    """Record the part set each recomputed partition was read at for the scopes whose
-    fingerprint there did not change, so the next pass skips the partition."""
+    """Record the part set each recomputed partition was read at, once every changed
+    scope of the pass verified, so the next pass skips the partitions nothing changed
+    in since."""
     for table, p in passes.items():
         for partition, parts in p.parts.items():
             await pg.execute(
@@ -723,36 +822,53 @@ async def _settle_parts(passes: Mapping[str, Pass]) -> None:
             )
 
 
+async def _copy_verified(
+    ch: Any, scope: Scope, passes: Mapping[str, Pass], threads: int, pin: ServerPin
+) -> Copied:
+    """Copy and verify the scope, again after a failure; `VERIFY_TRIES` failures in a
+    row stop the run, the scope's rows left pending."""
+    problems: list[str] = []
+    for _attempt in range(VERIFY_TRIES):
+        try:
+            copied = await copy_scope(ch, scope, _recorded_for(scope, passes), threads, pin)
+            problems = await verify_scope(scope, copied)
+        except Torn as e:
+            problems = [str(e)]
+        if not problems:
+            await _verified(scope)
+            return copied
+        log.warning("scope %s/%s failed verification (%s)", *scope, "; ".join(problems))
+    raise Refused(
+        f"scope {scope[0]}/{scope[1]} failed verification {VERIFY_TRIES} times: "
+        + "; ".join(problems)
+    )
+
+
+# One pass at a time: two interleaved passes could record one's older copy over the
+# other's newer one.
+_PASS_LOCK = 0x6C6F6F6D_6D6F7665  # "loommove"
+
+
 async def precopy(ch: Any, threads: int) -> Report:
     """One pre-copy pass: fingerprint every table, then copy and verify each scope that
-    changed. A scope failing verification `VERIFY_TRIES` times in a row stops the run."""
+    changed, then record the part sets read."""
     started = time.monotonic()
-    passes = await fingerprints(ch, threads)
-    report = Report(changed={t: len(p.changed) for t, p in passes.items()})
-    changed = sorted(set().union(*(p.changed for p in passes.values())))
-    for scope in changed:
-        for attempt in range(1, VERIFY_TRIES + 1):
-            try:
-                copied = await copy_scope(ch, scope, _recorded_for(scope, passes), threads)
-                problems = await verify_scope(scope, copied)
-            except Torn as e:
-                problems = [str(e)]
-            if not problems:
-                break
-            log.warning("scope %s/%s failed verification (%s)", *scope, "; ".join(problems))
-            # Its mover rows go, so the next pass copies it again whatever happens here.
-            await pg.execute(
-                "DELETE FROM loom.authority_mover_scopes WHERE org = $1 AND namespace = $2",
-                *scope,
-            )
-            if attempt == VERIFY_TRIES:
-                raise Refused(
-                    f"scope {scope[0]}/{scope[1]} failed verification {VERIFY_TRIES} times: "
-                    + "; ".join(problems)
-                )
-        report.scopes += 1
-        report.rows += copied.heads + copied.revisions
-    await _settle_parts(passes)
+    async with pg.connection() as lock:
+        if not await lock.fetchval("SELECT pg_try_advisory_lock($1)", _PASS_LOCK):
+            raise Refused("another `loom authority migrate` pass holds this Postgres")
+        try:
+            pin = ServerPin()
+            passes = await fingerprints(ch, threads, pin)
+            report = Report(changed={t: len(p.changed) for t, p in passes.items()})
+            copying = time.monotonic()
+            for scope in sorted(set().union(*(p.changed for p in passes.values()))):
+                copied = await _copy_verified(ch, scope, passes, threads, pin)
+                report.scopes += 1
+                report.rows += copied.heads + copied.revisions
+            report.copy_seconds = time.monotonic() - copying
+            await _settle_parts(passes)
+        finally:
+            await lock.execute("SELECT pg_advisory_unlock($1)", _PASS_LOCK)
     report.seconds = time.monotonic() - started
     return report
 
@@ -761,8 +877,8 @@ PASS_EVENT = "authority.migrate.precopy"
 
 
 async def record_pass(ch: Any, report: Report) -> None:
-    """The pass's `authority_mover` event in `loom.agent_events`, whose rate `--status`
-    predicts the window from."""
+    """The pass's `authority_mover` event in `loom.agent_events`, whose copy rate
+    `--status` predicts the window from."""
     from server.core.ch_writes import batched_insert_settings
     from server.observability.events import AgentEvent
 
@@ -781,6 +897,7 @@ async def record_pass(ch: Any, report: Report) -> None:
         args={
             "scopes": str(report.scopes),
             "rows": str(report.rows),
+            "copy_ms": str(int(report.copy_seconds * 1000)),
             **{f"changed_{t}": str(n) for t, n in report.changed.items()},
         },
     )
@@ -789,7 +906,8 @@ async def record_pass(ch: Any, report: Report) -> None:
 
 @dataclass
 class Status:
-    """What a pass would copy now, and how long the last pass's rate predicts it takes."""
+    """What a pass would copy now, and how long the last pass's copy rate predicts it
+    takes."""
 
     changed: dict[str, int]
     rows: int
@@ -803,30 +921,34 @@ class Status:
         return self.fingerprint_seconds + self.rows / self.last_rate
 
 
+async def last_rate(ch: Any) -> float | None:
+    """Rows per second of copying in the last pass that copied rows."""
+    last = await ch.query_one(
+        "SELECT args['rows'] AS rows, args['copy_ms'] AS copy_ms FROM loom.agent_events "
+        "WHERE org = '-' AND namespace = '-' AND agent = 'authority_mover' "
+        "AND operation = {op:String} AND toUInt64OrZero(args['rows']) > 0 "
+        "AND toUInt64OrZero(args['copy_ms']) > 0 ORDER BY ts DESC LIMIT 1",
+        params={"op": PASS_EVENT},
+    )
+    if not last:
+        return None
+    return int(last["rows"]) / (int(last["copy_ms"]) / 1000)
+
+
 async def status(ch: Any, threads: int) -> Status:
     """A read-only fingerprint pass: the scopes changed since their last copy, the rows
-    they hold now, and the window the last pass's rate predicts."""
+    they hold now, and the window the last pass's copy rate predicts."""
     if not await pg.fetchval("SELECT to_regclass('loom.authority_mover_scopes') IS NOT NULL"):
         raise Refused("no pre-copy pass has run: start with `loom authority migrate --precopy`")
     started = time.monotonic()
-    passes = await fingerprints(ch, threads)
+    passes = await fingerprints(ch, threads, ServerPin())
     elapsed = time.monotonic() - started
     changed = set().union(*(p.changed for p in passes.values()))
     # A changed scope is copied whole: every row it holds in every partition.
     rows = sum(n for p in passes.values() for scope, n in p.rows.items() if scope in changed)
-    last = await ch.query_one(
-        "SELECT args['rows'] AS rows, latency_ms FROM loom.agent_events "
-        "WHERE org = '-' AND namespace = '-' AND agent = 'authority_mover' "
-        "AND operation = {op:String} AND toUInt64OrZero(args['rows']) > 0 "
-        "ORDER BY ts DESC LIMIT 1",
-        params={"op": PASS_EVENT},
-    )
-    rate = None
-    if last and int(last["latency_ms"]) > 0 and int(last["rows"] or 0) > 0:
-        rate = int(last["rows"]) / (int(last["latency_ms"]) / 1000)
     return Status(
         changed={t: len(p.changed) for t, p in passes.items()},
         rows=rows,
         fingerprint_seconds=elapsed,
-        last_rate=rate,
+        last_rate=await last_rate(ch),
     )

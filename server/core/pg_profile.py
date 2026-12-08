@@ -130,7 +130,7 @@ async def _ch_record(ch: Any) -> dict[str, Any] | None:
     return dict(row) if row else None
 
 
-async def _ch_record_if_migrated(ch: Any, *, warn: bool = True) -> dict[str, Any] | None:
+async def ch_record_if_migrated(ch: Any, *, warn: bool = True) -> dict[str, Any] | None:
     """`_ch_record`, or None before the migration that adds its table has run. `warn`:
     log that the table is missing (a boot); a CLI command passes False."""
     try:
@@ -244,9 +244,9 @@ async def _check_recorded(ch: Any) -> None:
 
 
 async def _recorded_matching(ch: Any, *, warn: bool = True) -> dict[str, Any] | None:
-    """ClickHouse's record (`_ch_record_if_migrated`), refused when it names another
+    """ClickHouse's record (`ch_record_if_migrated`), refused when it names another
     authority than the configured one."""
-    recorded = await _ch_record_if_migrated(ch, warn=warn)
+    recorded = await ch_record_if_migrated(ch, warn=warn)
     if recorded is not None and recorded["authority"] != settings.storage_authority:
         raise _other_authority(recorded)
     return recorded
