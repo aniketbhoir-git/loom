@@ -16,7 +16,7 @@ from fastapi import HTTPException
 
 from server.auth.context import current_auth
 from server.code.app.member_writes import assert_own_row
-from server.core import pg
+from server.core import pg, tenant_slots
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
@@ -174,7 +174,10 @@ async def nearest_existing_rows(
         execution_planes=["fact"],
         chunk_max_share=0.0,
     )
-    hits = await memory_search.vector_search(search_query)
+    # Not on the request's vector-scan slot, as a write's conflict check is not: a
+    # refusal here would store a duplicate or miss a forget.
+    with tenant_slots.uncounted():
+        hits = await memory_search.vector_search(search_query)
     if not hits:
         return []
 

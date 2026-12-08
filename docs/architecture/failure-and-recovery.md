@@ -440,23 +440,27 @@ take the vector scans every other org waits on. Two bounds keep that cost per te
   scanning memory vectors at once across the deployment (default 128, half the in-flight
   cap; 0 = no cap). Each process takes its share, divided by replicas × web workers as the
   org's in-flight requests are (`LOOM_TENANT_MAX_CONCURRENT_REQUESTS`), at least one. A
-  request holds one slot while any of its scans runs, however many run at once (a
-  search's namespaces and sub-queries, the sibling searches of a `search.query` or a
+  request holds one slot while any of its scans runs, however many run at once (a search's
+  namespaces and sub-queries, the sibling searches of a `search.query` or a
   `context.pack`), and none between them. Only a request's first scan can be refused: one
-  admitted takes the slot again over the cap, so a wide search is not cut off between
-  two read windows and its finished scans are not thrown away. A first scan that finds
-  the org's share in use answers 429 `RATE_LIMITED` with `Retry-After: 1`: every op that
-  runs a memory search can answer it (`memory.search`, `memory.ask`, `search.query`,
+  admitted takes the slot again over the cap, so a wide search is not cut off between two
+  read windows and its finished scans are not thrown away. A first scan that finds the
+  org's share in use answers 429 `RATE_LIMITED` with `Retry-After: 1`: every op that runs
+  a memory search can answer it (`memory.search`, `memory.ask`, `search.query`,
   `context.pack`, `procedure.match`, ...), and a part such an op drops on a refusal says
-  so as it says for any failure. The scans counted are those `retrieval.vector_search`
-  runs, which every memory search and `memory.set_from_messages`' stored-neighbour read
-  go through, and the current-state and temporal-diff probes; the other statements of a
-  search and a write's conflict check are not counted. A worker's search runs outside a
-  request and is not capped.
+  so as it says for any failure. The statements counted are those
+  `retrieval.vector_search` runs, which every memory search goes through, and the
+  current-state and temporal-diff probes; scans outside them are not, and neither are a
+  write's reads of the rows it may restate (its conflict check,
+  `memory.set_from_messages`' stored-neighbour read), which a refusal would turn into a
+  duplicate. A failing leg stops its sibling legs, so none scans on after the slot is
+  back. A worker's search runs outside a request and is not capped, and neither is a scan
+  that a task the request started and did not join runs after the request ended.
 - **Scope-size flag.** Past `LOOM_NAMESPACE_SCAN_CEILING_ROWS` vector rows in one
   namespace (default 1,000,000, the first ceiling the
-  [scale measurements](../benchmarks/results.md#memory-at-scale) name for one read scope,
-  where a search and every write's conflict check read about 0.6 GB; the flag counts the
+  [scale measurements](../benchmarks/results.md#memory-at-scale) extrapolate for one read
+  scope, where a search and every write's conflict check read about 0.6 GB; they count
+  memories there, and the flag counts vector rows, unmerged versions included, over the
   whole namespace, the widest scope a search reads), a `memory.set` into it carries
   `search: namespace_over_scan_ceiling` on `degraded`, and `namespace.audit` reports the
   finding `namespace_over_scan_ceiling` with the rows past the ceiling. It is a flag, not

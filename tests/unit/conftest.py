@@ -109,6 +109,10 @@ def _no_search_scope_state() -> Iterator[None]:
     yield
     for task in list(scan_ceiling._refreshing.values()):
         task.cancel()
+        loop = task.get_loop()
+        if not loop.is_closed() and not loop.is_running():
+            # wait the cancelled count out, so no task outlives its test
+            loop.run_until_complete(asyncio.gather(task, return_exceptions=True))
     scan_ceiling.reset()
     tenant_slots._VECTOR_SCANS.clear()
 

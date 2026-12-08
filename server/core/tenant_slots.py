@@ -10,7 +10,7 @@ while any of its memory vector scans runs, however many run at once: the request
 request included. Between its scans a request holds none, and only its first scan can
 be refused: a search refused halfway would throw away the scans it already ran, so a
 request admitted once takes the slot again over the cap. A scan outside a request (a
-worker's) is not capped."""
+worker's, or one a task of the request runs after the request ended) is not capped."""
 
 from __future__ import annotations
 
@@ -28,14 +28,15 @@ _VECTOR_SCANS: dict[str, int] = {}
 
 
 class _RequestScans:
-    """One request's vector scans running now, the org whose slot they hold, and whether
-    a scan of the request was admitted."""
+    """One request's vector scans running now, the org whose slot they hold, whether a
+    scan of the request was admitted, and whether the request ended."""
 
-    __slots__ = ("active", "admitted", "org")
+    __slots__ = ("active", "admitted", "ended", "org")
 
     def __init__(self) -> None:
         self.active = 0
         self.admitted = False
+        self.ended = False
         self.org = ""
 
 
@@ -70,7 +71,7 @@ def _take(slots: dict[str, int], org: str, cap: int, what: str) -> None:
     when they are all in use. A `cap` of 0 takes one whatever is in use."""
     if cap and slots.get(org, 0) >= cap:
         raise RateLimitedError(
-            f"org {org!r} already has {cap} {what} running on this server; retry shortly",
+            f"org {org!r} already has {cap} {what} on this server; retry shortly",
             retry_after_s=1,
         )
     slots[org] = slots.get(org, 0) + 1
@@ -92,17 +93,33 @@ def hold(org: str | None) -> Iterator[None]:
     # Set back by value, not by token: a streamed answer may end the block in another
     # context than the one it started in.
     outer = _REQUEST_SCANS.get()
-    _REQUEST_SCANS.set(_RequestScans())
+    scans = _RequestScans()
+    _REQUEST_SCANS.set(scans)
     try:
         cap = inflight_cap()
         if not org or cap <= 0:
             yield
             return
-        _take(_IN_FLIGHT, org, cap, "requests")
+        _take(_IN_FLIGHT, org, cap, "requests running")
         try:
             yield
         finally:
             _give_back(_IN_FLIGHT, org)
+    finally:
+        # A task the request started and did not join keeps this object: once the request
+        # ended, its scans run as a worker's do.
+        scans.ended = True
+        _REQUEST_SCANS.set(outer)
+
+
+@contextmanager
+def uncounted() -> Iterator[None]:
+    """Run the block's scans outside the request's count, as a worker's run: a write's
+    read of the rows it may restate, which a refusal would turn into a duplicate."""
+    outer = _REQUEST_SCANS.get()
+    _REQUEST_SCANS.set(None)
+    try:
+        yield
     finally:
         _REQUEST_SCANS.set(outer)
 
@@ -111,11 +128,11 @@ def hold(org: str | None) -> Iterator[None]:
 def vector_scan(org: str) -> Iterator[None]:
     """Run one memory vector scan on the request's slot: the first of the request's scans
     running takes one of `org`'s slots, the last to end gives it back. A scan outside a
-    request (a worker's) runs uncapped. RateLimitedError (429 RATE_LIMITED) when it is the
-    request's first scan and the org's share is all in use."""
+    request (a worker's, or after the request ended) runs uncapped. RateLimitedError (429
+    RATE_LIMITED) when it is the request's first scan and the org's share is all in use."""
     scans = _REQUEST_SCANS.get()
     cap = vector_scan_cap()
-    if scans is None or not org or cap <= 0:
+    if scans is None or scans.ended or not org or cap <= 0:
         yield
         return
     if scans.active == 0:

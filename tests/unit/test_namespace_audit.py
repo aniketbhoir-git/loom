@@ -1823,5 +1823,6 @@ async def test_scan_ceiling_warns_past_the_setting_and_counts_the_rows_past_it(
     at, _ = await _run(monkeypatch, {M_SCAN: {"vector_rows": 1000}})
     assert _finding(at, "namespace_over_scan_ceiling").severity == "info"
     monkeypatch.setattr(settings, "namespace_scan_ceiling_rows", 0)  # off
-    off, _ = await _run(monkeypatch, {M_SCAN: {"vector_rows": 10**9}})
+    off, ch = await _run(monkeypatch, {M_SCAN: {"vector_rows": 10**9}})
     assert _finding(off, "namespace_over_scan_ceiling").count == 0
+    assert not any(M_SCAN in sql for sql in ch.sqls)  # off sends no count

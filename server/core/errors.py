@@ -562,7 +562,8 @@ class OverrideBusyError(OverloadedError):
 
 class RateLimitedError(LoomServerError):
     """429 — the caller is over one of its admission limits (the org's in-flight
-    requests); `retry_after_s` is the hint the SDK's retry layer honours."""
+    requests, or its requests scanning memory vectors); `retry_after_s` is the hint the
+    SDK's retry layer honours."""
 
     code = "RATE_LIMITED"
     status_code = 429

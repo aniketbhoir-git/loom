@@ -5,12 +5,12 @@ side legs run concurrently, then the hits are merged, fused and finished.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from collections.abc import Awaitable, Sequence
 from typing import Any
 
 from server.core import tenant_slots
+from server.core.background import gather_or_cancel
 from server.core.hashing import hash_text
 from server.core.repo_base import _default_client
 from server.memory.app.retrieval.chunks import _search_memory_chunks
@@ -216,7 +216,8 @@ async def _gather_legs(
         else None
     )
     optional_tasks = [t for t in (chunks_task, lexical_task, records_task) if t is not None]
-    gathered = await asyncio.gather(rows_task, *optional_tasks)
+    # A failing leg stops its siblings: none scans on after the request's slot is back.
+    gathered = await gather_or_cancel(rows_task, *optional_tasks)
     rows = gathered[0]
     chunk_hits, lexical_pool, record_hits = _split_gathered(
         gathered, chunks_task is not None, lexical_task is not None, records_task is not None

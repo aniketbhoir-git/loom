@@ -1046,10 +1046,13 @@ class _Audit:
         )
 
     async def namespace_over_scan_ceiling(self) -> None:
-        # The count the write's flag keeps: what the exact vector scan reads.
-        rows = await scan_ceiling.vector_rows(self.inp.org, self.inp.namespace, ch=self.ch)
         ceiling = int(settings.namespace_scan_ceiling_rows)
-        past = max(0, rows - ceiling) if ceiling > 0 else 0
+        if ceiling <= 0:  # off: no count sent
+            self.add("namespace_over_scan_ceiling", "info", 0, 0.0, [])
+            return
+        # The same count the write's flag takes: what the exact vector scan reads.
+        rows = await scan_ceiling.vector_rows(self.inp.org, self.inp.namespace, ch=self.ch)
+        past = max(0, rows - ceiling)
         self.add(
             "namespace_over_scan_ceiling",
             "warning" if past else "info",
