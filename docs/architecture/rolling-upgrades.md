@@ -2350,6 +2350,22 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      rollback, delete every transfer (`instance.transfer.delete`). The `loom instance`
      commands are N's and need no server. `tests/unit/test_instance_transfers.py` checks
      the refusal; the mixed-version gate does not.
+133. **Held writes** (`loom.memory_held_writes`, Postgres migration
+     `018_memory_held_writes.sql`; `admission`, `held_id` on the `memory.set` and
+     `memory.update_by_id` answers, `held_version` on `memory.get`, the op
+     `memory.held_status`): under the Postgres authority, with a bound above 0, N holds a
+     write whose embedder is unreachable or whose check passed its deadline, where N-1
+     answers 503. Both bounds (`LOOM_PG_HELD_WRITES_PER_NAMESPACE`,
+     `LOOM_PG_HELD_WRITES_PER_ORG`) are 0 by default, so N holds nothing until an
+     operator sets one, and N admits no held write: one waits in the table. N-1 never
+     reads the table, and a held write is no revision and owes no delivery, so no
+     publisher of either build sends it. N-1's erasure, redaction and residue census do
+     not reach the table: a held write of a scope N-1 erased keeps its row, and no build
+     serves its value (`held_version` carries its id and hash only). A rollback leaves
+     held writes in the table, read by no N-1 replica.
+     `tests/unit/test_pg_held_writes.py` and `tests/integration/test_pg_held_writes.py`
+     check the hold, its replay and its erasure; the mixed-version gate does not check
+     this rule.
 
 133. **A platform admin's default without platform reach** (no migration): for a token
      with no creator, N asks the gate for every candidate of the default, for every

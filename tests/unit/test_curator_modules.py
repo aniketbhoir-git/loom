@@ -24,8 +24,9 @@ ALLOWED = "handle_memory_set"
 
 
 def _handlers() -> set[str]:
-    """The name of every operation's handler function."""
-    return {op.handler.__name__ for op in ALL_OPERATIONS}
+    """The name of every operation's handler function, and of the write path the
+    `memory.set` op's handler runs (`handle_memory_set_op` holds what it can)."""
+    return {op.handler.__name__ for op in ALL_OPERATIONS} | {ALLOWED}
 
 
 def _named(tree: ast.AST) -> set[str]:

@@ -1580,7 +1580,8 @@ async def _set_tags(row: MemoryRow, tags: list[str]) -> str:
                 tags=tags,
                 char_limit=row.char_limit,  # None would drop the row's cap
                 if_match_sha256=served_sha256(row),
-            )
+            ),
+            holds=False,
         )
     except HTTPException as e:
         # A hash mismatch carries the live hash; a busy key's refusal does not.

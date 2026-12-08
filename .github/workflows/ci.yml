@@ -1180,6 +1180,7 @@ jobs:
         run: >-
           pytest -q
           tests/integration/test_pg_authority.py
+          tests/integration/test_pg_held_writes.py
           tests/integration/test_mcp_worker_pg_fence.py
           tests/integration/test_mcp_worker_pg_erasure.py
           tests/integration/test_mcp_worker_pg_member_page.py
@@ -1439,6 +1440,7 @@ jobs:
           tests/integration/test_analysis_isolation.py
           tests/integration/test_sensitivity_high_canary.py
           tests/integration/test_pg_authority.py
+          tests/integration/test_pg_held_writes.py
           -k "not test_a_duplicate_never_resolves_to_a_canonical_outside_the_scope
           and not test_a_superseded_hit_never_names_a_successor_outside_the_scope"
       # Last in the storage profile: `loom reconcile` acts on the whole database,

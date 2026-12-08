@@ -22,7 +22,7 @@ from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError
 from server.core.hashing import served_content_sha256
 from server.embedding import get_embedder
-from server.embedding.documents import document_vector, document_vectors
+from server.embedding.documents import document_vector, document_vectors, outage_unreachable
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import (
     WHOLE_NAMESPACE,
@@ -96,6 +96,7 @@ def count_write(namespace: str, outcome: str) -> None:
       refused   rejected / blacklisted / too_large / precondition_failed
       failed    error            (infrastructure; see handle_memory_set)
       bulk-only unchanged        (byte-identical restatement)
+      deferred  held             (stored for a later admission; see held_writes)
 
     Keep this list in step with `_WRITE_OUTCOME_BY_ERROR_CODE`, the instrument
     description in `observability/metrics`, and the table in
@@ -682,7 +683,10 @@ async def _set_embed(w: _SetWrite, embedder: Any = None) -> None:
     excerpt, embed_text, key_text = embedding_texts(
         input.memory_type, input.value, serialized_value, input.memory_key
     )
-    with traced("embed.compute", model=embedder.model_name, excerpt_len=len(excerpt)):
+    with (
+        traced("embed.compute", model=embedder.model_name, excerpt_len=len(excerpt)),
+        outage_unreachable(),
+    ):
         if not key_text:
             embedding = await document_vector(embedder, embed_text)
             key_embedding = [0.0] * embedder.dim

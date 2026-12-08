@@ -433,7 +433,7 @@ and use a time-series tile if you need rate. For a windowed count prefer the
 `increase` aggregation in a builder tile, which is reset-aware, over hand-rolled
 `max - min`.
 
-Outcome is an eleven-value enum set in `memory/app/set_commit.count_write`:
+Outcome is a twelve-value enum set in `memory/app/set_commit.count_write`:
 
 | Outcome               | Means                                                                                                                                                                  |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -448,6 +448,7 @@ Outcome is an eleven-value enum set in `memory/app/set_commit.count_write`:
 | `precondition_failed` | `if_match_sha256` did not match the live row (409)                                                                                                                     |
 | `error`               | any other `HTTPException` — a CH outage or a namespace-config bug, deliberately NOT labelled `rejected` so an infrastructure failure is not read as a policy refusal   |
 | `unchanged`           | bulk/extract path only: a byte-identical restatement skipped by the re-ingest gate. Distinct from `merged`, which is a canonical-form conflict merge on the point path |
+| `held`                | memory.set / memory.update_by_id under the Postgres authority: stored for a later admission (`admission: "held"`)                                                      |
 
 The four refusal outcomes are mapped once at the handler boundary from the
 `code` in the raised `HTTPException` (`_WRITE_OUTCOME_BY_ERROR_CODE`), not

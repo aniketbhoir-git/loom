@@ -24,7 +24,7 @@ from server.core.hashing import sha256_value as _content_sha256
 from server.core.naming import named
 from server.core.vectors import codes_state
 from server.embedding import get_embedder
-from server.embedding.documents import document_vector, document_vectors
+from server.embedding.documents import document_vector, document_vectors, outage_unreachable
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import (
@@ -76,9 +76,10 @@ async def _embed_value_and_key(
     embedder: Any, embed_text: str, key_text: str
 ) -> tuple[list[float], list[float]]:
     """Document vectors for the value and optional key in one provider request."""
-    if not key_text:
-        return await document_vector(embedder, embed_text), []
-    vectors = await document_vectors(embedder, [embed_text, key_text])
+    with outage_unreachable():
+        if not key_text:
+            return await document_vector(embedder, embed_text), []
+        vectors = await document_vectors(embedder, [embed_text, key_text])
     return vectors[0], vectors[1]
 
 
@@ -146,14 +147,17 @@ async def _revision_supersession(
     )
 
 
-async def handle_memory_update_by_id(input: MemoryUpdateByIdInput) -> MemoryUpdateByIdOutput:
+async def handle_memory_update_by_id(
+    input: MemoryUpdateByIdInput, *, holds: bool = True
+) -> MemoryUpdateByIdOutput:
     """Update a memory's `value` by memory_id. Re-uses the existing
     memory_key + identity tuple; writes a new ReplacingMergeTree row
     with a bumped version so FINAL collapses to the updated content.
 
     Embedding row is also rewritten when the memory_type is searchable,
     so memory.search picks up the new content. Returns updated=False
-    when memory_id doesn't resolve to a live row.
+    when memory_id doesn't resolve to a live row. With `holds` (the op's), a revision
+    `held_writes` can hold is held instead of failing.
     """
     import server.memory.store as memory_repo
     from server.memory.app.id_namespace import namespace_for_id
@@ -176,8 +180,15 @@ async def handle_memory_update_by_id(input: MemoryUpdateByIdInput) -> MemoryUpda
     )
     if existing is None:
         return MemoryUpdateByIdOutput(updated=False)
-    with _value_carried(input.value is not None):
-        return await _update_live_row(input, existing, ch, op="memory.update_by_id")
+    from server.memory.app import held_writes
+
+    try:
+        with _value_carried(input.value is not None):
+            return await _update_live_row(input, existing, ch, op="memory.update_by_id")
+    except held_writes.HOLDABLE as e:
+        if not holds:
+            raise
+        return await held_writes.hold_update_by_id(input, existing, e)
 
 
 @contextmanager

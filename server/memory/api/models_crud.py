@@ -134,6 +134,17 @@ class CodeLink(BaseModel):
     was_symbol: str = ""
 
 
+class HeldVersion(BaseModel):
+    """A write to the key still held for its admission (`admission: "held"`): not served
+    until it is admitted, and `memory.held_status(held_id)` says what became of it."""
+
+    held_id: str
+    held_at: datetime
+    # SHA-256 of the held value; "" for a revision that changes no value.
+    content_sha256: str = ""
+    operation: str = ""
+
+
 class MemoryGetOutput(ProjectedRow, PastTimeItem):
     # `_projection` (a ProjectedRow) is the requested field
     # whitelist (plus `found` / `unchanged`, and `resolved_from` when set), or None =
@@ -150,6 +161,9 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem):
         # `resolved_from` only on an answer given by another row.
         if self.resolved_from is None:
             data.pop("resolved_from", None)
+        # `held_version` only while a write to the key is held.
+        if self.held_version is None:
+            data.pop("held_version", None)
         # The verdict and its item fields only on an answer for another time; the
         # coverage on the answer itself, not on an entry of a bulk read.
         if self.verdict is None:
@@ -172,6 +186,9 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem):
     coverage: Coverage | None = None
     # True when `if_version` matched the live row: version below, no body.
     unchanged: bool = False
+    # The newest write to the key still held for its admission, under the reader's user
+    # and session; on the answer only while one is held, found or not.
+    held_version: HeldVersion | None = None
     # Stable row id, surfaced so a key-recalled row can record an outcome
     # without a second lookup.
     memory_id: str = ""
@@ -557,6 +574,13 @@ class MemorySetOutput(BaseModel):
     # a merge or a dry run). Chunks are a second way to find the row, not a
     # condition of the write: a chunk failure leaves the row in and this 0.
     chunks_written: int = 0
+    # "held" when the write was stored for a later admission instead of committed: its
+    # embedder was unreachable, or its check kept moving past the admission deadline.
+    # Nothing is committed yet (`version` is 0), reads serve what the key held before,
+    # and memory.held_status(held_id) says what became of it. "" when this answer is
+    # the write's own.
+    admission: str = ""
+    held_id: str = ""
 
 
 class MemoryDeleteInput(_Identity):
@@ -1217,6 +1241,10 @@ class MemoryUpdateByIdOutput(BaseModel):
     # Set when the new value restates or near-duplicates another row: that
     # row's memory_id (mirrors MemorySetOutput.duplicate_of).
     duplicate_of: str = ""
+    # "held" when the revision was stored for a later admission, as memory.set's
+    # `admission` (`updated` is false until then); "" when this answer is the write's own.
+    admission: str = ""
+    held_id: str = ""
 
 
 class MemoryUpdateInput(BaseModel):
@@ -1481,3 +1509,35 @@ class MemoryVerifyOutput(BaseModel):
     version: int = 0
     # Canonical hash the attestation is bound to (== the row's live hash).
     content_sha256: str = ""
+
+
+class MemoryHeldStatusInput(BaseModel):
+    org: str
+    # The `held_id` a memory.set or memory.update_by_id answered with `admission: "held"`.
+    held_id: str
+
+
+class MemoryHeldStatusOutput(BaseModel):
+    # False when no held write of that id is in a namespace and read scope the caller
+    # reads, or its verdict is past its retention.
+    found: bool
+    held_id: str = ""
+    # held (waiting for its admission), admitted (committed: `memory_id` and `version`
+    # name the revision), merged (the store already held it: `memory_id` names the row
+    # it reinforced), refused (`detail` says why) or superseded (another write to the
+    # key committed first).
+    status: str = ""
+    namespace: str = ""
+    memory_key: str = ""
+    # memory.set or memory.update_by_id
+    operation: str = ""
+    # SHA-256 of the held value; "" for a revision that changes no value.
+    content_sha256: str = ""
+    # Why it was held: `embedder_unreachable` or `deadline`.
+    reason: str = ""
+    held_at: datetime | None = None
+    # When the verdict was recorded; None while it is held.
+    decided_at: datetime | None = None
+    memory_id: str = ""
+    version: int = 0
+    detail: str = ""

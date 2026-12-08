@@ -42,6 +42,7 @@ _ROW_SCOPED = [
     "erasure.status",
     "knowledge.source.worker.claim",
     "memory.get_by_id",
+    "memory.held_status",
     "memory.redact",
     "memory.update_by_id",
 ]

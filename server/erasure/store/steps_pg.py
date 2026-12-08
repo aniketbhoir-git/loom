@@ -1,5 +1,5 @@
-"""Erasure of the Postgres memory authority: heads, revisions, their deliveries and
-the replay answers, the first step of a saga so nothing is published again from
+"""Erasure of the Postgres memory authority: heads, revisions, their deliveries, held
+writes and the replay answers, the first step of a saga so nothing is published again from
 what it removes.
 
 The step deletes inside one transaction that holds the scope's generation rows (so
@@ -212,8 +212,16 @@ async def _erase_once(
             f"RETURNING org, namespace, memory_id), {_evidence()} SELECT count(*) FROM gone",
             *args,
         )
+        # The scope's held writes: none was committed, so none leaves evidence. A hold
+        # takes the scope's admission locks this transaction holds alone (`pg_held.hold`).
+        held = await conn.fetchval(
+            "WITH gone AS (DELETE FROM loom.memory_held_writes WHERE org = $1 AND "
+            + ("namespace = ANY($2::text[])" if user_id is None else "user_id = $2")
+            + " RETURNING 1) SELECT count(*) FROM gone",
+            *args[:2],
+        )
         await _mark_step(conn, org)
-    return int(revisions or 0) + int(heads or 0), [float(x) for x in leases]
+    return int(revisions or 0) + int(heads or 0) + int(held or 0), [float(x) for x in leases]
 
 
 async def _capture_history(
@@ -591,6 +599,7 @@ async def delete_pg_idempotency(org: str) -> int:
 PG_CENSUS: dict[str, str] = {
     "pg:loom.memory_current": "pg_memory.delete",
     "pg:loom.memory_revisions": "pg_memory.delete",
+    "pg:loom.memory_held_writes": "pg_memory.delete",
     "pg:loom.idempotency": "idempotency.delete",
     "pg:loom.knowledge_heads": "pg_knowledge.delete",
     "pg:loom.knowledge_deliveries": "pg_knowledge.delete",
@@ -661,6 +670,7 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
 PG_IN_USE_TABLES = (
     "loom.memory_current",
     "loom.memory_revisions",
+    "loom.memory_held_writes",
     "loom.knowledge_heads",
     "loom.knowledge_deliveries",
     "loom.knowledge_jobs",
@@ -670,10 +680,11 @@ PG_IN_USE_TABLES = (
 
 
 async def pg_holds_namespace(org: str, namespace: str) -> bool:
-    """Whether the Postgres authority holds a memory head or revision, a knowledge
-    document head or delivery, an ingestion job, a dataset catalog row or a source
-    worker enrollment challenge, approval, account or reader row of (org, namespace):
-    one committed but not yet delivered to ClickHouse is in no census table there."""
+    """Whether the Postgres authority holds a memory head, revision or held write, a
+    knowledge document head or delivery, an ingestion job, a dataset catalog row or a
+    source worker enrollment challenge, approval, account or reader row of (org,
+    namespace): one committed but not yet delivered to ClickHouse is in no census table
+    there."""
     if not pg.enabled() or pg.unstorable(org) or pg.unstorable(namespace):
         return False
     branches = [f"SELECT 1 FROM {t} WHERE org = $1 AND namespace = $2" for t in PG_IN_USE_TABLES]

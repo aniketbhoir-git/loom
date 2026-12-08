@@ -32,6 +32,7 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, narrower
 from server.memory.api.models_crud import (
     CodeLink,
+    HeldVersion,
     MemoryClearInput,
     MemoryClearOutput,
     MemoryDeleteInput,
@@ -528,12 +529,26 @@ async def handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
 
     with own_write_reads():  # the value a set/update just wrote
         out = await _handle_memory_get(input)
+    if not input.memory_key.startswith("chunk:"):
+        out.held_version = await _held_version(input)
     out._projection = keep
     if out.found and not out.unchanged:  # an unchanged poll exposes no body
         from server.memory.app.query import _record_read_exposure
 
         _record_read_exposure("memory.get", input, [input.memory_key])
     return out
+
+
+async def _held_version(input: MemoryGetInput) -> HeldVersion | None:
+    """The newest write to the key held under the reader's user and session, any agent's;
+    None without the Postgres authority."""
+    if not pg.enabled():
+        return None
+    from server.memory.store import pg_held
+
+    key = (input.org, input.namespace, input.agent, input.user_id, input.session_id)
+    held = await pg_held.newest_held((*key, input.memory_key), any_agent=True)
+    return None if held is None else HeldVersion(**held)
 
 
 async def _memory_get_at(input: MemoryGetInput, instants: Instants) -> MemoryGetOutput:

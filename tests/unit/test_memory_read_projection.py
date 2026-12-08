@@ -43,7 +43,13 @@ def test_new_input_fields_default_off() -> None:
     assert ask.tags == [] and ask.tags_soft is False and ask.tag_boost is None
 
 
-_NOT_ON_A_PLAIN_READ = {"canonical_key", "resolved_from", "coverage", *PAST_TIME_ITEM_FIELDS}
+_NOT_ON_A_PLAIN_READ = {
+    "canonical_key",
+    "resolved_from",
+    "held_version",
+    "coverage",
+    *PAST_TIME_ITEM_FIELDS,
+}
 # What an entry of a list with no time field never carries: the item fields and the
 # provenance of the version a list at another time serves.
 _NOT_ON_TODAYS_LIST = {
@@ -72,7 +78,8 @@ def _get_out(**kw: Any) -> MemoryGetOutput:
 def test_get_payload_without_fields_is_unchanged() -> None:
     plain = _get_out().model_dump(mode="json")
     # every declared field is on the wire, except `canonical_key` (only on a
-    # duplicate row), `resolved_from` (only on a followed read) and the fields
+    # duplicate row), `resolved_from` (only on a followed read), `held_version` (only
+    # while a write to the key is held) and the fields
     # of an answer for another time (only with a time field)
     assert set(plain) == set(MemoryGetOutput.model_fields) - _NOT_ON_A_PLAIN_READ
     assert "_projection" not in plain

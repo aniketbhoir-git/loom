@@ -303,6 +303,7 @@ OpName = Literal[
     "memory.get",
     "memory.get_by_id",
     "memory.health",
+    "memory.held_status",
     "memory.history",
     "memory.import",
     "memory.import_curated",
@@ -752,6 +753,7 @@ OP_NAMES: tuple[str, ...] = (
     "memory.get",
     "memory.get_by_id",
     "memory.health",
+    "memory.held_status",
     "memory.history",
     "memory.import",
     "memory.import_curated",
@@ -4064,6 +4066,18 @@ OPS: dict[str, OpSpec] = {
         "viewer",
         "stable",
         400,
+        False,
+        True,
+    ),
+    "memory.held_status": OpSpec(
+        "memory.held_status",
+        "MemoryHeldStatusInput",
+        "MemoryHeldStatusBody",
+        "MemoryHeldStatusOutput",
+        True,
+        "viewer",
+        "experimental",
+        50,
         False,
         True,
     ),
@@ -16621,6 +16635,7 @@ class MemoryGetOutput(TypedDict, total=False):
     found: Required[bool]
     coverage: NotRequired[Optional["Coverage"]]
     unchanged: NotRequired[bool]
+    held_version: NotRequired[Optional["HeldVersion"]]
     memory_id: NotRequired[str]
     value: NotRequired[Union[dict[str, Any], list[Any], str, int, float, bool, None]]
     memory_type: NotRequired[Optional[str]]
@@ -16758,6 +16773,15 @@ class ValidBasis(TypedDict, total=False):
     stated: NotRequired[int]
     anchor: NotRequired[int]
     first_write: NotRequired[int]
+
+
+class HeldVersion(TypedDict, total=False):
+    'A write to the key still held for its admission (`admission: "held"`): not served'
+
+    held_id: Required[str]
+    held_at: Required[str]  # date-time as ISO-8601 text
+    content_sha256: NotRequired[str]
+    operation: NotRequired[str]
 
 
 class RecallByAgent(TypedDict, total=False):
@@ -18055,6 +18079,32 @@ class MemoryHealthFootprint(TypedDict, total=False):
     tokens_per_row_est: NotRequired[float]
 
 
+class MemoryHeldStatusInput(TypedDict, total=False):
+    org: Required[str]
+    held_id: Required[str]
+
+
+class MemoryHeldStatusBody(TypedDict, total=False):
+    org: NotRequired[str]
+    held_id: Required[str]
+
+
+class MemoryHeldStatusOutput(TypedDict, total=False):
+    found: Required[bool]
+    held_id: NotRequired[str]
+    status: NotRequired[str]
+    namespace: NotRequired[str]
+    memory_key: NotRequired[str]
+    operation: NotRequired[str]
+    content_sha256: NotRequired[str]
+    reason: NotRequired[str]
+    held_at: NotRequired[Optional[str]]
+    decided_at: NotRequired[Optional[str]]
+    memory_id: NotRequired[str]
+    version: NotRequired[int]
+    detail: NotRequired[str]
+
+
 class MemoryHistoryInput(TypedDict, total=False):
     "Enumerate the version history of one memory_key. Returns rows"
 
@@ -19040,6 +19090,8 @@ class MemorySetOutput(TypedDict, total=False):
     dry_run: NotRequired[bool]
     advisories: NotRequired[list[str]]
     chunks_written: NotRequired[int]
+    admission: NotRequired[str]
+    held_id: NotRequired[str]
 
 
 class MemoryPromoteInput(TypedDict, total=False):
@@ -20649,6 +20701,8 @@ class MemoryUpdateByIdOutput(TypedDict, total=False):
     conflict_verdict: NotRequired[str]
     conflict_peers: NotRequired[int]
     duplicate_of: NotRequired[str]
+    admission: NotRequired[str]
+    held_id: NotRequired[str]
 
 
 class MemoryVerifyInput(TypedDict, total=False):

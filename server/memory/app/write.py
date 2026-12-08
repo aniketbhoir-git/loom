@@ -26,7 +26,7 @@ from server.memory.api.models_crud import (
     MemorySetInput,
     MemorySetOutput,
 )
-from server.memory.app import blacklist_guard, pg_admission
+from server.memory.app import blacklist_guard, held_writes, pg_admission
 from server.memory.app import provenance as app_provenance
 from server.memory.app.reused_vectors import ReusedVectors
 from server.memory.app.set_commit import (
@@ -54,7 +54,11 @@ from server.memory.domain.procedural_contract import retype_for as _procedural_r
 from server.memory.domain.value_shape import value_shape_advisories
 from server.memory.store import key_write_lock, pg_memory
 from server.memory.store.lifecycle import finish_followups
-from server.memory.store.pg_memory import AdmissionContendedError, HeadMoved
+from server.memory.store.pg_memory import (
+    AdmissionContendedError,
+    AdmissionDeadlineError,
+    HeadMoved,
+)
 from server.memory.store.rows import next_version, version_over
 from server.observability import degradations
 from server.settings import settings
@@ -159,8 +163,18 @@ def _pinned_dry_run_output(
     )
 
 
+async def handle_memory_set_op(input: MemorySetInput) -> MemorySetOutput:
+    """The `memory.set` op: memory.set, holding a write that can be held
+    (`held_writes`)."""
+    return await handle_memory_set(input, holds=True)
+
+
 async def handle_memory_set(
-    input: MemorySetInput, *, op: str = "memory.set", retry_what: str = "the write"
+    input: MemorySetInput,
+    *,
+    op: str = "memory.set",
+    retry_what: str = "the write",
+    holds: bool = False,
 ) -> MemorySetOutput:
     """Count the write outcome for every terminal shape, then delegate.
 
@@ -169,10 +183,22 @@ async def handle_memory_set(
     silently stop being counted: mapped codes get their specific outcome, an
     unmapped 4xx and a required suite's refusal are a `rejected` refusal, and
     anything else — including the non-HTTPException failures a ClickHouse outage
-    actually raises — is `error`.
+    actually raises — is `error`. With `holds`, a write `held_writes` can hold is held
+    instead of failing, and counted `held`.
     """
     try:
         out = await _handle_memory_set(input, op=op, retry_what=retry_what)
+    except held_writes.HOLDABLE as e:
+        if not holds:
+            count_write(input.namespace, _WRITE_OUTCOME_UNMAPPED)
+            raise
+        try:
+            out = await held_writes.hold_set(input, e)
+        except Exception:
+            count_write(input.namespace, _WRITE_OUTCOME_UNMAPPED)
+            raise
+        count_write(input.namespace, "held")
+        return out
     except HTTPException as e:
         code = e.detail.get("code", "") if isinstance(e.detail, dict) else ""
         outcome = _WRITE_OUTCOME_BY_ERROR_CODE.get(str(code))
@@ -800,7 +826,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
             # Writes that are each other's peers commit one at a time; past the
             # deadline the namespace is busier than its admissions can follow.
             if time.monotonic() >= deadline:
-                raise AdmissionContendedError(
+                raise AdmissionDeadlineError(
                     f"commits to {input.namespace!r} kept changing this write's verdict"
                 ) from None
             _set_build_memory_row(w)  # the next verdict stamps a fresh row

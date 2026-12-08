@@ -367,6 +367,8 @@
  "observe_extract_max_events_per_session",
  "observe_extract_notes_min_observations",
  "observe_skip_tools",
+ "pg_held_writes_per_namespace",
+ "pg_held_writes_per_org",
  "pg_payload_restore_horizon_minutes",
  "pg_publish_interval_ms",
  "provider_check_timeout_s",

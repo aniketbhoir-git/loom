@@ -177,6 +177,7 @@ that moves it.
 | `loom.memory_current`                   | `(org, namespace, agent, user_id, session_id, memory_key)` | the head of each key: its `loom.memory` row as JSON, without its default fields, with `memory_id`, `version`, `seq`, `content_sha256` beside it                                                                                                                                                                                                                                         |
 | `loom.memory_revisions`                 | `(org, namespace, seq)`                                    | every committed row, append-only (a redaction scrubs one in place, and with `LOOM_PG_PAYLOAD_CLEAR_ENABLED` the clearing pass clears a delivered one's payload past the horizon: [payload clearing](#payload-clearing)), with its hash-only audit row and its metadata in typed columns ([revision metadata](#revision-metadata))                                                       |
 | `loom.memory_deliveries`                | `(org, namespace, seq)`                                    | the targets a revision still owes ClickHouse (bits: 1 memory row, 2 search document, 4 audit row, 8 a deleted decision's record, 16 the old vectors), its lease and fencing token; deleted when the last target lands                                                                                                                                                                   |
+| `loom.memory_held_writes`               | `(org, held_id)`                                           | a write held for a later admission ([held writes](#held-writes)): its key, op and validated input (cleared at its verdict), the writer's claims, the hash of its value, the key's head `seq` and `memory_id` when held, its verdict and what it committed                                                                                                                               |
 | `loom.idempotency`                      | `(org, key_hash)`                                          | an op's request digest, its state (`running`, `committed`, `done`), the revisions it committed, its answer, a lease and its token                                                                                                                                                                                                                                                       |
 | `loom.erased_memories`                  | `(org, namespace, memory_id)`                              | deletion evidence: the namespace and id of each memory an erasure removed, when, and when its publishers are quiet; no content, kept `LOOM_PG_ERASURE_EVIDENCE_HOURS`                                                                                                                                                                                                                   |
 | `loom.idempotency_fences`               | `org`                                                      | when an erasure last removed the org's replay answers: the bound of its residue census                                                                                                                                                                                                                                                                                                  |
@@ -612,6 +613,39 @@ more namespaces, or more replicas, raise the rate.
 
 Time-based state is not tracked by a generation: a lock's or an expiry's passing is
 judged at commit, on the head as it is then.
+
+### Held writes
+
+A `memory.set` or `memory.update_by_id` request that reaches that deadline, or whose
+embedder is unreachable, is held instead of refused while its bounds allow: it answers `admission: "held"` with
+a `held_id`, and `loom.memory_held_writes` keeps its validated input, the writer's
+claims (no secret), the hash of its value and the `seq` of the key's head when it was
+held. A held write is not a revision and owes no delivery, so nothing publishes it, and
+no read serves its value: search and `memory.get` serve what the key held before, and
+`memory.get` adds `held_version` (the newest held write of the key under the reader's
+user and session: its id, time, hash and op), on an answer that found no head too.
+`memory.held_status` answers what became of one: `held`, then `admitted`, `merged`,
+`refused` or `superseded`. An in-process caller of the write path, a dry run,
+`memory.bulk_set`, `memory.delete` and `memory.pin` are never held.
+
+- **Bounds.** A namespace holds at most `LOOM_PG_HELD_WRITES_PER_NAMESPACE` writes and
+  an org `LOOM_PG_HELD_WRITES_PER_ORG`, counted under the org's hold lock; past either
+  the write answers the 503 `ADMISSION_CONTENDED` it would have answered unheld, and
+  nothing is stored. Holds of one org take turns on that lock, the ceiling on how fast
+  an org holds writes. Both bounds are 0 by default, which holds none: this build admits
+  no held write.
+- **Replay.** The hold stores its answer as the request's idempotency answer in the
+  same transaction, so a retry with the key replays the held answer and never holds the
+  write twice; a claim a retry took over refuses the hold (`IDEMPOTENT_TAKEN_OVER`).
+- **Erasure and redaction.** A hold takes its scope's admission locks, which an erasure
+  of the scope holds alone, so the erasure's Postgres step either deletes it in its
+  transaction or runs after it; the table is in the residue census
+  (`pg:loom.memory_held_writes`). A commit that forgets a key's text (`memory.delete`,
+  `refuse_values`) marks the key's held writes `superseded` and clears their requests in
+  its transaction. A redaction refuses each held write
+  of its key whose value is the redacted text, and clears its request.
+- **Rolling upgrades.** Build N-1 neither reads nor erases the table
+  ([rule 133](rolling-upgrades.md#the-rules)).
 
 ## Search
 

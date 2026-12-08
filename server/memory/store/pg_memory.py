@@ -246,6 +246,11 @@ class AdmissionContendedError(LoomServerError):
         super().__init__(message, retry_after_s=1)
 
 
+class AdmissionDeadlineError(AdmissionContendedError):
+    """The 503 a `memory.set` answers when commits in its namespace kept changing its
+    verdict past `pg_admission_deadline_ms`: the one contention a write is held on."""
+
+
 class MemoryErased(NotFoundError):
     """404 — an erasure removed this memory after the write read it: the write is not
     committed, and the memory stays erased."""
@@ -750,7 +755,7 @@ async def commit_versions(
     # commit takes no client, so the process's own reads them.
     required = await suite_gate.read(stored, None)
     async with pg.transaction() as conn:
-        await _bound_lock_waits(conn)
+        await bound_lock_waits(conn)
         from server.memory.store import refusals
 
         await refusals.lock_postgres(conn, stored, forgetting=refuse_values)
@@ -789,6 +794,18 @@ async def commit_versions(
                 per_row[heads[k]] |= OLD_VECTORS
         if refuse_values:
             await refusals.record_postgres(conn, stored)
+            # A forgotten key's held writes are older than its delete: superseded, and
+            # their text cleared with the key's.
+            await conn.execute(
+                "UPDATE loom.memory_held_writes h SET verdict = 'superseded', "
+                "verdict_at = now(), detail = 'deleted', request = '{}' "
+                "FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], "
+                "$6::text[]) AS k(org, namespace, agent, user_id, session_id, memory_key) "
+                "WHERE (h.org, h.namespace, h.agent, h.user_id, h.session_id, h.memory_key) "
+                "= (k.org, k.namespace, k.agent, k.user_id, k.session_id, k.memory_key) "
+                "AND h.verdict = 'held'",
+                *_key_arrays(keys),
+            )
         seqs: list[tuple[str, str, int]] = []
         next_seq = {s: last[s] - per_scope[s] for s in scopes}
         for r in stored:
@@ -1646,7 +1663,7 @@ async def settled_head_versions(keys: Sequence[IdentityKey]) -> dict[IdentityKey
     if not keys:
         return {}
     async with pg.rolled_back() as conn:
-        await _bound_lock_waits(conn)
+        await bound_lock_waits(conn)
         rows = await conn.fetch(_SETTLED_HEAD_VERSIONS, *_key_arrays(keys))
     return {identity_key(r): int(r["version"]) for r in rows}
 
@@ -2450,7 +2467,7 @@ _SCRUBBED = (
 )
 
 
-async def _bound_lock_waits(conn: Any) -> None:
+async def bound_lock_waits(conn: Any) -> None:
     """A lock this transaction waits for past `pg_commit_lock_timeout_ms` answers a retryable
     503, so a long erasure does not hold every pooled connection it blocks."""
     await conn.execute(f"SET LOCAL lock_timeout = {int(settings.pg_commit_lock_timeout_ms)}")
@@ -2476,7 +2493,7 @@ async def redact(
     mid = UUID(str(memory_id))
     checked = None if head is None else (UUID(str(head[0])), int(head[1]))
     async with pg.transaction() as conn:
-        await _bound_lock_waits(conn)  # the namespace's commits queue behind this one
+        await bound_lock_waits(conn)  # the namespace's commits queue behind this one
         # The namespace's generation first, as a commit takes it, so no commit lands
         # between the statements below; then the heads in key order.
         await conn.execute(
@@ -2549,6 +2566,23 @@ async def redact(
             f"redaction_reason = $11 WHERE {_REDACTED}",
             *args,
         )
+        # A write of the redacted text to the key, still held for its admission, would
+        # bring it back: refused, and its request cleared.
+        redacted_sha = next((r["content_sha256"] for r in history if r["version"] == version), "")
+        if redacted_sha:
+            await conn.execute(
+                "UPDATE loom.memory_held_writes SET verdict = 'refused', verdict_at = now(), "
+                "detail = 'redacted', request = '{}' WHERE org = $1 AND namespace = $2 "
+                "AND user_id = $3 AND agent = $4 AND session_id = $5 AND memory_key = $6 "
+                "AND verdict = 'held' AND content_sha256 = $7",
+                org,
+                namespace,
+                user_id,
+                agent,
+                session_id,
+                memory_key,
+                redacted_sha,
+            )
     return [float(r["left_s"]) for r in leases], copies
 
 

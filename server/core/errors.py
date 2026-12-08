@@ -794,6 +794,11 @@ def stored_caller_text(text: str) -> str:
     return ""
 
 
+class EmbedderUnreachableError(BackendUnavailableError):
+    """503 — the embedder did not answer a write's embedding: the provider was
+    unreachable, timed out or answered a status its retries could not clear."""
+
+
 class AnalysisUnavailableError(LoomServerError):
     """`insights.query` cannot run on this replica: the probe each process
     runs on an interval found, or a statement's login met, the analyst
