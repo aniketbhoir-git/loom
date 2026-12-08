@@ -637,8 +637,8 @@ def test_disk_reserve_is_positive_and_finite(reserve):
         Settings(code_min_free_disk_gb=reserve)
 
 
-@pytest.mark.parametrize("interval", [0, -1, float("inf"), float("nan")])
-def test_disk_sampling_period_is_positive_and_finite(interval):
+@pytest.mark.parametrize("interval", [0, -1, 0.01, 61, float("inf"), float("nan")])
+def test_disk_sampling_period_is_bounded(interval):
     from server.settings import Settings
 
     with pytest.raises(ValueError, match="code_disk_check_interval_s"):

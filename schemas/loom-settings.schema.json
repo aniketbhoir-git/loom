@@ -1081,9 +1081,10 @@
         },
         "code_disk_check_interval_s": {
           "default": 0.5,
-          "exclusiveMinimum": 0,
+          "maximum": 60,
+          "minimum": 0.05,
           "type": "number",
-          "description": "Seconds between free-space samples of the code_min_free_disk_gb reserve while a job runs; a longer period lets a fast writer pass the reserve between two samples."
+          "description": "Seconds between free-space samples of the code_min_free_disk_gb reserve while a job runs, 0.05 to 60; a longer period lets a fast writer pass the reserve between two samples."
         },
         "code_edit_context_diff_names": {
           "default": 64,
