@@ -149,8 +149,9 @@ async def full_index(
     keep_delta: str = "",
 ) -> tuple[ScipApplyStats, str]:
     """Re-index the entry at `target` in full: the apply's stats and the end of the
-    harness output; `FullIndexFailed` on a harness failure. `keep_delta` copies the
-    delta there before the apply."""
+    harness output; `FullIndexFailed` on a harness failure, `DiskReserveReached` when a
+    filesystem it writes reaches `code_min_free_disk_gb`. `keep_delta` copies the delta
+    there before the apply."""
     check_held()
     await repo.set_state(cfg.org, cfg.namespace, FULL_AT, str(int(time.time())))
     try:

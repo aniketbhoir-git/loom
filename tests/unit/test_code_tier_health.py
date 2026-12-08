@@ -257,6 +257,18 @@ async def test_record_writes_a_failure_clears_it_once_and_then_writes_nothing() 
 
 
 @pytest.mark.asyncio
+async def test_a_disk_reserve_refusal_is_recorded_as_disk_with_the_setting() -> None:
+    from server.code.app.index.disk_reserve import DiskReserveReached
+
+    repo = _StateRepo()
+    refusal = DiskReserveReached("4.0 GiB free at /cache/checkout, at or below the reserve")
+    record = await recorder.record(repo, "o", "ns", "clang_full", refusal)
+    assert record is not None and record.kind == "disk"
+    assert "/cache/checkout" in record.error and "harness" not in record.error
+    assert "LOOM_CODE_MIN_FREE_DISK_GB" in record.fix
+
+
+@pytest.mark.asyncio
 async def test_a_store_that_fails_never_fails_the_pass() -> None:
     repo = AsyncMock()
     repo.get_state.side_effect = RuntimeError("clickhouse down")
