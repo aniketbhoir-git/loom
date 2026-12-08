@@ -1,8 +1,9 @@
 """`loom authority migrate --precopy` against a real ClickHouse and Postgres: memory
-written through the ClickHouse-authority write path is copied into an empty Postgres,
-and Loom's own reads over the copy, under the Postgres authority, answer what they
-answered over ClickHouse. A second pass copies only what changed, a lightweight UPDATE
-counts as a change, and a redaction reaches the copy.
+written through the ClickHouse-authority write path is copied into an empty Postgres;
+`memory.get` over the copy, under the Postgres authority, answers what it answered over
+ClickHouse, and the copied revisions equal ClickHouse's history field by field. A
+second pass copies only what changed, a lightweight UPDATE counts as a change, an
+erasure and a redaction reach the copy, and verification catches each wrong copy.
 
 The test owns its ClickHouse database pair and its Postgres database: a pass reads the
 whole deployment and binds the Postgres it fills to it."""
@@ -14,6 +15,7 @@ import os
 import sys
 import uuid
 from collections.abc import AsyncIterator, Iterator
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -27,8 +29,7 @@ from server.memory.api.models_crud import (
     MemoryRedactInput,
     MemorySetInput,
 )
-from server.memory.api.models_temporal import MemoryHistoryInput
-from server.memory.app.curation import handle_memory_history, handle_memory_redact
+from server.memory.app.curation import handle_memory_redact
 from server.memory.app.handlers import handle_memory_delete, handle_memory_get
 from server.memory.app.write import handle_memory_set
 from server.settings import settings
@@ -147,18 +148,16 @@ def _plain(out: Any) -> dict[str, Any]:
 
 
 async def _reads(org: str) -> dict[tuple[str, str], Any]:
-    """Every key's `memory.get` and `memory.history` answer."""
+    """Every key's `memory.get` answer. `memory.history` reads ClickHouse's history under
+    either authority, so the revisions are compared field by field instead
+    (`_revisions_match`)."""
     out: dict[tuple[str, str], Any] = {}
     for ns in NAMESPACES:
         for i in range(6):
-            key = f"k{i}"
             got = await handle_memory_get(
-                MemoryGetInput(org=org, namespace=ns, agent=AGENT, memory_key=key)
+                MemoryGetInput(org=org, namespace=ns, agent=AGENT, memory_key=f"k{i}")
             )
-            history = await handle_memory_history(
-                MemoryHistoryInput(org=org, namespace=ns, agent=AGENT, memory_key=key)
-            )
-            out[(ns, key)] = (_plain(got), _plain(history))
+            out[(ns, f"k{i}")] = _plain(got)
     return out
 
 
@@ -178,6 +177,76 @@ async def _copy_rows(org: str) -> dict[str, int]:
     return out
 
 
+_REVISION_FIELDS = (
+    "namespace, memory_id, version, content_sha256, status, redacted_at, actor, "
+    "source_class, agent, user_id, session_id, memory_key"
+)
+
+
+def _hash_text(value: Any) -> str:
+    """A `FixedString(64)` hash as the driver answers it, as text."""
+    text = value.decode() if isinstance(value, bytes) else str(value)
+    return text.rstrip("\x00")
+
+
+def _instant(value: Any) -> Any:
+    """A time as a UTC instant to the second: the copy's `redacted_at` is ISO text."""
+    if isinstance(value, str):
+        value = datetime.fromisoformat(value)
+    if isinstance(value, datetime):
+        return (value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)).replace(
+            microsecond=0
+        )
+    return value
+
+
+async def _revisions_match(ch: Any, org: str) -> list[tuple[Any, ...]]:
+    """The org's revisions in the copy, which must equal ClickHouse's `memory_versions
+    FINAL` field by field; returns them."""
+    clickhouse = sorted(
+        (
+            r["namespace"],
+            str(r["memory_id"]),
+            int(r["version"]),
+            _hash_text(r["content_sha256"]),
+            str(r["status"]),
+            _instant(r["redacted_at"]),
+            *(r[c] for c in ("actor", "source_class", "agent", "user_id", "session_id")),
+            r["memory_key"],
+        )
+        for r in await ch.query_all(
+            f"SELECT {_REVISION_FIELDS} FROM loom.memory_versions FINAL WHERE org = {{org:String}}",
+            params={"org": org},
+        )
+    )
+    copy = sorted(
+        (
+            r["namespace"],
+            str(r["memory_id"]),
+            int(r["version"]),
+            r["content_sha256"],
+            r["status"],
+            _instant(r["redacted_at"]),
+            *(r[c] for c in ("actor", "source_class", "agent", "user_id", "session_id")),
+            r["memory_key"],
+        )
+        for r in await pg.fetch(
+            f"SELECT {_REVISION_FIELDS} FROM loom.memory_revisions WHERE org = $1", org
+        )
+    )
+    assert copy == clickhouse
+    return copy
+
+
+async def _heads(org: str) -> list[tuple[Any, ...]]:
+    rows = await pg.fetch(
+        "SELECT namespace, memory_key, version, seq, content_sha256 FROM loom.memory_current "
+        "WHERE org = $1 ORDER BY namespace, memory_key",
+        org,
+    )
+    return [tuple(r) for r in rows]
+
+
 @pytest.mark.asyncio
 async def test_a_precopy_serves_what_clickhouse_served(
     stores: Any, monkeypatch: pytest.MonkeyPatch
@@ -190,14 +259,133 @@ async def test_a_precopy_serves_what_clickhouse_served(
 
     await _pass(stores)
     assert await _over_the_copy(monkeypatch, org) == over_clickhouse
+    await _revisions_match(stores, org)
 
     again = await _pass(stores)
     assert again.scopes == 0, "a pass recopied scopes nothing changed in"
+    # Every partition read is recorded at its part set, so the next pass skips it.
+    unsettled = await pg.fetchval(
+        "SELECT count(*) FROM loom.authority_mover_scopes WHERE parts = ''"
+    )
+    assert unsettled == 0
 
     await handle_memory_set(_set(org, NAMESPACES[0], "k3", "fact three revised"))
     changed = await _pass(stores)
     assert changed.scopes == 1
     assert await _over_the_copy(monkeypatch, org) == await _reads(org)
+    await _revisions_match(stores, org)
+
+
+@pytest.mark.asyncio
+async def test_a_pass_over_unchanged_partitions_reads_none_of_them(
+    stores: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a pass recomputes the fingerprints of a partition whose part set did
+    not change since the pass that read it."""
+    org = unique_org("mover-skip")
+    await _write(org)
+    await _pass(stores)
+    read: list[str] = []
+    real = mover._partition_fingerprints
+
+    async def counted(ch: Any, table: str, partition: str, *rest: Any) -> Any:
+        read.append(partition)
+        return await real(ch, table, partition, *rest)
+
+    monkeypatch.setattr(mover, "_partition_fingerprints", counted)
+    await _pass(stores)
+    assert read == []
+
+
+@pytest.mark.asyncio
+async def test_a_partition_the_scope_left_leaves_no_mover_row(stores: Any) -> None:
+    """Fails when the empty pending row of a partition the scope no longer holds rows in
+    survives verification, which counts the scope as changed on every pass."""
+    org = unique_org("mover-left")
+    await _write(org)
+    await _pass(stores)
+    await pg.execute(
+        "INSERT INTO loom.authority_mover_scopes "
+        "(org, namespace, source_table, partition_id, fingerprint, parts) "
+        "VALUES ($1, $2, 'memory', '190001', 'f1:1:1:1', 'gone')",
+        org,
+        NAMESPACES[0],
+    )
+    assert (await _pass(stores)).scopes == 1
+    left = await pg.fetch(
+        "SELECT partition_id, fingerprint FROM loom.authority_mover_scopes "
+        "WHERE org = $1 AND (partition_id = '190001' OR NOT fingerprint LIKE 'f1:%')",
+        org,
+    )
+    assert left == []
+    assert (await _pass(stores)).scopes == 0
+
+
+@pytest.mark.asyncio
+async def test_a_live_head_read_without_its_revision_refuses_and_keeps_the_copy(
+    stores: Any,
+) -> None:
+    """Fails when a copy that read a live head and not its revision commits: the head
+    is dropped, and its count with it, so verification cannot see the loss."""
+    org = unique_org("mover-torn")
+    await _write(org)
+    await _pass(stores)
+    before = await _heads(org)
+    head = await handle_memory_set(_set(org, NAMESPACES[0], "k5", "fact five revised"))
+    await stores.execute(
+        "ALTER TABLE loom.memory_versions DELETE WHERE org = {org:String} "
+        "AND version = {v:UInt64} SETTINGS mutations_sync = 2",
+        params={"org": org, "v": int(head.version)},
+    )
+    try:
+        with pytest.raises(mover.Refused, match="heads read without their revision"):
+            await _pass(stores)
+        assert await _heads(org) == before
+    finally:
+        # A later write gives the head its revision again: the other cases' passes read
+        # this database too.
+        await handle_memory_set(_set(org, NAMESPACES[0], "k5", "fact five again"))
+
+
+@pytest.mark.asyncio
+async def test_verification_names_each_way_a_copy_can_be_wrong(stores: Any) -> None:
+    """Fails when `verify_scope` passes a copy whose rows hash differently, whose
+    revisions are misnumbered, whose head points at no revision, or that owes a
+    delivery."""
+    org = unique_org("mover-verify")
+    await _write(org)
+    await _pass(stores)
+    scope = (org, NAMESPACES[0])
+    pin = mover.ServerPin()
+    tampers = {
+        "hashes differ": "UPDATE loom.memory_revisions SET status = 'superseded' "
+        "WHERE org = $1 AND namespace = $2 AND seq = 1",
+        "numbered out of seq order": "UPDATE loom.memory_revisions SET seq = seq + 1000 "
+        "WHERE org = $1 AND namespace = $2 AND seq = 1",
+        "point at no revision": "UPDATE loom.memory_current SET seq = 999999 "
+        "WHERE org = $1 AND namespace = $2 AND memory_key = 'k3'",
+        "a delivery is owed": "INSERT INTO loom.memory_deliveries "
+        "(org, namespace, seq, targets, lease_until) VALUES ($1, $2, 1, 1, now())",
+    }
+    for problem, tamper in tampers.items():
+        copied = await mover.copy_scope(stores, scope, {}, 2, pin)
+        assert await mover.verify_scope(scope, copied) == []
+        await pg.execute(tamper, *scope)
+        problems = await mover.verify_scope(scope, copied)
+        assert any(problem in p for p in problems), (problem, problems)
+        await pg.execute("DELETE FROM loom.memory_deliveries WHERE org = $1", org)
+
+
+@pytest.mark.asyncio
+async def test_a_second_pass_refuses_while_one_runs(stores: Any) -> None:
+    await _pass(stores)
+    async with pg.connection() as other:
+        assert await other.fetchval("SELECT pg_try_advisory_lock($1)", mover._PASS_LOCK)
+        try:
+            with pytest.raises(mover.Refused, match="another `loom authority migrate` pass"):
+                await mover.precopy(stores, threads=2)
+        finally:
+            await other.execute("SELECT pg_advisory_unlock($1)", mover._PASS_LOCK)
 
 
 @pytest.mark.asyncio
@@ -258,6 +446,11 @@ async def test_a_redaction_reaches_the_copy_and_the_next_pass_copies_it_again(
     report = await _pass(stores)
     assert report.scopes == 1
     assert await _over_the_copy(monkeypatch, org) == await _reads(org)
+    revisions = await _revisions_match(stores, org)
+    scrubbed = [
+        r for r in revisions if r[1] == str(redacted.memory_id) and r[2] == int(redacted.version)
+    ]
+    assert len(scrubbed) == 1 and scrubbed[0][5] is not None, "the copy lost the redaction"
 
 
 @pytest.mark.asyncio
@@ -284,7 +477,19 @@ async def test_a_users_erasure_step_removes_their_namespaces_from_the_copy(
         NAMESPACES[0],
     )
     assert kept == 1, "the erasure removed a namespace the user holds nothing in"
-    assert (await authority_copy.residue(org, "user_id", user)) == dict.fromkeys(
+    # The census counts the copy, and finds the user gone from it.
+    from server.erasure.store import census
+
+    spellings = await saga_steps.census_spellings(org, "user_id", user)
+    counted = await census.residue_census(org, "user_id", user, ch=stores, spellings=spellings)
+    assert {k: counted[k] for k in authority_copy.residue_tables()} == dict.fromkeys(
+        authority_copy.residue_tables(), 0
+    )
+    evidence, errors = await census.evidence_census(
+        org, "user_id", user, ch=stores, spellings=spellings
+    )
+    assert not errors
+    assert {k: evidence[k] for k in authority_copy.residue_tables()} == dict.fromkeys(
         authority_copy.residue_tables(), 0
     )
 

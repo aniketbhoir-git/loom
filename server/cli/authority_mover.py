@@ -191,6 +191,29 @@ async def check_next_user(ch: Any, loom_user: str, next_user: str, password: str
         raise Refused(f"{next_user} lacks INSERT on loom.memory")
 
 
+# The ClickHouse migration whose marker an erasure and a redaction read to reach the copy.
+COPY_MIGRATION = 157
+
+
+async def check_replicas(ch: Any) -> None:
+    """Every live process sharing this ClickHouse runs a build that reaches the copy from
+    its erasures and redactions: one before the marker's migration leaves erased content
+    in the copy (docs/architecture/rolling-upgrades.md, rule 133)."""
+    from server.core import instances
+
+    live = await instances.read_live(ch, all_deployments=True)
+    old = sorted(
+        str(r["label"] or r["instance_id"])
+        for r in live
+        if int(r["schema_version"] or 0) < COPY_MIGRATION
+    )
+    if old:
+        raise Refused(
+            f"these live processes run a build before migration {COPY_MIGRATION}, whose "
+            f"erasures do not reach the copy: {', '.join(old)}; roll this build out first"
+        )
+
+
 async def check_capacity(ch: Any, capacity_gb: float) -> int:
     """The bytes Postgres will hold, estimated from ClickHouse's uncompressed bytes,
     refused past the operator's capacity with headroom."""
@@ -285,7 +308,14 @@ _KEY_TYPES = {
     "version": "UInt64",
 }
 HEAD_ORDER = ("agent", "user_id", "session_id", "memory_key")
-# The table's sort key within a scope: the keyset reads a range of the primary index.
+# A pass's reads: its thread cap; every insert the server has acknowledged, a replica's
+# included; and FINAL folding a key's rows across partitions, as a delete and a later
+# write of the key put its heads in two months.
+_READ_SETTINGS = (
+    "max_threads = {threads:UInt32}, select_sequential_consistency = 1, "
+    "do_not_merge_across_partitions_select_final = 0"
+)
+# The table's sort key within a scope.
 REVISION_ORDER = (*HEAD_ORDER, "version")
 
 
@@ -306,7 +336,7 @@ async def _pages(
         page = await ch.query_all(
             f"SELECT *, hostName() AS mover_host FROM loom.{table} FINAL "
             f"WHERE org = {{org:String}} AND namespace = {{ns:String}}{after} "
-            f"ORDER BY {columns} LIMIT {{limit:UInt32}} SETTINGS max_threads = {{threads:UInt32}}",
+            f"ORDER BY {columns} LIMIT {{limit:UInt32}} SETTINGS {_READ_SETTINGS}",
             params=params,
         )
         if not page:
@@ -317,11 +347,19 @@ async def _pages(
             return
         for i, k in enumerate(order):
             params[f"k{i}"] = page[-1][k]
-        after = (
-            f" AND ({columns}) > ("
-            + ", ".join(f"{{k{i}:{_KEY_TYPES[k]}}}" for i, k in enumerate(order))
-            + ")"
-        )
+        after = f" AND {_after(order)}"
+
+
+def _after(order: tuple[str, ...]) -> str:
+    """`order` past the last page's key `k0, k1, ...`, spelled as nested comparisons:
+    ClickHouse's primary index narrows on these, and reads the whole scope for a tuple
+    comparison."""
+    i = len(order) - 1
+    pred = f"{order[i]} > {{k{i}:{_KEY_TYPES[order[i]]}}}"
+    for i in range(len(order) - 2, -1, -1):
+        k = f"{{k{i}:{_KEY_TYPES[order[i]]}}}"
+        pred = f"({order[i]} > {k} OR ({order[i]} = {k} AND {pred}))"
+    return pred
 
 
 # ---- the fingerprint --------------------------------------------------------------------
@@ -377,7 +415,7 @@ async def _partition_fingerprints(
         f"toString(sum(cityHash64(tuple({_IDENTITY}, {_SMALL})))) AS h, "
         "any(hostName()) AS mover_host "
         f"FROM loom.{table} FINAL WHERE _partition_id = {{p:String}} GROUP BY org, namespace "
-        "SETTINGS max_threads = {threads:UInt32}",
+        f"SETTINGS {_READ_SETTINGS}",
         params={"p": partition, "threads": threads},
     )
     for r in rows:
@@ -601,6 +639,35 @@ _INSERT_HEADS = (
 )
 
 
+MUTATION_WAIT_S = 600.0  # how long a copy waits for a mutation to finish on its server
+_MUTATION_POLL_S = 2.0
+
+
+async def wait_for_mutations(ch: Any, pin: ServerPin) -> None:
+    """Wait until the server a pass reads has applied every mutation of a copied table.
+    An erasure on another replica waits for its own; its removal from the copy then
+    runs, and a copy after it must not read rows this server has not rewritten yet."""
+    import asyncio
+
+    deadline = time.monotonic() + MUTATION_WAIT_S
+    while True:
+        row = await ch.query_one(
+            "SELECT count() AS n, hostName() AS mover_host FROM system.mutations "
+            "WHERE database = currentDatabase() AND table IN {t:Array(String)} AND NOT is_done",
+            params={"t": list(FINGERPRINTED)},
+        )
+        if row:
+            pin.check(row["mover_host"])
+        if not row or not int(row["n"]):
+            return
+        if time.monotonic() > deadline:
+            raise Refused(
+                f"a mutation of {', '.join(FINGERPRINTED)} is still applying after "
+                f"{MUTATION_WAIT_S:.0f} s; run the pass again once it finishes"
+            )
+        await asyncio.sleep(_MUTATION_POLL_S)
+
+
 class Torn(Exception):
     """A scope's copy read a head whose revision it did not read."""
 
@@ -657,6 +724,7 @@ async def copy_scope(
         # Held to the commit: an erasure's removal from the copy waits for this copy, which
         # may have read ClickHouse before the erasure did (`authority_copy`).
         await authority_copy.lock_org(conn, org)
+        await wait_for_mutations(ch, pin)
         for table in ("memory_current", "memory_revisions"):
             await conn.execute(
                 f"DELETE FROM loom.{table} WHERE org = $1 AND namespace = $2", org, namespace

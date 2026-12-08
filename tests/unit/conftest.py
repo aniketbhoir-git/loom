@@ -171,23 +171,23 @@ class RequestMarkers:
 @pytest.fixture(autouse=True)
 def _no_authority_copy(request: pytest.FixtureRequest) -> Iterator[None]:
     """An erasure and a redaction ask ClickHouse whether a `loom authority migrate`
-    pre-copy exists (`server.core.authority_copy.held`): none does unless a test is
-    marked `authority_copy` and answers it. No `monkeypatch`, as above."""
+    pre-copy exists (`server.core.authority_copy.deployment`): none does unless a test
+    is marked `authority_copy` and answers it. No `monkeypatch`, as above."""
     from server.core import authority_copy
 
     if request.node.get_closest_marker("authority_copy"):
         yield
         return
-    real = authority_copy.held
+    real = authority_copy.deployment
 
-    async def none(ch: object = None) -> bool:
-        return False
+    async def none(ch: object = None) -> None:
+        return None
 
-    authority_copy.held = none  # type: ignore[assignment]
+    authority_copy.deployment = none  # type: ignore[assignment]
     try:
         yield
     finally:
-        authority_copy.held = real  # type: ignore[assignment]
+        authority_copy.deployment = real  # type: ignore[assignment]
 
 
 @pytest.fixture(autouse=True)

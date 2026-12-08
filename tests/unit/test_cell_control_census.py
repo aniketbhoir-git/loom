@@ -199,7 +199,7 @@ GENERIC_SQL_EXCLUSIONS = {
         ("_staging", "INSERT INTO", "{name}"): 1,
         ("copy_scope", "DELETE FROM", "loom.{table}"): 1,
     },
-    "server/core/authority_copy.py": {("forget", "DELETE FROM", "loom.{table}"): 1},
+    "server/core/authority_copy.py": {("_forget", "DELETE FROM", "loom.{table}"): 1},
     # Worker metadata erasure binds the scope and iterates a fixed list of worker metadata tables.
     "server/erasure/store/steps_pg.py": {("_delete_worker_metadata", "DELETE FROM", "{table}"): 1},
     "server/erasure/store/steps_memory.py": {

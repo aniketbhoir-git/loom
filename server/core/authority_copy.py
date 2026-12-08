@@ -11,7 +11,8 @@ authority, and the marker means nothing."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import asynccontextmanager
 from typing import Any
 
 from clickhouse_connect.driver.exceptions import DatabaseError
@@ -54,9 +55,12 @@ TABLE_CLASSES: Mapping[str, str] = {
 
 # The tables the pre-copy fills between passes, each keyed by (org, namespace) with a
 # user_id: what an erasure or a redaction removes from the copy. The window's copies run
-# with every writer fenced, so no erasure meets them.
+# with every writer fenced, so no erasure meets them. A refusal survives an erasure under
+# the Postgres authority too (`PG_NO_MEMORY_CONTENT`), so the copy keeps it.
 FORGOTTEN_TABLES = tuple(
-    t for t, c in TABLE_CLASSES.items() if c in ("copied, scope unit", "copied, org unit")
+    t
+    for t, c in TABLE_CLASSES.items()
+    if c in ("copied, scope unit", "copied, org unit") and t != "memory_refusals"
 )
 
 # A mover row an erasure or a redaction marked: its namespace is copied again by the next
@@ -86,67 +90,99 @@ async def mark(ch: Any, deployment_id: str) -> None:
     )
 
 
-async def held(ch: Any | None = None) -> bool:
-    """Whether a pre-copy exists that an erasure or a redaction must also reach: the
-    marker is set and this process is not on the Postgres authority."""
+async def deployment(ch: Any | None = None) -> str | None:
+    """The deployment a pre-copy exists for, an erasure or a redaction must also reach:
+    the marker's, when it is set and this process is not on the Postgres authority. Read
+    with sequential consistency, so a replica sees a marker another one wrote."""
     if pg.enabled():
-        return False
+        return None
     if ch is None:
         from server.core.ch import get_client
 
         ch = get_client()
     try:
-        row = await ch.query_one(f"SELECT count() AS n FROM {MARKER}")
+        row = await ch.query_one(
+            f"SELECT any(deployment_id) AS d, count() AS n FROM {MARKER} "
+            "SETTINGS select_sequential_consistency = 1"
+        )
     except DatabaseError as e:
         if error_code(e) != 60:  # UNKNOWN_TABLE: a schema before the marker's migration
             raise
-        return False
-    return bool(row and int(row["n"]))
+        return None
+    return str(row["d"]) if row and int(row["n"]) else None
 
 
-def _require_dsn() -> None:
+async def _bound(conn: Any, deployment_id: str) -> None:
+    """Refuse a Postgres that is not this deployment's pre-copy: a LOOM_PG_DSN naming
+    another database must delete nothing there."""
+    record = None
+    if await conn.fetchval("SELECT to_regclass('loom.authority') IS NOT NULL"):
+        record = await conn.fetchrow(
+            "SELECT authority, deployment_id FROM loom.authority FOR SHARE"
+        )
+    if record is None or (record["authority"], record["deployment_id"]) != (
+        "migrating",
+        deployment_id,
+    ):
+        raise RuntimeError(
+            f"LOOM_PG_DSN does not name the `loom authority migrate` pre-copy of deployment "
+            f"{deployment_id}: set it to the mover's Postgres so this erasure or redaction "
+            "removes what it erases from the copy too"
+        )
+
+
+@asynccontextmanager
+async def _copy(deployment_id: str, org: str) -> AsyncIterator[Any]:
+    """A transaction on the copy's Postgres, bound to `deployment_id`, holding the org's
+    lock: any copy of the org in flight has committed."""
     if not settings.pg_dsn:
         raise RuntimeError(
             "a `loom authority migrate` pre-copy exists: set LOOM_PG_DSN to its Postgres "
             "so this erasure or redaction removes what it erases from the copy too"
         )
+    async with pg.dedicated() as conn, conn.transaction():
+        await _bound(conn, deployment_id)
+        await lock_org(conn, org)
+        yield conn
 
 
-async def forget(org: str, namespaces: Sequence[str]) -> int:
+async def _forget(conn: Any, org: str, names: list[str]) -> int:
+    removed = 0
+    for table in FORGOTTEN_TABLES:
+        status = await conn.execute(
+            f"DELETE FROM loom.{table} WHERE org = $1 AND namespace = ANY($2::text[])",
+            org,
+            names,
+        )
+        removed += int(status.split()[-1])
+    await conn.execute(
+        "UPDATE loom.authority_mover_scopes SET fingerprint = $3, parts = '' "
+        "WHERE org = $1 AND namespace = ANY($2::text[])",
+        org,
+        names,
+        FORGOTTEN,
+    )
+    return removed
+
+
+async def forget(deployment_id: str, org: str, namespaces: Sequence[str]) -> int:
     """Delete the copy's rows of `namespaces` and mark them to be copied again. Returns
     the rows deleted."""
     names = sorted({n for n in namespaces if not pg.unstorable(n)})
     if not names or pg.unstorable(org):
         return 0
-    _require_dsn()
-    removed = 0
-    async with pg.dedicated() as conn, conn.transaction():
-        await lock_org(conn, org)
-        for table in FORGOTTEN_TABLES:
-            status = await conn.execute(
-                f"DELETE FROM loom.{table} WHERE org = $1 AND namespace = ANY($2::text[])",
-                org,
-                names,
-            )
-            removed += int(status.split()[-1])
-        await conn.execute(
-            "UPDATE loom.authority_mover_scopes SET fingerprint = $3, parts = '' "
-            "WHERE org = $1 AND namespace = ANY($2::text[])",
-            org,
-            names,
-            FORGOTTEN,
-        )
-    return removed
+    async with _copy(deployment_id, org) as conn:
+        return await _forget(conn, org, names)
 
 
-async def forget_user(org: str, user_id: str) -> int:
-    """`forget` every namespace in which the copy holds a row of `user_id`. A summary
-    another identity built from the user's memories sits in a namespace of theirs, so
-    it goes too."""
+async def forget_user(deployment_id: str, org: str, user_id: str) -> int:
+    """`forget` every namespace in which the copy holds a row of `user_id`, found under
+    the org's lock, so a copy in flight that read the user's rows is among them. A
+    summary another identity built from the user's memories sits in a namespace of
+    theirs, so it goes too."""
     if pg.unstorable((org, user_id)):
         return 0
-    _require_dsn()
-    async with pg.dedicated() as conn:
+    async with _copy(deployment_id, org) as conn:
         rows = await conn.fetch(
             " UNION ".join(
                 f"SELECT namespace FROM loom.{t} WHERE org = $1 AND user_id = $2"
@@ -155,15 +191,17 @@ async def forget_user(org: str, user_id: str) -> int:
             org,
             user_id,
         )
-    return await forget(org, [r["namespace"] for r in rows])
+        names = sorted({r["namespace"] for r in rows})
+        return await _forget(conn, org, names) if names else 0
 
 
 async def residue(org: str, scope_type: str, scope_value: str | Sequence[str]) -> dict[str, int]:
     """Rows of the scope the copy still holds, per table (`copy:loom.<table>`), while a
-    copy exists; nothing otherwise."""
-    if not await held():
+    copy exists; nothing otherwise. Counted under the org's lock, so a copy in flight
+    counts once it commits."""
+    deployment_id = await deployment()
+    if deployment_id is None:
         return {}
-    _require_dsn()
     arg: Any
     if scope_type == "namespace":
         names = [scope_value] if isinstance(scope_value, str) else list(scope_value)
@@ -173,7 +211,7 @@ async def residue(org: str, scope_type: str, scope_value: str | Sequence[str]) -
     if pg.unstorable(org) or pg.unstorable(arg):
         return dict.fromkeys(residue_tables(), 0)
     out: dict[str, int] = {}
-    async with pg.dedicated() as conn:
+    async with _copy(deployment_id, org) as conn:
         for table in FORGOTTEN_TABLES:
             out[f"copy:loom.{table}"] = int(
                 await conn.fetchval(

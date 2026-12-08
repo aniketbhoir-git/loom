@@ -2355,11 +2355,13 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `018_authority_mover.sql`, and `loom.authority_copy`, migration
      `157_authority_copy.sql`): N-1's erasure saga and redaction do not reach a
      `loom authority migrate` pre-copy, and N-1's `loom cell` scan refuses a Postgres
-     holding a table its classification lacks. So the deployment runs N on every
-     replica before the first pre-copy pass, and `loom cell` commands run from N
+     holding a table its classification lacks. So `--precopy` refuses while a live
+     process of any deployment sharing the database reports a schema version below
+     157, and `loom cell` commands run from N
      ([authority migration](authority-migration.md)). N-1 reads neither table.
-     `tests/unit/test_authority_copy.py` checks the erasure step; the mixed-version
-     gate does not.
+     `tests/unit/test_authority_copy.py` checks the erasure step and
+     `tests/unit/test_authority_mover.py` the refusal; the mixed-version gate does
+     not.
 
 ## What checks them
 

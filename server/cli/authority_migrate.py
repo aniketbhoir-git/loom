@@ -28,7 +28,8 @@ def add_parser(sub: Any) -> None:
         "--precopy",
         action="store_true",
         help="copy every scope changed since its last copy into Postgres and verify it; "
-        "online and repeatable; it writes nothing to ClickHouse but its pass event",
+        "online and repeatable; it writes only its marker and pass event to "
+        "ClickHouse",
     )
     mode.add_argument(
         "--status",
@@ -114,6 +115,7 @@ async def _precopy(ch: Any, args: argparse.Namespace) -> int:
     await mover.check_next_user(
         ch, args.loom_user, args.next_user, os.environ.get(NEXT_PASSWORD_ENV, "")
     )
+    await mover.check_replicas(ch)
     estimate = await mover.check_capacity(ch, args.pg_capacity_gb)
     await mover.bind_postgres(recorded)
     # Before the copy holds any memory: erasures and redactions reach it from now on.

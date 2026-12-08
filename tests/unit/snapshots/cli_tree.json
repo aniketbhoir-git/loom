@@ -14778,7 +14778,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "copy every scope changed since its last copy into Postgres and verify it; online and repeatable; it writes nothing to ClickHouse but its pass event",
+           "help": "copy every scope changed since its last copy into Postgres and verify it; online and repeatable; it writes only its marker and pass event to ClickHouse",
            "metavar": null
           },
           {

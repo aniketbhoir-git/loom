@@ -834,12 +834,6 @@ async def redact_version(
 
     await redact_candidates(org, target, head_now, copies)
     await _scrub_profile_derivatives(org, target, profiles, through=through)
-    # A `loom authority migrate` pre-copy holds the version too: the namespace leaves it,
-    # to be copied again, redacted, by the next pass. The profiles share the namespace.
-    from server.core import authority_copy
-
-    if await authority_copy.held():
-        await authority_copy.forget(org, [target.namespace])
     # A redacted value may already be quoted in a cached answer (7-day TTL), a precedent
     # (30 days) or a cached code.ask answer; each carries the keys of the memory it was
     # shown, so the text leaves with the row it quoted. A failure here is reported, not
@@ -853,6 +847,13 @@ async def redact_version(
         cache_rows += await memory_repo.delete_llm_response_cache_by_key(org, key)
         cache_rows += await memory_repo.delete_code_answers_by_key(org, key)
         precedent_rows += await memory_repo.delete_ask_precedents_by_key(org, key)
+    # A `loom authority migrate` pre-copy holds the version too: the namespace leaves it,
+    # to be copied again, redacted, by the next pass. The profiles and the shared copies
+    # share the namespace. Last of the removals, as it alone needs the copy's Postgres.
+    from server.core import authority_copy
+
+    if (copy := await authority_copy.deployment()) is not None:
+        await authority_copy.forget(copy, org, [target.namespace])
     # Receivers hear of each version scrubbed, the later copies on the key included,
     # and of the newest one of each profile key built from the memory.
     await webhooks.announce(

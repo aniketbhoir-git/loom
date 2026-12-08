@@ -26,7 +26,7 @@ authority other than the configured one. The refusal names this command. On a
 ## Command
 
 ```
-loom authority migrate --precopy          # online, repeatable; writes only its pass event to ClickHouse
+loom authority migrate --precopy          # online, repeatable; writes its marker and pass event
 loom authority migrate --apply            # fences writes, copies the changed scopes, switches
 loom authority migrate --status
 loom authority migrate --abort            # only while Postgres does not record `postgres`
@@ -135,10 +135,11 @@ tombstoned in place has lost its own revision (the erasure deletes the history i
 covers, and a summary that quoted the user may keep older ones); a Postgres-authority
 erasure deletes such a head, so the copy leaves it out.
 
-The mover reads a scope a page at a time in sort-key order and stages the pages in
-temporary tables of its transaction, so its memory is bounded by the page size. One
-scope is still one Postgres transaction, so the largest namespace bounds how long a copy
-holds its locks and how much WAL it writes at once.
+The mover reads a scope a page at a time in sort-key order, each page after the last
+one's key spelled as nested comparisons that the primary index narrows on, and stages
+the pages in temporary tables of its transaction, so its memory is bounded by the page
+size. One scope is still one Postgres transaction, so the largest namespace bounds how
+long a copy holds its locks and how much WAL it writes at once.
 
 **Every read names its server.** Each statement of a pass returns `hostName()`, and the
 pass refuses when two servers answer it: a fingerprint read on one replica and a copy
@@ -154,15 +155,34 @@ scope of the pass verified. One pass runs at a time: a pass holds a Postgres adv
 lock and a second one refuses.
 
 **An erasure or a redaction during the pre-copy.** The first pass sets a marker,
-`loom.authority_copy` in ClickHouse, before the copy holds any memory. While it is set,
-an erasure (a saga step after every ClickHouse step) and a redaction under the
-ClickHouse authority also delete the namespaces they touch from the copy and mark those
-namespaces to be copied again. A copy and a removal take the same per-org Postgres
-advisory lock, so a copy that read ClickHouse before an erasure commits before the
-erasure's removal. A process without `LOOM_PG_DSN` set fails that step, which the saga
-retries; the census counts the copy's rows too (`copy:loom.<table>`) and reopens the
-step while they remain. A build before this one has neither the marker nor the step, so
-the deployment runs this build on every replica before its first pre-copy pass.
+`loom.authority_copy` in ClickHouse, before the copy holds any memory; this build has no
+way to remove it, and `--abort` will. While it is set, an erasure (a saga step after
+every step that removes memory content) and a redaction under the ClickHouse authority
+also delete the namespaces they touch from the copy's heads, revisions and document
+tables and mark those namespaces to be copied again. Refusals stay, as an erasure under
+the Postgres authority keeps them. The removal runs in one Postgres transaction that:
+
+- refuses unless `loom.authority` records `migrating` for the marker's deployment, so a
+  `LOOM_PG_DSN` naming another database loses nothing;
+- takes the per-org advisory lock a copy holds to its commit, so a copy that read
+  ClickHouse before the erasure has committed, and a user's namespaces are looked up
+  after it;
+- deletes and marks.
+
+A process without `LOOM_PG_DSN`, or with one naming another database, fails the step,
+which the saga retries; the census counts the copy's rows too (`copy:loom.<table>`,
+under the same lock) and reopens the step while they remain. A redaction or an erasure
+of an org waits for that org's copy in flight, so the largest namespace bounds that
+wait too. A build before this one has neither the marker nor the step: `--precopy`
+refuses while a live process of the deployment runs one, and every replica runs this
+build with `LOOM_PG_DSN` set to the mover's Postgres before the first pass.
+
+A copy also waits until its server has applied every mutation of `loom.memory` and
+`loom.memory_versions`: an erasure on another replica waits for its own mutation, then
+removes the namespaces, and a copy after that must not read rows its server has not
+rewritten yet. The pass's reads use `select_sequential_consistency`, and `FINAL` folds a
+key's rows across partitions (a delete and a later write of a key put its heads in two
+months).
 
 **Verification** is the mover's alone. It hashes, with one canonical form, every row it
 stored from its ClickHouse read and every row it reads back from Postgres after the
@@ -262,11 +282,12 @@ That release refuses to boot on a ClickHouse record, naming this command. On a
 The runbook's order:
 
 1. backups;
-2. the second ClickHouse user, created before `--apply` (`loom ch-setup` refuses once the
+2. this build on every replica, with `LOOM_PG_DSN` set to the mover's Postgres;
+3. the second ClickHouse user, created before `--apply` (`loom ch-setup` refuses once the
    record says `migrating`);
-3. pre-copy passes;
-4. stop the deployment;
-5. `--apply`.
+4. pre-copy passes;
+5. stop the deployment;
+6. `--apply`.
 
 `--status` prints the changed-scope count per table, the last pass's rate and the
 predicted window. Each step logs one line and records an `authority_mover` event in

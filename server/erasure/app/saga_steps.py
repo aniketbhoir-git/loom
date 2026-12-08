@@ -394,15 +394,14 @@ UserStep = tuple[str, Callable[[str, str], Awaitable[int]]]
 NamespaceStep = tuple[str, Callable[[str, _NS], Awaitable[int]]]
 
 
-# The steps that run after the memory steps; each deletes or tombstones its own tables.
 async def _step_forget_copy_by_ns(org: str, namespace: _NS) -> int:
     """The namespace's rows out of a `loom authority migrate` pre-copy, if one exists."""
     from server.core import authority_copy
 
-    if not await authority_copy.held():
+    if (copy := await authority_copy.deployment()) is None:
         return 0
     return await authority_copy.forget(
-        org, [namespace] if isinstance(namespace, str) else namespace
+        copy, org, [namespace] if isinstance(namespace, str) else namespace
     )
 
 
@@ -410,11 +409,12 @@ async def _step_forget_copy_by_user(org: str, user_id: str) -> int:
     """The user's namespaces out of a `loom authority migrate` pre-copy, if one exists."""
     from server.core import authority_copy
 
-    if not await authority_copy.held():
+    if (copy := await authority_copy.deployment()) is None:
         return 0
-    return await authority_copy.forget_user(org, user_id)
+    return await authority_copy.forget_user(copy, org, user_id)
 
 
+# The steps that run after the memory steps; each deletes or tombstones its own tables.
 _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("conversations.tombstone", ledger_steps.tombstone_conversations_by_namespace),
     ("context_blobs.tombstone", ledger_steps.tombstone_context_blobs_by_namespace),
@@ -445,9 +445,6 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("idempotency.delete", ledger_steps.delete_idempotency_by_namespace),
     ("instance_transfers.drop", ledger_steps.drop_instance_transfers),
     ("code_index.purge", _step_purge_code_index_by_ns),
-    # After every ClickHouse step: the pre-copy's next pass copies the namespace again
-    # from what they left.
-    ("authority_copy.forget", _step_forget_copy_by_ns),
 )
 _LATE_STEPS_USER: tuple[UserStep, ...] = (
     ("tasks.delete", ledger_steps.delete_task_events_by_user),
@@ -473,7 +470,6 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
     ("idempotency.delete", ledger_steps.delete_idempotency_by_user),
     # Org-wide: a stored bundle holds the user's rows among the org's others.
     ("instance_transfers.drop", ledger_steps.drop_instance_transfers),
-    ("authority_copy.forget", _step_forget_copy_by_user),
 )
 
 
@@ -558,6 +554,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     # row back, and the user's later calls write a new one.
     ("subject_last_seen.delete", memory_steps.delete_last_seen_by_user),
     *_LATE_STEPS_USER,
+    # After every step that removes memory content: the pre-copy's next pass copies the
+    # user's namespaces again from what they left.
+    ("authority_copy.forget", _step_forget_copy_by_user),
 )
 
 # The loom-side steps of a namespace erasure over (org, namespace or list), in
@@ -603,6 +602,9 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("chunk_vectors.drop", _step_drop_chunk_vectors_by_ns),
     ("documents.tombstone", _step_tombstone_documents_by_ns),
     *_LATE_STEPS_NS,
+    # After every step that removes memory content: the pre-copy's next pass copies the
+    # namespace again from what they left.
+    ("authority_copy.forget", _step_forget_copy_by_ns),
     ("knowledge_source_listings.delete", ledger_steps.delete_source_listings_by_namespace),
     ("knowledge_group_members.delete", ledger_steps.delete_group_members_by_namespace),
     ("knowledge_mirrors.forget", _step_forget_mirrors_by_ns),
