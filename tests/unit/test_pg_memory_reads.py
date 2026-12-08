@@ -218,6 +218,7 @@ async def test_heads_by_ids_reads_every_id_in_one_statement(
 
     a, b = str(uuid.uuid4()), str(uuid.uuid4())
     assert await pg_memory.heads_by_ids(NUL, "n", [a]) == {}
+    assert await pg_memory.heads_by_ids("o", NUL, [a]) == {}
     assert fake.calls == []
     monkeypatch.setattr(pg, "enabled", lambda: True)
     fake.rows = [{"memory_id": uuid.UUID(a), "row": pg_memory.encode_row(_whole_head(a))}]
