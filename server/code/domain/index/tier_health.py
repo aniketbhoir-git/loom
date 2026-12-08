@@ -554,7 +554,7 @@ REASONS: dict[str, str] = {
     "egress": "egress refused",
     "network": "host unreachable",
     "timeout": "timed out",
-    "disk": "disk full",
+    "disk": "low disk space",
     "git_lock": "git lock held",
     "file_refused": "file refused",
     "permission": "permission denied",

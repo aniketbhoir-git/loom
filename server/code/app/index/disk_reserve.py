@@ -88,5 +88,5 @@ async def guarded[T](work: Coroutine[Any, Any, T], paths: tuple[Path, ...]) -> T
         # caller remove the job's files while its children still write them.
         await finish_cleanup(_stop(job, monitor), name="code.disk_reserve.stop")
     if not monitor.cancelled():
-        monitor.result()
+        monitor.result()  # a breach the monitor saw while the last check ran
     return result
