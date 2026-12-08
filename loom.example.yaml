@@ -1568,12 +1568,12 @@ settings:
   # code_scip_work_dir: ""
 
   # GiB a code-index job leaves free on the filesystems it writes: the C/C++ full index
-  # stops at or below it. Positive; sampled, not reserved. [restart]
+  # stops at or below it. Positive; sampled, not reserved. [live]
   # code_min_free_disk_gb: 5.0
 
   # Seconds between free-space samples of the code_min_free_disk_gb reserve while a job
   # runs; a longer period lets a fast writer pass the reserve between two samples.
-  # [restart]
+  # [live]
   # code_disk_check_interval_s: 0.5
 
   # Max translation units one delta indexes; past it only the changed `.cpp` files are
