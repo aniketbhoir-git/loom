@@ -146,6 +146,10 @@ async def check_no_ttl(ch: Any) -> None:
         raise Refused(f"these tables carry a TTL, which would delete memory: {', '.join(held)}")
 
 
+# Global privileges that let a user grant privileges or roles, itself included.
+_GRANTS_ACCESS = ("ALL", "ACCESS MANAGEMENT", "ROLE ADMIN")
+
+
 async def check_fenceable(ch: Any, loom_user: str) -> None:
     """Loom's ClickHouse user can be fenced by a revoke: SQL-managed, no access
     management, its `loom` privileges held directly, and not the mover's own user."""
@@ -163,14 +167,18 @@ async def check_fenceable(ch: Any, loom_user: str) -> None:
     if user["storage"] == "users_xml":
         raise Refused(f"{loom_user} is defined in XML, where a REVOKE cannot fence it")
     grants = await ch.query_all(
-        "SELECT access_type, database FROM system.grants WHERE user_name = {u:String}",
+        "SELECT access_type, database, database = currentDatabase() AS own "
+        "FROM system.grants WHERE user_name = {u:String} AND NOT is_partial_revoke",
         params={"u": loom_user},
     )
-    if any(
-        g["database"] is None and g["access_type"] in ("ALL", "ACCESS MANAGEMENT") for g in grants
-    ):
+    if any(g["database"] is None and g["access_type"] in _GRANTS_ACCESS for g in grants):
         raise Refused(f"{loom_user} can manage access, so it could grant itself back")
-    if not any(g["access_type"] == "INSERT" for g in grants):
+    # `ch-setup` grants `CURRENT GRANTS ON loom.*`, which ClickHouse lists as `ALL`
+    # there: a REVOKE of INSERT on one table still fences it (a partial revoke).
+    if not any(
+        g["access_type"] in ("INSERT", "ALL") and (g["database"] is None or g["own"])
+        for g in grants
+    ):
         raise Refused(
             f"{loom_user} holds no INSERT directly; a privilege through a role is not fenced"
         )
@@ -254,6 +262,14 @@ class Pass:
     parts: dict[str, str] = field(default_factory=dict)
     scopes: dict[str, dict[Scope, str]] = field(default_factory=dict)
     changed: set[Scope] = field(default_factory=set)
+    # Each scope's rows across every partition: counted now where recomputed, as
+    # recorded where skipped.
+    rows: dict[Scope, int] = field(default_factory=dict)
+
+
+def row_count(fingerprint: str) -> int:
+    """The rows a fingerprint (`<form>:<count>:<keys>:<hash>`) counted."""
+    return int(fingerprint.split(":")[1])
 
 
 async def _part_sets(ch: Any, table: str) -> dict[str, str]:
@@ -305,10 +321,14 @@ async def fingerprint_pass(ch: Any, table: str, threads: int) -> Pass:
             and before
             and all(p == parts and f.startswith(f"{FORM}:") for f, p in before.values())
         ):
+            for scope, (fingerprint, _parts) in before.items():
+                out.rows[scope] = out.rows.get(scope, 0) + row_count(fingerprint)
             continue
         now = await _partition_fingerprints(ch, table, partition, threads) if parts else {}
         out.parts[partition] = parts or ""
         out.scopes[partition] = now
+        for scope, fingerprint in now.items():
+            out.rows[scope] = out.rows.get(scope, 0) + row_count(fingerprint)
         for scope in set(now) | set(before):
             if now.get(scope) != before.get(scope, (None, None))[0]:
                 out.changed.add(scope)
@@ -333,6 +353,8 @@ def stored_row(ch_row: Mapping[str, Any]) -> dict[str, Any]:
         raise RuntimeError(f"the ClickHouse row lacks {sorted(missing)}")
     row = {c: ch_row[c] for c in MEMORY_PERSISTED_COLS}
     row["content_sha256"] = _sha_text(row["content_sha256"])
+    # ClickHouse reads `Array(UUID)` as UUIDs; a writer's row holds their text.
+    row["conflict_with"] = [str(i) for i in row["conflict_with"] or []]
     # A writer stores the value's own JSON text there for a dict value, else "{}".
     value = str(row.get("value") or "")
     row["value_json"] = value if isinstance(parse_memory_value(value), dict) else "{}"
@@ -446,18 +468,40 @@ _INSERT_REVISIONS = (
     + ")"
 )
 
-# A head's seq is its revision's, which this transaction inserted: a head with none
-# fails the insert on `seq NOT NULL`, and the scope's copy with it.
+# The scope's heads, read from ClickHouse before its revisions, wait in a temporary
+# table until the revisions are in: a head then always finds its revision, since a
+# write's revision lands with its head (`loom.memory_versions_mv`) and the revisions are
+# read later. A head that still finds none was written between the two reads' sight of
+# the tables; the copy rolls back and counts as a failed verification.
+_HEADS_TEMP = (
+    "CREATE TEMPORARY TABLE mover_heads (agent text, user_id text, session_id text, "
+    "memory_key text, memory_id uuid, version bigint, content_sha256 text, row jsonb) "
+    "ON COMMIT DROP"
+)
+_STAGE_HEADS = (
+    "INSERT INTO mover_heads SELECT * FROM unnest($1::text[], $2::text[], $3::text[], "
+    "$4::text[], $5::uuid[], $6::bigint[], $7::text[], $8::jsonb[])"
+)
+_HEAD_REVISION = (
+    "r.org = $1 AND r.memory_id = h.memory_id AND r.namespace = $2 "
+    "AND r.version = h.version AND r.agent = h.agent AND r.user_id = h.user_id "
+    "AND r.session_id = h.session_id AND r.memory_key = h.memory_key"
+)
+_UNMATCHED_HEADS = (
+    "SELECT count(*) FROM mover_heads h WHERE NOT EXISTS "
+    f"(SELECT 1 FROM loom.memory_revisions r WHERE {_HEAD_REVISION})"
+)
 _INSERT_HEADS = (
     "INSERT INTO loom.memory_current (org, namespace, agent, user_id, session_id, memory_key, "
     "memory_id, version, seq, content_sha256, row) "
     "SELECT $1, $2, h.agent, h.user_id, h.session_id, h.memory_key, h.memory_id, h.version, "
-    "(SELECT r.seq FROM loom.memory_revisions r WHERE r.org = $1 AND r.memory_id = h.memory_id "
-    "AND r.namespace = $2 AND r.version = h.version), h.content_sha256, h.row "
-    "FROM unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::uuid[], $8::bigint[], "
-    "$9::text[], $10::jsonb[]) AS h(agent, user_id, session_id, memory_key, memory_id, "
-    "version, content_sha256, row)"
+    "r.seq, h.content_sha256, h.row FROM mover_heads h "
+    f"JOIN loom.memory_revisions r ON {_HEAD_REVISION}"
 )
+
+
+class Torn(Exception):
+    """A scope's copy read a head whose revision it did not read."""
 
 
 def _columns(rows: list[dict[str, Any]], names: Iterable[str]) -> list[list[Any]]:
@@ -465,17 +509,23 @@ def _columns(rows: list[dict[str, Any]], names: Iterable[str]) -> list[list[Any]
 
 
 async def _pages(
-    ch: Any, table: str, scope: Scope, order: str
+    ch: Any, table: str, scope: Scope, order: str, threads: int
 ) -> AsyncIterator[list[dict[str, Any]]]:
     """A scope's rows of `table` FINAL in `order`, a page at a time, keyset-paginated on
     `order`'s columns."""
-    params: dict[str, Any] = {"org": scope[0], "ns": scope[1], "limit": PAGE_ROWS}
+    params: dict[str, Any] = {
+        "org": scope[0],
+        "ns": scope[1],
+        "limit": PAGE_ROWS,
+        "threads": threads,
+    }
     after = ""
     keys = [c.strip() for c in order.split(",")]
     while True:
         page = await ch.query_all(
             f"SELECT * FROM loom.{table} FINAL WHERE org = {{org:String}} "
-            f"AND namespace = {{ns:String}}{after} ORDER BY {order} LIMIT {{limit:UInt32}}",
+            f"AND namespace = {{ns:String}}{after} ORDER BY {order} LIMIT {{limit:UInt32}} "
+            "SETTINGS max_threads = {threads:UInt32}",
             params=params,
         )
         if not page:
@@ -515,12 +565,16 @@ class Copied:
 
 
 async def copy_scope(
-    ch: Any, scope: Scope, recorded: Mapping[tuple[str, str], tuple[str, str]]
+    ch: Any,
+    scope: Scope,
+    recorded: Mapping[tuple[str, str], tuple[str, str]],
+    threads: int,
 ) -> Copied:
     """Replace the scope's heads and revisions in Postgres with ClickHouse's, in one
     transaction, with its mover rows: `recorded` maps each recomputed (table, partition)
     to this scope's (fingerprint, part set) there, read before this copy. A recomputed
-    partition where the scope has no rows any more loses its row."""
+    partition where the scope has no rows any more loses its row. Raises `Torn`, having
+    written nothing, when a head's revision was not among the revisions read."""
     org, namespace = scope
     out = Copied()
     set_query_tag("authority.migrate.copy")
@@ -529,8 +583,15 @@ async def copy_scope(
             await conn.execute(
                 f"DELETE FROM loom.{table} WHERE org = $1 AND namespace = $2", org, namespace
             )
+        await conn.execute(_HEADS_TEMP)
+        heads = _pages(ch, "memory", scope, "agent, user_id, session_id, memory_key", threads)
+        async for page in heads:
+            batch = [head(stored_row(raw)) for raw in page]
+            await conn.execute(_STAGE_HEADS, *_columns(batch, HEAD_COLUMNS))
+            out.heads += len(batch)
+            out.head_digest += sum(digest(h) for h in batch)
         seq = 0
-        async for page in _pages(ch, "memory_versions", scope, "version, memory_id"):
+        async for page in _pages(ch, "memory_versions", scope, "version, memory_id", threads):
             batch = []
             for raw in page:
                 seq += 1
@@ -540,11 +601,10 @@ async def copy_scope(
             )
             out.revisions += len(batch)
             out.revision_digest += sum(digest(r) for r in batch)
-        async for page in _pages(ch, "memory", scope, "agent, user_id, session_id, memory_key"):
-            batch = [head(stored_row(raw)) for raw in page]
-            await conn.execute(_INSERT_HEADS, org, namespace, *_columns(batch, HEAD_COLUMNS))
-            out.heads += len(batch)
-            out.head_digest += sum(digest(h) for h in batch)
+        unmatched = await conn.fetchval(_UNMATCHED_HEADS, org, namespace)
+        if unmatched:
+            raise Torn(f"{unmatched} heads were read without their revision")
+        await conn.execute(_INSERT_HEADS, org, namespace)
         keys = [k for k, (fingerprint, _parts) in recorded.items() if fingerprint]
         await conn.execute(
             "DELETE FROM loom.authority_mover_scopes WHERE org = $1 AND namespace = $2 "
@@ -672,8 +732,11 @@ async def precopy(ch: Any, threads: int) -> Report:
     changed = sorted(set().union(*(p.changed for p in passes.values())))
     for scope in changed:
         for attempt in range(1, VERIFY_TRIES + 1):
-            copied = await copy_scope(ch, scope, _recorded_for(scope, passes))
-            problems = await verify_scope(scope, copied)
+            try:
+                copied = await copy_scope(ch, scope, _recorded_for(scope, passes), threads)
+                problems = await verify_scope(scope, copied)
+            except Torn as e:
+                problems = [str(e)]
             if not problems:
                 break
             log.warning("scope %s/%s failed verification (%s)", *scope, "; ".join(problems))
@@ -743,17 +806,14 @@ class Status:
 async def status(ch: Any, threads: int) -> Status:
     """A read-only fingerprint pass: the scopes changed since their last copy, the rows
     they hold now, and the window the last pass's rate predicts."""
+    if not await pg.fetchval("SELECT to_regclass('loom.authority_mover_scopes') IS NOT NULL"):
+        raise Refused("no pre-copy pass has run: start with `loom authority migrate --precopy`")
     started = time.monotonic()
     passes = await fingerprints(ch, threads)
     elapsed = time.monotonic() - started
     changed = set().union(*(p.changed for p in passes.values()))
-    rows = sum(
-        int(fingerprint.split(":", 1)[0])
-        for p in passes.values()
-        for now in p.scopes.values()
-        for scope, fingerprint in now.items()
-        if scope in changed
-    )
+    # A changed scope is copied whole: every row it holds in every partition.
+    rows = sum(n for p in passes.values() for scope, n in p.rows.items() if scope in changed)
     last = await ch.query_one(
         "SELECT args['rows'] AS rows, latency_ms FROM loom.agent_events "
         "WHERE org = '-' AND namespace = '-' AND agent = 'authority_mover' "

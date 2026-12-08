@@ -13,11 +13,11 @@ cannot be undone.
 
 ## Status
 
-| Part | In this build |
-| --- | --- |
-| Preconditions, scope fingerprint, `--precopy`, `--status` | yes, for the memory heads and revisions |
-| The copy of `knowledge_heads`, `knowledge_datasets` and `memory_refusals` | no |
-| `--apply` (freeze, fence, delta, switch) and `--abort` | no |
+| Part                                                                      | In this build                           |
+| ------------------------------------------------------------------------- | --------------------------------------- |
+| Preconditions, scope fingerprint, `--precopy`, `--status`                 | yes, for the memory heads and revisions |
+| The copy of `knowledge_heads`, `knowledge_datasets` and `memory_refusals` | no                                      |
+| `--apply` (freeze, fence, delta, switch) and `--abort`                    | no                                      |
 
 A build refuses to boot, and the CLI refuses to run, on a ClickHouse record of an
 authority other than the configured one. The refusal names this command. On a
@@ -72,26 +72,26 @@ pre-copy only makes its scopes copy again.
 Every table the Postgres migrations create has a class, and a unit test
 (`tests/unit/test_authority_mover.py`) fails when a table has none.
 
-| Postgres table | Class | Source |
-| --- | --- | --- |
-| `authority` | mover record | `migrating` from the first pre-copy, then `postgres` at the switch |
-| `scope_generations` | derived at the switch | each namespace's row is its highest seq; each org's `'*'` row and the global `''` row are 0 |
-| `memory_current` | copied, scope unit | `loom.memory FINAL` heads, live and deleted, every column; `seq` points at the head's revision |
-| `memory_revisions` | copied, scope unit | `loom.memory_versions FINAL` in `(version, memory_id)` order, `seq` 1..n per namespace; `committed_at` from the version's time; `audit` `{"migrated": true}`; the payload kept only where `CLEARABLE` excludes the row; the typed metadata columns always set |
-| `memory_deliveries` | empty by design | a delivered revision has no row |
-| `idempotency` | copied in the window | rows unexpired at the read |
-| `idempotency_fences` | empty by design | |
-| `erased_memories`, `erased_documents` | empty by design | they hold ids removed after the switch |
-| `erasure_ledger` | copied in the window, org unit | finished requests unexpired at the read |
-| `audit_outbox` | empty by design | the audit trail stays in ClickHouse |
-| `knowledge_heads` | copied, scope unit | the ClickHouse document heads `FINAL` |
-| `knowledge_deliveries` | empty by design | |
-| `knowledge_jobs` | drained first | `--apply` refuses while one is unfinished |
-| `knowledge_datasets` | copied, org unit | |
-| `memory_refusals` | copied, scope unit | |
-| cell and tenancy tables | empty by design | a migrated deployment is a single deployment |
-| MCP worker tables | empty by design | the feature is off under the ClickHouse authority |
-| `authority_mover_scopes` | mover state | each scope's fingerprint at its last copy; the switch truncates it |
+| Postgres table                        | Class                          | Source                                                                                                                                                                                                                                                        |
+| ------------------------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `authority`                           | mover record                   | `migrating` from the first pre-copy, then `postgres` at the switch                                                                                                                                                                                            |
+| `scope_generations`                   | derived at the switch          | each namespace's row is its highest seq; each org's `'*'` row and the global `''` row are 0                                                                                                                                                                   |
+| `memory_current`                      | copied, scope unit             | `loom.memory FINAL` heads, live and deleted, every column; `seq` points at the head's revision                                                                                                                                                                |
+| `memory_revisions`                    | copied, scope unit             | `loom.memory_versions FINAL` in `(version, memory_id)` order, `seq` 1..n per namespace; `committed_at` from the version's time; `audit` `{"migrated": true}`; the payload kept only where `CLEARABLE` excludes the row; the typed metadata columns always set |
+| `memory_deliveries`                   | empty by design                | a delivered revision has no row                                                                                                                                                                                                                               |
+| `idempotency`                         | copied in the window           | rows unexpired at the read                                                                                                                                                                                                                                    |
+| `idempotency_fences`                  | empty by design                |                                                                                                                                                                                                                                                               |
+| `erased_memories`, `erased_documents` | empty by design                | they hold ids removed after the switch                                                                                                                                                                                                                        |
+| `erasure_ledger`                      | copied in the window, org unit | finished requests unexpired at the read                                                                                                                                                                                                                       |
+| `audit_outbox`                        | empty by design                | the audit trail stays in ClickHouse                                                                                                                                                                                                                           |
+| `knowledge_heads`                     | copied, scope unit             | the ClickHouse document heads `FINAL`                                                                                                                                                                                                                         |
+| `knowledge_deliveries`                | empty by design                |                                                                                                                                                                                                                                                               |
+| `knowledge_jobs`                      | drained first                  | `--apply` refuses while one is unfinished                                                                                                                                                                                                                     |
+| `knowledge_datasets`                  | copied, org unit               |                                                                                                                                                                                                                                                               |
+| `memory_refusals`                     | copied, scope unit             |                                                                                                                                                                                                                                                               |
+| cell and tenancy tables               | empty by design                | a migrated deployment is a single deployment                                                                                                                                                                                                                  |
+| MCP worker tables                     | empty by design                | the feature is off under the ClickHouse authority                                                                                                                                                                                                             |
+| `authority_mover_scopes`              | mover state                    | each scope's fingerprint at its last copy; the switch truncates it                                                                                                                                                                                            |
 
 Vectors, chunks, history projections, audit and analytics stay in ClickHouse.
 
@@ -106,6 +106,7 @@ a new version.
 **Change detection** reads ClickHouse only, so neither store reproduces the other's hash.
 For each copied table, the mover runs one `GROUP BY org, namespace` over its `FINAL` read,
 one partition at a time, computing:
+
 - `count()`;
 - `uniqExact` of the sort key;
 - `sum(cityHash64(...))` over the identity columns, `version`, `content_sha256` and the
@@ -117,6 +118,11 @@ causes a harmless re-check.
 
 **The order.** The fingerprint recorded for a scope is the one computed before its copy
 read. A write landing between the two then shows as a change on the next pass.
+
+**Within a copy**, the mover reads the scope's heads before its revisions. A write's
+revision lands with its head, through `loom.memory_versions_mv`, so a head read first
+finds its revision among those read later. A head that finds none rolls the copy back,
+which counts as a failed verification.
 
 **Verification** is the mover's alone. It hashes, with one canonical form, every row it
 read from ClickHouse for the copy and every row it reads back from Postgres after the
@@ -133,6 +139,7 @@ readers. A difference stops the run before anything irreversible.
 ## `--precopy`
 
 `--precopy` runs online and can repeat:
+
 - Its first pass writes `loom.authority` as `migrating` with the deployment id, which
   binds the Postgres to this deployment.
 - It runs under a ClickHouse `max_threads` cap (`--threads`, 4 by default) and reports
@@ -178,6 +185,7 @@ record and locks the old user.
 
 **`--abort`** reads `loom.authority` first, and refuses when it says `postgres` or cannot
 be read. Otherwise it:
+
 - truncates every copied table, the derived ones and the mover's table;
 - deletes `loom.authority`;
 - grants back to the old user;
@@ -196,6 +204,7 @@ prediction. A full verification of every scope never runs inside the window.
 ## After the move
 
 A later release deletes the ClickHouse authority's path:
+
 - every `pg.enabled()` branch's ClickHouse side;
 - the write leases;
 - the ClickHouse write fence;
@@ -208,6 +217,7 @@ That release refuses to boot on a ClickHouse record, naming this command. On a
 ## Observability and runbook
 
 The runbook's order:
+
 1. backups;
 2. the second ClickHouse user, created before `--apply` (`loom ch-setup` refuses once the
    record says `migrating`);

@@ -13,6 +13,7 @@ from uuid import UUID
 import pytest
 
 from server.cli import authority_mover as mover
+from server.core import pg
 from server.core.paths import PG_MIGRATIONS_DIR
 from server.memory.store import pg_memory
 from server.memory.store.rows import MEMORY_PERSISTED_COLS, build_first_version_row
@@ -64,6 +65,8 @@ def test_a_clickhouse_row_converts_to_the_stored_row() -> None:
     assert stored["content_sha256"] == "ab" * 32
     assert stored["value_json"] == '{"x": 1}'
     assert isinstance(stored["memory_id"], str)
+    conflicted = mover.stored_row(_ch_row(conflict_with=[UUID(int=7)]))
+    assert conflicted["conflict_with"] == [str(UUID(int=7))]
     short = mover.stored_row(_ch_row(content_sha256="abc", value="plain text"))
     assert short["content_sha256"] == "abc"
     assert short["value_json"] == "{}"
@@ -120,8 +123,9 @@ def test_the_fingerprint_hashes_one_tuple() -> None:
 
 
 class _CH:
-    def __init__(self, parts: dict[str, str], scopes: dict[str, dict[tuple[str, str], str]]):
-        self.parts, self.scopes, self.read = parts, scopes, []
+    def __init__(self, parts: dict[str, str], scopes: dict[str, dict[tuple[str, str], int]]):
+        self.parts, self.scopes = parts, scopes
+        self.read: list[str] = []
 
     async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         if "system.parts" in sql:
@@ -140,7 +144,7 @@ def _recording(monkeypatch: pytest.MonkeyPatch, rows: list[tuple[str, str, str, 
             for o, n, p, f, s in rows
         ]
 
-    monkeypatch.setattr(mover.pg, "fetch", fetch)
+    monkeypatch.setattr(pg, "fetch", fetch)
 
 
 def _fp(n: int) -> str:
@@ -176,3 +180,49 @@ async def test_a_pass_reads_only_partitions_whose_parts_or_form_changed(
     assert out.parts["p4"] == "" and out.scopes["p4"] == {}
     recorded = mover._recorded_for(("o", "gone"), {"memory": out})
     assert recorded[("memory", "p4")] == ("", "")
+    # Rows count every partition: as recorded where skipped, as read where recomputed.
+    assert out.rows[("o", "same")] == 3 and out.rows[("o", "written")] == 4
+    assert ("o", "gone") not in out.rows
+
+
+class _GrantsCH:
+    def __init__(self, grants: list[tuple[str, str | None]], role_grants: int = 0) -> None:
+        self.grants, self.role_grants = grants, role_grants
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        if "currentUser" in sql:
+            return {"u": "loom_mover"}
+        if "system.users" in sql:
+            return {"storage": "local_directory"}
+        return {"n": self.role_grants}
+
+    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"access_type": a, "database": d, "own": d == "loom"} for a, d in self.grants]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "grants",
+    [[("INSERT", "loom")], [("ALL", "loom")], [("SELECT", "loom"), ("INSERT", None)]],
+)
+async def test_a_user_holding_insert_directly_can_be_fenced(
+    grants: list[tuple[str, str | None]],
+) -> None:
+    await mover.check_fenceable(_GrantsCH(grants), "loom_app")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("grants", "role_grants", "reason"),
+    [
+        ([("INSERT", "loom"), ("ROLE ADMIN", None)], 0, "manage access"),
+        ([("ALL", None)], 0, "manage access"),
+        ([("INSERT", "other")], 0, "no INSERT directly"),
+        ([("INSERT", "loom")], 1, "through a role"),
+    ],
+)
+async def test_a_user_a_revoke_cannot_fence_is_refused(
+    grants: list[tuple[str, str | None]], role_grants: int, reason: str
+) -> None:
+    with pytest.raises(mover.Refused, match=reason):
+        await mover.check_fenceable(_GrantsCH(grants, role_grants), "loom_app")
