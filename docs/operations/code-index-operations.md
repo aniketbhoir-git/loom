@@ -755,13 +755,12 @@ the checkout's filesystem and the scratch filesystem (`code_scip_work_dir`, or t
 temporary directory when it is empty). The worker checks both before it moves the
 checkout and again before the harness starts, every `code_disk_check_interval_s` seconds
 (default 0.5) while the harness runs, and once when it returns. The checkout move is not
-sampled, so a git step is never stopped midway. A check at or below the reserve, or one
-that cannot read the free space, stops the run: the harness and its children end through
-the repository job's cleanup, the temporary output is removed, and the last published
-index and `scip_commit` stay as they were. The tier's health record reads `disk` and
-names the path it checked (the checkout or the scratch directory), and the full index is
-retried after `code_scip_full_retry_s`. The delta tiers and the mirrors do not check the
-reserve.
+sampled, so a git step is never stopped midway. Free space at or below the reserve, or a
+check that cannot read it, stops the run: the harness and its children end through the
+repository job's cleanup, the temporary output is removed, and the last published index
+and `scip_commit` stay as they were. The tier's health record reads `disk` and names the
+path it checked (the checkout or the scratch directory), and the full index is retried
+after `code_scip_full_retry_s`. The delta tiers and the mirrors do not check the reserve.
 
 The check samples free space; it does not reserve it. Leave room above the reserve for
 the index output, the checkout and anything else writing to the same filesystems: the
