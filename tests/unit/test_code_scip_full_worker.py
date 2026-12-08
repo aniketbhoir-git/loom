@@ -386,7 +386,7 @@ async def test_low_space_refuses_before_checkout_or_harness(full_run, free):
     full_run.state.free = free
     with pytest.raises(DiskReserveReached, match="reserve") as exc:
         await full_run.run()
-    # The tier record reads a full disk, whatever the message's words.
+    # A reserve refusal is kind disk, whatever the message's words.
     assert exc.value.kind == "disk"
     full_index_app.move_checkout.assert_not_awaited()
     full_index_app.run_full_harness.assert_not_awaited()
