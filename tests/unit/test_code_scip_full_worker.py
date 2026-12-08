@@ -32,6 +32,10 @@ def _lock_dir(monkeypatch, tmp_path):
 
     monkeypatch.setattr(settings, "code_scip_lock_dir", str(tmp_path / "locks"))
     held_leases(monkeypatch)
+
+
+@pytest.fixture(autouse=True)
+def _ample_free_space(monkeypatch):
     monkeypatch.setattr(disk_reserve.shutil, "disk_usage", lambda path: SimpleNamespace(free=2**60))
 
 
@@ -282,7 +286,6 @@ async def test_a_failed_run_restarts_the_retry_window_at_its_end(tmp_path, monke
     from server.settings import settings
 
     monkeypatch.setattr(settings, "code_scip_work_dir", "")
-    monkeypatch.setattr(disk_reserve.shutil, "disk_usage", lambda path: SimpleNamespace(free=2**60))
     ticks = [1000.0, 1000.0 + 8 * 3600]
     monkeypatch.setattr(app.time, "time", lambda: ticks.pop(0) if len(ticks) > 1 else ticks[0])
     with pytest.raises(app.FullIndexFailed):
@@ -507,21 +510,14 @@ async def test_sufficient_space_publishes_and_keeps_existing_success(full_run):
 
 
 @pytest.mark.asyncio
-async def test_checkout_pressure_cancels_before_harness(full_run, monkeypatch):
-    stopped = asyncio.Event()
-
+async def test_checkout_pressure_refuses_before_harness(full_run, monkeypatch):
     async def move(*args):
         full_run.state.free = 0
-        try:
-            await asyncio.Event().wait()
-        finally:
-            stopped.set()
 
-    monkeypatch.setattr(app, "move_checkout", move)
+    monkeypatch.setattr(app, "move_checkout", AsyncMock(side_effect=move))
     with pytest.raises(DiskReserveReached, match="reserve"):
-        async with asyncio.timeout(2):
-            await full_run.run()
-    assert stopped.is_set()
+        await full_run.run()
+    app.move_checkout.assert_awaited_once()
     app.run_full_harness.assert_not_awaited()
     app.apply_delta.assert_not_awaited()
     assert list(full_run.scratch.iterdir()) == []

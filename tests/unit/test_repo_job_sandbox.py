@@ -11,6 +11,7 @@ import struct
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -792,7 +793,7 @@ async def test_scip_full_runs_its_harness_as_a_gated_repository_job(
     from unittest.mock import AsyncMock
 
     from server.cli import code_scip
-    from server.code.app.index import compiler_tier, scip_full
+    from server.code.app.index import compiler_tier, disk_reserve, scip_full
     from server.code.store import index as store_index
     from server.settings import settings
 
@@ -806,6 +807,7 @@ async def test_scip_full_runs_its_harness_as_a_gated_repository_job(
     repo.get_state.return_value = "a" * 40
     monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
     monkeypatch.setattr(scip_full, "move_checkout", AsyncMock())
+    monkeypatch.setattr(disk_reserve.shutil, "disk_usage", lambda path: SimpleNamespace(free=2**60))
     harness = AsyncMock(return_value=(1, "harness output\n", Unmasked(b"harness output\n")))
     monkeypatch.setattr(compiler_tier, "run_harness", harness)
     cfg = repo_config(
@@ -826,7 +828,7 @@ async def test_scip_full_runs_in_the_clang_tree_when_clang_is_an_extra_tier(
     from unittest.mock import AsyncMock
 
     from server.cli import code_scip
-    from server.code.app.index import compiler_tier, scip_full
+    from server.code.app.index import compiler_tier, disk_reserve, scip_full
     from server.code.store import index as store_index
     from server.settings import settings
 
@@ -839,6 +841,7 @@ async def test_scip_full_runs_in_the_clang_tree_when_clang_is_an_extra_tier(
     repo.get_state.return_value = "a" * 40
     monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
     monkeypatch.setattr(scip_full, "move_checkout", AsyncMock())
+    monkeypatch.setattr(disk_reserve.shutil, "disk_usage", lambda path: SimpleNamespace(free=2**60))
     harness = AsyncMock(return_value=(1, "harness output\n", Unmasked(b"harness output\n")))
     monkeypatch.setattr(compiler_tier, "run_harness", harness)
     cfg = repo_config(
@@ -989,7 +992,7 @@ async def test_scip_full_hands_the_sandbox_an_absolute_checkout(
     from unittest.mock import AsyncMock
 
     from server.cli import code_scip
-    from server.code.app.index import compiler_tier, scip_full
+    from server.code.app.index import compiler_tier, disk_reserve, scip_full
     from server.code.store import index as store_index
     from server.settings import settings
 
@@ -1005,6 +1008,7 @@ async def test_scip_full_hands_the_sandbox_an_absolute_checkout(
     monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
     move = AsyncMock()
     monkeypatch.setattr(scip_full, "move_checkout", move)
+    monkeypatch.setattr(disk_reserve.shutil, "disk_usage", lambda path: SimpleNamespace(free=2**60))
     harness = AsyncMock(return_value=(1, "", Unmasked(b"")))
     monkeypatch.setattr(compiler_tier, "run_harness", harness)
     cfg = repo_config(git_dir=str(tmp_path / "bare.git"), scip_checkout_dir="")

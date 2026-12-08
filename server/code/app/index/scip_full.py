@@ -180,14 +180,18 @@ async def _index_and_apply(
 ) -> tuple[ScipApplyStats, str]:
     with tempfile.TemporaryDirectory(prefix="scip_full_", dir=work_dir()) as tmp:
         delta_path = Path(tmp) / "delta.json"
-
-        async def produce() -> tuple[int, str, Unmasked]:
-            await move_checkout(checkout, bare, target, cfg)
-            return await run_full_harness(
+        # The work directory, not the run's own directory in it: the same filesystem, and
+        # still there to name once the refusal is recorded.
+        paths = (checkout, Path(tmp).parent)
+        # The move is checked, not sampled: a git step killed midway leaves its lock.
+        await disk_reserve.check(paths)
+        await move_checkout(checkout, bare, target, cfg)
+        rc, out, printed = await disk_reserve.guarded(
+            run_full_harness(
                 checkout, scip_clang, delta_path, cfg=cfg, timeout_s=timeout_s, jobs=jobs
-            )
-
-        rc, out, printed = await disk_reserve.guarded(produce(), (checkout, Path(tmp)))
+            ),
+            paths,
+        )
         if rc != 0:
             kind = printed.kind(f"harness exit {rc}: ", chars=compiler_tier.HARNESS_TAIL_CHARS)
             raise FullIndexFailed(rc, out, kind=kind)
