@@ -651,7 +651,7 @@ client that does not read `admission` sees the update as not made, which it is n
   redaction locks, and a redaction refuses each held write of its key whose value is the
   redacted text, and clears its request.
 - **Rolling upgrades.** Build N-1 neither reads nor erases the table
-  ([rule 133](rolling-upgrades.md#the-rules)).
+  ([rule 134](rolling-upgrades.md#the-rules)).
 
 ## Search
 
