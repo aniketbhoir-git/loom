@@ -45,7 +45,7 @@ async def check(paths: tuple[Path, ...]) -> None:
             ) from exc
         if free <= reserve:
             raise DiskReserveReached(
-                f"{free / GIB:.1f} GiB free at {path}, at or below the "
+                f"{math.floor(free / GIB * 10) / 10:.1f} GiB free at {path}, at or below the "
                 f"{settings.code_min_free_disk_gb:g} GiB reserve (LOOM_CODE_MIN_FREE_DISK_GB)"
             )
 

@@ -489,6 +489,14 @@ async def test_each_writable_volume_is_checked(full_run, monkeypatch, failing_vo
 
 
 @pytest.mark.asyncio
+async def test_a_refusal_rounds_free_space_down(monkeypatch, tmp_path):
+    free = 5 * 1024**3 - 20 * 1024**2
+    monkeypatch.setattr(disk_reserve.shutil, "disk_usage", lambda path: SimpleNamespace(free=free))
+    with pytest.raises(DiskReserveReached, match=r"^4\.9 GiB free at "):
+        await disk_reserve.check((tmp_path,))
+
+
+@pytest.mark.asyncio
 async def test_unreadable_free_space_fails_closed(full_run, monkeypatch):
     def unavailable(path):
         raise OSError("private volume detail")

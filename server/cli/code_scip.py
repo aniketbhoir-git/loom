@@ -201,7 +201,7 @@ async def _scip_full_locked(args: argparse.Namespace, org: str, ns: str, cfg: An
     except disk_reserve.DiskReserveReached as e:
         await tier_health.record(repo, org, ns, "clang_full", e)
         print(f"stopped: {e}", file=sys.stderr)
-        _note(head=git_head[:12], stopped="disk")
+        _note(head=git_head[:12], stopped=e.kind)
         return 1
     except EntryLockLost:
         raise  # the entry is another host's now: no further write
