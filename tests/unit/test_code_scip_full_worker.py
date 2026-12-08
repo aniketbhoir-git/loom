@@ -282,6 +282,7 @@ async def test_a_failed_run_restarts_the_retry_window_at_its_end(tmp_path, monke
     from server.settings import settings
 
     monkeypatch.setattr(settings, "code_scip_work_dir", "")
+    monkeypatch.setattr(disk_reserve.shutil, "disk_usage", lambda path: SimpleNamespace(free=2**60))
     ticks = [1000.0, 1000.0 + 8 * 3600]
     monkeypatch.setattr(app.time, "time", lambda: ticks.pop(0) if len(ticks) > 1 else ticks[0])
     with pytest.raises(app.FullIndexFailed):

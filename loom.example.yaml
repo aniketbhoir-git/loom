@@ -1571,8 +1571,9 @@ settings:
   # stops at or below it. Positive; sampled, not reserved. [restart]
   # code_min_free_disk_gb: 5.0
 
-  # Seconds between those samples while a job runs; a longer period lets a fast writer
-  # pass the reserve between two samples. [restart]
+  # Seconds between free-space samples of the code_min_free_disk_gb reserve while a job
+  # runs; a longer period lets a fast writer pass the reserve between two samples.
+  # [restart]
   # code_disk_check_interval_s: 0.5
 
   # Max translation units one delta indexes; past it only the changed `.cpp` files are

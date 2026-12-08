@@ -31,13 +31,9 @@ class DiskReserveReached(ToolOutputError):
         super().__init__(message, kind="disk")
 
 
-def _reserve() -> int:
-    return math.ceil(settings.code_min_free_disk_gb * GIB)
-
-
 async def check(paths: tuple[Path, ...]) -> None:
     """Raise `DiskReserveReached` when any of `paths` has no more than the reserve free."""
-    reserve = _reserve()
+    reserve = math.ceil(settings.code_min_free_disk_gb * GIB)
     for path in paths:
         try:
             free = (await asyncio.to_thread(shutil.disk_usage, path)).free

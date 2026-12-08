@@ -440,6 +440,11 @@ def fix_for(kind: str, text: str, *, name_where: bool = True) -> str:
             "timeout setting raises it, or, for a run under entry-lock, the caller's own "
             "time limit."
         )
+    if kind == "disk" and "cannot read the free space" in text:
+        return (
+            "The tier could not read the free space of the path the error names: make it "
+            "exist and readable by the user the workers run as."
+        )
     if kind == "disk":
         return (
             "The disk is full, or at the reserve LOOM_CODE_MIN_FREE_DISK_GB keeps: free "
@@ -547,7 +552,7 @@ REASONS: dict[str, str] = {
     "egress": "egress refused",
     "network": "host unreachable",
     "timeout": "timed out",
-    "disk": "disk full",
+    "disk": "disk full or at reserve",
     "git_lock": "git lock held",
     "file_refused": "file refused",
     "permission": "permission denied",

@@ -1083,7 +1083,7 @@
           "default": 0.5,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds between those samples while a job runs; a longer period lets a fast writer pass the reserve between two samples."
+          "description": "Seconds between free-space samples of the code_min_free_disk_gb reserve while a job runs; a longer period lets a fast writer pass the reserve between two samples."
         },
         "code_edit_context_diff_names": {
           "default": 64,
