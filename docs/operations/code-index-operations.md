@@ -766,6 +766,9 @@ delta tiers and the mirrors do not check the reserve.
 The check samples free space; it does not reserve it. Leave room above the reserve for
 the index output, the checkout and anything else writing to the same filesystems: the
 per-file size limit of a repository job does not bound the total size of compiler shards.
+It reads the free space of the filesystem under each path, which does not show an
+`emptyDir` `sizeLimit` or a quota: on such a volume, size the limit for the index output
+as well.
 
 ### Repository-job sandbox
 
