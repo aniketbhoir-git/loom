@@ -616,6 +616,10 @@ def pg_census(scope_type: str) -> dict[str, str]:
 PG_NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.memory_refusals": "durable consent fingerprints, no removed plaintext; survives erasure",
     "loom.authority": "the deployment's recorded authority and epoch; no tenant data.",
+    "loom.authority_mover_scopes": (
+        "each scope's fingerprint at its last pre-copy (counts and hashes, no content); "
+        "truncated at the authority switch."
+    ),
     "loom.cell_first": "whether this cell is the deployment's first, and its name; no tenant data.",
     "loom.tenancy_mode": "the cell's tenancy mode (recording or enforced); no tenant data.",
     "loom.cell_probe": "a nonce `loom cell prepare` writes and deletes; no tenant data.",
