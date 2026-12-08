@@ -155,8 +155,8 @@ async def test_empty_namespace_lists_every_check_as_info_and_is_healthy(
     assert all(p["win"] == 7 * 86400 for p in own)
     # the embed clip is the constant memory.set embeds by, not a literal
     assert all(p["clip"] == na.EXCERPT_LIMIT for p in own) and "1200" not in "".join(ch.sqls)
-    # the ledger reads are bounded by the window; the value reads are FINAL-scoped, but the
-    # scan ceiling's count, which counts the rows the vector scan reads
+    # the ledger reads are bounded by the window; the value reads are FINAL-scoped; the scan
+    # ceiling's count is not, as it counts the rows the scan reads
     assert all("INTERVAL {win:UInt32} SECOND" in s for s in ch.sqls if "agent_events" in s)
     assert all(
         "FINAL" in s

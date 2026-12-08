@@ -432,31 +432,34 @@ Details are in [ClickHouse](clickhouse.md#vector-storage).
 
 ### Search cost per tenant
 
-With no vector index a search costs the size of the namespaces it reads, so one org can
-take the vector scans every other org waits on. Two bounds keep that cost per tenant
+With no vector index a search costs the size of the namespaces it reads, so one org can take
+the vector scans every other org waits on. Two bounds keep that cost per tenant
 (`server/core/tenant_slots.py`, `server/memory/app/scan_ceiling.py`):
 
-- **Vector-scan slots.** An org has at most `LOOM_MEMORY_SEARCH_ORG_VECTOR_SLOTS` requests
-  scanning memory vectors at once across the deployment (default 128, half the in-flight
-  cap; 0 = no cap). Each process takes its share, divided by replicas × web workers as the
-  org's in-flight requests are (`LOOM_TENANT_MAX_CONCURRENT_REQUESTS`), at least one. A
-  request holds one slot while any of its scans runs, however many run at once (a search's
-  namespaces and sub-queries, the sibling searches of a `search.query` or a
-  `context.pack`), and none between them. Only a request's first scan can be refused: one
-  admitted takes the slot again over the cap, so a wide search is not cut off between two
-  read windows and its finished scans are not thrown away. A first scan that finds the
-  org's share in use answers 429 `RATE_LIMITED` with `Retry-After: 1`. The refusal raises
-  out of the search like any failing stage, so an op answers it unless it drops the part
-  that searched, as it drops that part on any failure. A request that scans two orgs
-  takes a slot of each. The statements counted are those
-  `retrieval.vector_search` runs, which every memory search goes through, and the
-  current-state and temporal-diff probes; scans outside them are not, and neither are a
-  write's reads of the rows it may restate (its conflict check,
+- **Vector-scan slots.** An org starts no new request scanning memory vectors while
+  `LOOM_MEMORY_SEARCH_ORG_VECTOR_SLOTS` of its requests scan, across the deployment (default
+  128, half the in-flight cap; 0 = no cap). Each process takes its share, divided by
+  replicas × web workers as the org's in-flight requests are
+  (`LOOM_TENANT_MAX_CONCURRENT_REQUESTS`), at least one. A request holds one slot while any
+  of its scans runs, however many run at once (a search's namespaces and sub-queries, the
+  sibling searches of a `search.query` or a `context.pack`), and none between them. Only a
+  request's first scan can be refused: one admitted takes the slot again over the cap, so a
+  wide search is not cut off between two read windows and its finished scans are not thrown
+  away. The scans running can pass the cap by those admitted requests, as many as the
+  in-flight cap lets run, or any number with it off. A search checks the share before its
+  model calls (query enrichment, HyDE, the query embedding), so a refused search spends
+  none. A first scan that finds the org's share in use answers 429 `RATE_LIMITED` with
+  `Retry-After: 1`. The refusal raises out of the search like any failing stage, so an op
+  answers it unless it drops the part that searched, as it drops that part on any failure. A
+  request that scans two orgs takes a slot of each. The statements counted are those
+  `retrieval.vector_search` runs, which every memory search goes through, its dashboard
+  trace and the current-state and temporal-diff probes; scans outside them are not, and
+  neither are a write's reads of the rows it may restate (its conflict check,
   `memory.set_from_messages`' stored-neighbour read), which a refusal would turn into a
-  duplicate. A failing leg stops its sibling legs, so none scans on after the slot is
-  back. A worker's search runs outside a request and is not capped, and neither is a scan
-  that a task the request started and did not join runs after the request ended (inside
-  an outer request, an assistant's, it counts on that one).
+  duplicate. A failing leg stops its sibling legs, so none scans on after the slot is back.
+  A worker's search runs outside a request and is not capped, and neither is a scan that a
+  task the request started and did not join runs after the request ended (inside an outer
+  request, an assistant's, it counts on that one).
 - **Scope-size flag.** Past `LOOM_NAMESPACE_SCAN_CEILING_ROWS` vector rows in one namespace
   (default 1,000,000, the first ceiling the
   [scale measurements](../benchmarks/results.md#memory-at-scale) extrapolate for one read

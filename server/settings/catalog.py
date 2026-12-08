@@ -4154,11 +4154,8 @@ class MemorySearchSettings(BaseModel):
     # namespace visibility, not the caller's role; scoped tokens use their
     # priority order instead.
     memory_search_private_first_stop_similarity: Annotated[float, LIVE] = 0.30
-    # Requests one org may have scanning memory vectors at once, across the deployment:
-    # each process takes its share (divided by replicas × web workers, at least 1), and a
-    # request whose first scan finds it in use answers 429 RATE_LIMITED. Half the in-flight
-    # cap, so a process keeps a few scans per org. A worker's search is not counted.
-    # 0 = no cap.
+    # An org's requests scanning memory vectors past which a new one answers 429, across
+    # the deployment (each process takes its share). 0 = no cap.
     memory_search_org_vector_slots: Annotated[int, LIVE] = Field(default=128, ge=0)
 
     # Tier waterfall stop: a per-tier best similarity at or above this stops

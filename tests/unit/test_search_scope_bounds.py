@@ -212,6 +212,20 @@ def test_a_cap_change_mid_request_keeps_the_slot_until_its_last_scan(
         assert tenant_slots._VECTOR_SCANS == {}
 
 
+def test_a_cap_raised_mid_request_does_not_refuse_its_next_scan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "memory_search_org_vector_slots", 0)
+    with tenant_slots.hold("acme"):
+        with tenant_slots.vector_scan("acme"):
+            pass
+        monkeypatch.setattr(settings, "memory_search_org_vector_slots", 1)
+        tenant_slots._VECTOR_SCANS["acme"] = 1  # the org's share is in use
+        tenant_slots.check_vector_scan("acme")
+        with tenant_slots.vector_scan("acme"):
+            assert tenant_slots._VECTOR_SCANS == {"acme": 2}
+
+
 def test_a_failing_scan_releases_its_slot() -> None:
     with tenant_slots.hold("acme"):
         for _ in range(3):
@@ -352,13 +366,23 @@ async def test_a_searchs_sub_queries_are_not_refused_once_its_main_leg_ran(
     assert tenant_slots._VECTOR_SCANS == {"o": 2}  # the other requests' slots
 
 
-async def test_memory_search_past_the_share_answers_429_before_any_vector_scan(
+async def test_memory_search_past_the_share_answers_429_before_any_model_call_or_scan(
     env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from server.memory.app.search import handler
+
+    enriched: list[str] = []
+    enrichment = handler._resolve_query_enrichment
+
+    async def model_calls(inp: Any, *args: Any, **kwargs: Any) -> Any:
+        enriched.append(inp.org)  # query enrichment, then HyDE and the query embedding
+        return await enrichment(inp, *args, **kwargs)
+
+    monkeypatch.setattr(handler, "_resolve_query_enrichment", model_calls)
     monkeypatch.setitem(tenant_slots._VECTOR_SCANS, "o", 2)  # the org's share is in use
     with pytest.raises(RateLimitedError):
         await _search(_input())
-    assert env.search_queries == []
+    assert env.search_queries == [] and enriched == []  # refused before any model call
     assert tenant_slots._VECTOR_SCANS == {"o": 2}
     await _search(_input("another"))  # another org still searches
     assert env.search_queries
@@ -512,7 +536,7 @@ def counts(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The namespace's vector rows the flag's count reads, and the counts it made."""
     state: dict[str, Any] = {"rows": 0, "calls": 0, "fail": False}
 
-    async def count(org: str, namespace: str, model: str, *, ch: Any = None) -> int:
+    async def count(org: str, namespace: str, *, ch: Any = None) -> int:
         state["calls"] += 1
         if state["fail"]:
             raise RuntimeError("clickhouse down")
@@ -644,18 +668,20 @@ class _Recorder:
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
-async def test_the_count_is_the_namespaces_live_vector_rows_every_version_included() -> None:
+async def test_the_count_is_every_vector_row_of_the_namespace() -> None:
     from server.memory.store.embeddings import namespace_vector_rows
 
     ch = _Recorder()
-    await namespace_vector_rows("o", "n", "m", ch=ch)
+    await namespace_vector_rows("o", "n", ch=ch)
     assert "FINAL" not in ch.sql
     rows = [
         ("o", "n", "a", 1, "NULL", "m", 3072),
-        ("o", "n", "a", 2, "NULL", "m", 3072),  # a version not merged away yet: the scan reads it
-        ("o", "n", "b", 1, "now()", "m", 3072),  # tombstoned
-        ("o", "n", "a", 1, "NULL", "old", 3072),  # a re-embed's old model: not scanned
-        ("o", "n", "c", 1, "NULL", "m", 0),  # no vector yet: not scanned
+        # The scan reads all four under FINAL and filters after it: a version not merged
+        # away yet, a tombstone, a re-embed's old model and a row with no vector yet.
+        ("o", "n", "a", 2, "NULL", "m", 3072),
+        ("o", "n", "b", 1, "now()", "m", 3072),
+        ("o", "n", "a", 1, "NULL", "old", 3072),
+        ("o", "n", "c", 1, "NULL", "m", 0),
         ("o", "other", "a", 1, "NULL", "m", 3072),
         ("x", "n", "a", 1, "NULL", "m", 3072),
     ]
@@ -669,22 +695,7 @@ async def test_the_count_is_the_namespaces_live_vector_rows_every_version_includ
     # no merge may fold the two versions into one before the count
     stop = "SYSTEM STOP MERGES loom.memory_embeddings"
     out = run([*EMBEDDINGS, stop, *inserts], ch.sql, ch.params)
-    assert [int(r["vector_rows"]) for r in out] == [2]
-
-
-async def test_the_flag_counts_the_model_searches_embed_with(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    seen: list[str] = []
-
-    async def count(org: str, namespace: str, model: str, *, ch: Any = None) -> int:
-        seen.append(model)
-        return 0
-
-    monkeypatch.setattr(scan_ceiling.embeddings, "namespace_vector_rows", count)
-    monkeypatch.setattr(scan_ceiling, "get_embedder", lambda: SimpleNamespace(model_name="cur"))
-    await scan_ceiling.vector_rows("o", "n")
-    assert seen == ["cur"]
+    assert [int(r["vector_rows"]) for r in out] == [5]
 
 
 async def test_the_kept_counts_are_bounded(

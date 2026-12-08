@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+from server.core import tenant_slots
 from server.core.ch import sequential_reads
 from server.embedding import get_embedder
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
@@ -183,6 +184,8 @@ async def handle_memory_search(input: MemorySearchInput) -> MemorySearchOutput:
 
 async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
     input, caller_hyde_explicit, _top_k_ceiling, search_budget = await _resolve_search_input(input)
+    # The org's scan share is checked before the model calls below.
+    tenant_slots.check_vector_scan(input.org)
 
     # A reread re-enters on the capped input, where the cap lowers nothing: the ceiling the
     # caller was held to is this pass's.

@@ -458,8 +458,9 @@ _CONTRACT: dict[str, RuleContract] = {
         "usage_heuristic",
         1,
         exceptions=(
-            "Tombstoned vectors are not counted; a version not yet merged away is, as the "
-            "scan reads it. 0 in the setting turns the check off."
+            "Every vector row of the namespace counts, as the scan reads it: tombstoned "
+            "rows, versions not yet merged away and another model's rows included. 0 in "
+            "the setting turns the check off."
         ),
         uncertainty=(
             "A namespace searched only by agent or user scans each one's share of the rows, "

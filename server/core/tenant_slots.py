@@ -66,14 +66,19 @@ def vector_scan_cap() -> int:
     return _share(int(settings.memory_search_org_vector_slots))
 
 
-def _take(slots: dict[str, int], org: str, cap: int, what: str) -> None:
-    """Take one of `org`'s `cap` slots in `slots`; RateLimitedError (429 RATE_LIMITED)
-    when they are all in use. A `cap` of 0 takes one whatever is in use."""
+def _refuse_when_full(slots: dict[str, int], org: str, cap: int, what: str) -> None:
+    """RateLimitedError (429 RATE_LIMITED) when `org`'s `cap` slots in `slots` are all in
+    use; a `cap` of 0 refuses nothing."""
     if cap and slots.get(org, 0) >= cap:
         raise RateLimitedError(
             f"org {org!r} already has {cap} {what} on this server; retry shortly",
             retry_after_s=1,
         )
+
+
+def _take(slots: dict[str, int], org: str, cap: int, what: str) -> None:
+    """Take one of `org`'s `cap` slots in `slots`, refused when they are all in use."""
+    _refuse_when_full(slots, org, cap, what)
     slots[org] = slots.get(org, 0) + 1
 
 
@@ -125,30 +130,47 @@ def uncounted() -> Iterator[None]:
         _REQUEST_SCANS.set(outer)
 
 
+_SCANNING = "requests scanning memory vectors"
+
+
+def _request_scans() -> _RequestScans | None:
+    """The running request's scan count: past a request that ended, the one it ran
+    inside; None outside any."""
+    scans = _REQUEST_SCANS.get()
+    while scans is not None and scans.ended:
+        scans = scans.outer
+    return scans
+
+
+def check_vector_scan(org: str) -> None:
+    """Refuse now what the request's first scan of `org` would refuse, so a search spends
+    no model call (query enrichment, HyDE, the query embedding) on a request its scan
+    then turns away. Takes no slot."""
+    scans = _request_scans()
+    if scans is None or not org or scans.active.get(org) or org in scans.admitted:
+        return
+    _refuse_when_full(_VECTOR_SCANS, org, vector_scan_cap(), _SCANNING)
+
+
 @contextmanager
 def vector_scan(org: str) -> Iterator[None]:
     """Run one memory vector scan on the request's slot: the first of the request's scans
     running takes one of `org`'s slots, the last to end gives it back. A scan outside a
     request (a worker's, or after the request ended) runs uncapped. RateLimitedError (429
-    RATE_LIMITED) when it is the request's first scan of the org and the org's share is all in
-    use."""
-    scans = _REQUEST_SCANS.get()
-    while scans is not None and scans.ended:
-        scans = scans.outer
+    RATE_LIMITED) when it is the request's first scan of the org and the org's share is all
+    in use."""
+    scans = _request_scans()
     if scans is None or not org:
         yield
         return
     if not scans.active.get(org):
         cap = vector_scan_cap()
         if cap <= 0:
+            # admitted all the same: a cap raised before its next scan does not refuse it
+            scans.admitted.add(org)
             yield
             return
-        _take(
-            _VECTOR_SCANS,
-            org,
-            0 if org in scans.admitted else cap,
-            "requests scanning memory vectors",
-        )
+        _take(_VECTOR_SCANS, org, 0 if org in scans.admitted else cap, _SCANNING)
         scans.admitted.add(org)
     scans.active[org] = scans.active.get(org, 0) + 1
     try:
