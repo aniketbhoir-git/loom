@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from server.code.app.index import disk_reserve
-from server.code.app.index import scip_full as app
+from server.code.app.index import scip_full as full_index_app
 from server.code.app.index.disk_reserve import DiskReserveReached
 from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.scip_delta import ScipApplyStats
@@ -276,20 +276,24 @@ async def test_a_killed_weekly_run_is_retried_after_six_hours_not_a_week(tmp_pat
 async def test_a_failed_run_restarts_the_retry_window_at_its_end(tmp_path, monkeypatch) -> None:
     """A run that fails at its timeout hours after it started is not due again
     on the next pass."""
-    from server.code.app.index import scip_full as app
+    from server.code.app.index import scip_full as full_index_app
 
     state: dict[tuple[str, str], str] = {}
-    monkeypatch.setattr(app, "move_checkout", AsyncMock())
+    monkeypatch.setattr(full_index_app, "move_checkout", AsyncMock())
     monkeypatch.setattr(
-        app, "run_full_harness", AsyncMock(return_value=(124, "timed out", Unmasked(b"timed out")))
+        full_index_app,
+        "run_full_harness",
+        AsyncMock(return_value=(124, "timed out", Unmasked(b"timed out"))),
     )
     from server.settings import settings
 
     monkeypatch.setattr(settings, "code_scip_work_dir", "")
     ticks = [1000.0, 1000.0 + 8 * 3600]
-    monkeypatch.setattr(app.time, "time", lambda: ticks.pop(0) if len(ticks) > 1 else ticks[0])
-    with pytest.raises(app.FullIndexFailed):
-        await app.full_index(
+    monkeypatch.setattr(
+        full_index_app.time, "time", lambda: ticks.pop(0) if len(ticks) > 1 else ticks[0]
+    )
+    with pytest.raises(full_index_app.FullIndexFailed):
+        await full_index_app.full_index(
             _repo(state),
             _cfg(tmp_path, "code-a"),
             tmp_path,
@@ -344,21 +348,23 @@ def full_run(tmp_path, monkeypatch):
         return "applied"
 
     monkeypatch.setattr(settings, "code_scip_work_dir", str(scratch))
-    monkeypatch.setattr(app, "check_held", lambda: None)
-    monkeypatch.setattr(app, "move_checkout", AsyncMock())
+    monkeypatch.setattr(full_index_app, "check_held", lambda: None)
+    monkeypatch.setattr(full_index_app, "move_checkout", AsyncMock())
     monkeypatch.setattr(
-        app, "run_full_harness", AsyncMock(return_value=(0, "complete", Unmasked(b"complete")))
+        full_index_app,
+        "run_full_harness",
+        AsyncMock(return_value=(0, "complete", Unmasked(b"complete"))),
     )
-    monkeypatch.setattr(app, "open_delta", lambda path: object())
-    monkeypatch.setattr(app, "apply_delta", AsyncMock(side_effect=apply))
-    monkeypatch.setattr(app, "mark_done", AsyncMock())
+    monkeypatch.setattr(full_index_app, "open_delta", lambda path: object())
+    monkeypatch.setattr(full_index_app, "apply_delta", AsyncMock(side_effect=apply))
+    monkeypatch.setattr(full_index_app, "mark_done", AsyncMock())
     monkeypatch.setattr(disk_reserve.shutil, "disk_usage", disk_usage)
     monkeypatch.setattr(settings, "code_disk_check_interval_s", 0.001)
     repo = SimpleNamespace(set_state=AsyncMock())
     cfg = SimpleNamespace(org="example", namespace="source")
 
     async def run(**kwargs):
-        return await app.full_index(
+        return await full_index_app.full_index(
             repo,
             cfg,
             checkout,
@@ -386,10 +392,10 @@ async def test_low_space_refuses_before_checkout_or_harness(full_run, free):
         await full_run.run()
     # The tier record reads a full disk, whatever the message's words.
     assert exc.value.kind == "disk"
-    app.move_checkout.assert_not_awaited()
-    app.run_full_harness.assert_not_awaited()
-    app.apply_delta.assert_not_awaited()
-    app.mark_done.assert_not_awaited()
+    full_index_app.move_checkout.assert_not_awaited()
+    full_index_app.run_full_harness.assert_not_awaited()
+    full_index_app.apply_delta.assert_not_awaited()
+    full_index_app.mark_done.assert_not_awaited()
     assert full_run.published.read_text() == "accepted generation"
     assert list(full_run.scratch.iterdir()) == []
 
@@ -410,14 +416,14 @@ async def test_space_drop_cancels_producer_before_temporary_cleanup(full_run, mo
             assert delta_path.parent.is_dir()
             stopped.set()
 
-    monkeypatch.setattr(app, "run_full_harness", harness)
+    monkeypatch.setattr(full_index_app, "run_full_harness", harness)
     with pytest.raises(DiskReserveReached, match="reserve"):
         async with asyncio.timeout(2):
             await full_run.run()
     assert started.is_set() and stopped.is_set()
     assert all(not path.parent.exists() for path in delta_paths)
-    app.apply_delta.assert_not_awaited()
-    app.mark_done.assert_not_awaited()
+    full_index_app.apply_delta.assert_not_awaited()
+    full_index_app.mark_done.assert_not_awaited()
     assert full_run.published.read_text() == "accepted generation"
 
 
@@ -427,11 +433,11 @@ async def test_pressure_at_harness_completion_does_not_publish(full_run, monkeyp
         full_run.state.free = 0
         return 0, "complete", Unmasked(b"complete")
 
-    monkeypatch.setattr(app, "run_full_harness", harness)
+    monkeypatch.setattr(full_index_app, "run_full_harness", harness)
     with pytest.raises(DiskReserveReached, match="reserve"):
         await full_run.run()
-    app.apply_delta.assert_not_awaited()
-    app.mark_done.assert_not_awaited()
+    full_index_app.apply_delta.assert_not_awaited()
+    full_index_app.mark_done.assert_not_awaited()
     assert full_run.published.read_text() == "accepted generation"
 
 
@@ -454,14 +460,14 @@ async def test_monitor_failure_during_final_sample_stays_unapplied(full_run, mon
         monitor_failed.set()
         raise DiskReserveReached("at or below the reserve")
 
-    monkeypatch.setattr(app, "run_full_harness", harness)
+    monkeypatch.setattr(full_index_app, "run_full_harness", harness)
     monkeypatch.setattr(disk_reserve, "check", check)
     with pytest.raises(DiskReserveReached, match="reserve"):
         async with asyncio.timeout(2):
             await full_run.run()
     assert monitor_failed.is_set()
-    app.apply_delta.assert_not_awaited()
-    app.mark_done.assert_not_awaited()
+    full_index_app.apply_delta.assert_not_awaited()
+    full_index_app.mark_done.assert_not_awaited()
     assert full_run.published.read_text() == "accepted generation"
     assert list(full_run.scratch.iterdir()) == []
 
@@ -482,8 +488,8 @@ async def test_each_writable_volume_is_checked(full_run, monkeypatch, failing_vo
     with pytest.raises(DiskReserveReached, match="reserve") as exc:
         await full_run.run()
     assert exc.value.kind == "disk"
-    app.move_checkout.assert_not_awaited()
-    app.apply_delta.assert_not_awaited()
+    full_index_app.move_checkout.assert_not_awaited()
+    full_index_app.apply_delta.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -496,15 +502,15 @@ async def test_unreadable_free_space_fails_closed(full_run, monkeypatch):
         await full_run.run()
     assert exc.value.kind == "disk"
     assert "private volume detail" not in str(exc.value)
-    app.move_checkout.assert_not_awaited()
-    app.apply_delta.assert_not_awaited()
+    full_index_app.move_checkout.assert_not_awaited()
+    full_index_app.apply_delta.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_sufficient_space_publishes_and_keeps_existing_success(full_run):
     assert await full_run.run() == ("applied", "complete")
-    app.apply_delta.assert_awaited_once()
-    app.mark_done.assert_awaited_once()
+    full_index_app.apply_delta.assert_awaited_once()
+    full_index_app.mark_done.assert_awaited_once()
     assert full_run.published.read_text() == "candidate generation"
     assert list(full_run.scratch.iterdir()) == []
 
@@ -514,12 +520,12 @@ async def test_checkout_pressure_refuses_before_harness(full_run, monkeypatch):
     async def move(*args):
         full_run.state.free = 0
 
-    monkeypatch.setattr(app, "move_checkout", AsyncMock(side_effect=move))
+    monkeypatch.setattr(full_index_app, "move_checkout", AsyncMock(side_effect=move))
     with pytest.raises(DiskReserveReached, match="reserve"):
         await full_run.run()
-    app.move_checkout.assert_awaited_once()
-    app.run_full_harness.assert_not_awaited()
-    app.apply_delta.assert_not_awaited()
+    full_index_app.move_checkout.assert_awaited_once()
+    full_index_app.run_full_harness.assert_not_awaited()
+    full_index_app.apply_delta.assert_not_awaited()
     assert list(full_run.scratch.iterdir()) == []
 
 
@@ -535,7 +541,7 @@ async def test_caller_cancellation_waits_for_producer_cleanup(full_run, monkeypa
         finally:
             stopped.set()
 
-    monkeypatch.setattr(app, "run_full_harness", harness)
+    monkeypatch.setattr(full_index_app, "run_full_harness", harness)
     job = asyncio.create_task(full_run.run())
     try:
         async with asyncio.timeout(2):
@@ -545,7 +551,7 @@ async def test_caller_cancellation_waits_for_producer_cleanup(full_run, monkeypa
             await job
         assert stopped.is_set()
         assert list(full_run.scratch.iterdir()) == []
-        app.apply_delta.assert_not_awaited()
+        full_index_app.apply_delta.assert_not_awaited()
     finally:
         if not job.done():
             job.cancel()
@@ -585,7 +591,7 @@ async def test_disk_pressure_uses_original_job_child_cleanup(full_run, monkeypat
     monkeypatch.setattr(sandbox, "sandbox_available", lambda: False)
     monkeypatch.setattr(settings, "code_sandbox_required", False)
     monkeypatch.setattr(disk_reserve.shutil, "disk_usage", disk_usage)
-    monkeypatch.setattr(app, "run_full_harness", harness)
+    monkeypatch.setattr(full_index_app, "run_full_harness", harness)
     try:
         with pytest.raises(DiskReserveReached, match="reserve"):
             async with asyncio.timeout(3):
@@ -595,7 +601,7 @@ async def test_disk_pressure_uses_original_job_child_cleanup(full_run, monkeypat
         assert poll.poll(0), "the original job teardown must end its child"
         assert list(full_run.scratch.iterdir()) == []
         assert full_run.published.read_text() == "accepted generation"
-        app.apply_delta.assert_not_awaited()
+        full_index_app.apply_delta.assert_not_awaited()
     finally:
         if "pidfd" in observed:
             os.close(observed["pidfd"])
@@ -658,7 +664,7 @@ async def test_caller_cancellation_during_disk_teardown_waits_for_cleanup(
                 raise
             cleanup_finished.set()
 
-    monkeypatch.setattr(app, "run_full_harness", harness)
+    monkeypatch.setattr(full_index_app, "run_full_harness", harness)
     job = asyncio.create_task(full_run.run())
     try:
         async with asyncio.timeout(2):
@@ -673,8 +679,8 @@ async def test_caller_cancellation_during_disk_teardown_waits_for_cleanup(
         assert cleanup_finished.is_set()
         assert list(full_run.scratch.iterdir()) == []
         assert full_run.published.read_text() == "accepted generation"
-        app.apply_delta.assert_not_awaited()
-        app.mark_done.assert_not_awaited()
+        full_index_app.apply_delta.assert_not_awaited()
+        full_index_app.mark_done.assert_not_awaited()
     finally:
         release_cleanup.set()
         if not job.done():

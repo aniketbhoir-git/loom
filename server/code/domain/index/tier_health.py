@@ -445,11 +445,13 @@ def fix_for(kind: str, text: str, *, name_where: bool = True) -> str:
             "The tier could not read the free space of the path the error names: make it "
             "exist and readable by the user the workers run as."
         )
-    if kind == "disk":
+    if kind == "disk" and "LOOM_CODE_MIN_FREE_DISK_GB" in text:
         return (
-            "The disk is full, or at the reserve LOOM_CODE_MIN_FREE_DISK_GB keeps: free "
-            "space on the filesystem the error names, or under the code-index work directory."
+            "The filesystem the error names is at the reserve LOOM_CODE_MIN_FREE_DISK_GB "
+            "keeps: free space on it, or lower the reserve."
         )
+    if kind == "disk":
+        return "The disk is full: free space under the code-index work directory."
     if kind == "dependency_unavailable":
         return (
             "Go modules the error names require a module this host cannot fetch (a private "
@@ -552,7 +554,7 @@ REASONS: dict[str, str] = {
     "egress": "egress refused",
     "network": "host unreachable",
     "timeout": "timed out",
-    "disk": "disk full or at reserve",
+    "disk": "disk full",
     "git_lock": "git lock held",
     "file_refused": "file refused",
     "permission": "permission denied",

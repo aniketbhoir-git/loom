@@ -34,7 +34,7 @@ const KIND_WORD: Record<string, string> = {
   egress: "egress refused",
   network: "host unreachable",
   timeout: "timed out",
-  disk: "disk full or at reserve",
+  disk: "disk full",
   git_lock: "git lock held",
   file_refused: "file refused",
   permission: "permission denied",

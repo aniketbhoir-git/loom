@@ -56,8 +56,7 @@ async def _watch(paths: tuple[Path, ...]) -> None:
 
 async def _stop(*tasks: asyncio.Task[Any]) -> None:
     for task in tasks:
-        if not task.done():
-            task.cancel()
+        task.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
 
 
