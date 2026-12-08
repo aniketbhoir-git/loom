@@ -63,7 +63,12 @@ async def test_a_batch_answers_each_id_as_a_read_of_it_alone(
             for ns, session, key, mid, version, tombstoned in rows
         ],
         column_names=_COLUMNS,
+        settings={"optimize_on_insert": 0},  # keep every version, as separate writes do
     )
+    stored = ch_client.query(
+        "SELECT count() FROM loom.memory WHERE org = {org:String}", parameters={"org": org}
+    ).result_rows[0][0]
+    assert stored == len(rows)
     asked = [revised, plain, deleted, replaced, other_session, elsewhere, taker, _ids(1)[0]]
     batch = await reads.heads_by_ids(org, "n", asked, ch=ch, strong=strong)
     alone = {
