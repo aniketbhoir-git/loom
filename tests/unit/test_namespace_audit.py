@@ -149,9 +149,12 @@ async def test_empty_namespace_lists_every_check_as_info_and_is_healthy(
     assert out.window_seconds == 7 * 86400 and out.summary.get_search_ratio == 0.0
     # every read is scoped to the namespace and binds the caller's values, never interpolates them
     assert all("{org:String}" in s and "{ns:String}" in s for s in ch.sqls)
-    assert all(p["org"] == "o" and p["ns"] == "ns" and p["win"] == 7 * 86400 for p in ch.params)
+    assert all(p["org"] == "o" and p["ns"] == "ns" for p in ch.params)
+    # the audit's own reads bind its parameters; the scan ceiling's count is the store's
+    own = [p for sql, p in zip(ch.sqls, ch.params, strict=True) if M_SCAN not in sql]
+    assert all(p["win"] == 7 * 86400 for p in own)
     # the embed clip is the constant memory.set embeds by, not a literal
-    assert all(p["clip"] == na.EXCERPT_LIMIT for p in ch.params) and "1200" not in "".join(ch.sqls)
+    assert all(p["clip"] == na.EXCERPT_LIMIT for p in own) and "1200" not in "".join(ch.sqls)
     # the ledger reads are bounded by the window; the value reads are FINAL-scoped, but the
     # scan ceiling's count, which counts the rows the vector scan reads
     assert all("INTERVAL {win:UInt32} SECOND" in s for s in ch.sqls if "agent_events" in s)
@@ -327,7 +330,11 @@ async def test_oversized_values_uses_the_advisory_setting(monkeypatch: pytest.Mo
     )
     f = _finding(out, "oversized_values")
     assert f.severity == "warning" and f.count == 3 and f.bytes == 3_000_000
-    audit_params = [p for sql, p in zip(ch.sqls, ch.params, strict=True) if M_CITE not in sql]
+    audit_params = [
+        p
+        for sql, p in zip(ch.sqls, ch.params, strict=True)
+        if M_CITE not in sql and M_SCAN not in sql
+    ]
     assert all(p["advisory"] == settings.memory_value_advisory_chars for p in audit_params)
     assert "knowledge.upsert" in f.remedy
 

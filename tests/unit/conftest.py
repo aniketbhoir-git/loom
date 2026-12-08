@@ -97,6 +97,23 @@ def auth_account_lifecycle(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_search_scope_state() -> Iterator[None]:
+    """The scope-size flag keeps each namespace's vector count per process, and a write
+    starts a count beside its answer; the vector-scan slots are counted per org. Each test
+    starts with none, and a count a write left running is cancelled."""
+    from server.core import tenant_slots
+    from server.memory.app import scan_ceiling
+
+    scan_ceiling.reset()
+    tenant_slots._VECTOR_SCANS.clear()
+    yield
+    for task in list(scan_ceiling._refreshing.values()):
+        task.cancel()
+    scan_ceiling.reset()
+    tenant_slots._VECTOR_SCANS.clear()
+
+
+@pytest.fixture(autouse=True)
 def _no_vector_index_state() -> Iterator[None]:
     """A knowledge write asks which namespaces have a vector index, and the answer is
     kept per org for a cache period: without this a test would be served the state

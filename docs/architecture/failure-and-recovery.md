@@ -436,23 +436,32 @@ With no vector index a search costs the size of the namespaces it reads, so one 
 take the vector scans every other org waits on. Two bounds keep that cost per tenant
 (`server/core/tenant_slots.py`, `server/memory/app/scan_ceiling.py`):
 
-- **Vector-scan slots.** An org has at most `LOOM_MEMORY_SEARCH_ORG_VECTOR_SLOTS` memory
-  searches scanning vectors at once across the deployment (default 32, 0 = no cap). Each
+- **Vector-scan slots.** An org has at most `LOOM_MEMORY_SEARCH_ORG_VECTOR_SLOTS` requests
+  scanning memory vectors at once across the deployment (default 32, 0 = no cap). Each
   process takes its share, divided by replicas × web workers as the org's in-flight
-  requests are (`LOOM_TENANT_MAX_CONCURRENT_REQUESTS`), at least one. A search past it
-  answers 429 `RATE_LIMITED` with `Retry-After: 1` before its vector legs start. A request
-  holds one slot however often it re-enters the search (a fallback, a re-read, a
-  sub-query), so a search never refuses itself.
+  requests are (`LOOM_TENANT_MAX_CONCURRENT_REQUESTS`), at least one. A request holds one
+  slot while any of its memory-search vector scans runs, however many run at once (a
+  search's namespaces and sub-queries, the sibling searches of a `search.query` or a
+  `context.pack`), and none between them. A scan that finds its request holding none and
+  the org's share in use answers 429 `RATE_LIMITED` with `Retry-After: 1`: every op that
+  runs a memory search can answer it (`memory.search`, `memory.ask`, `search.query`,
+  `context.pack`, `procedure.match`, ...), and a part such an op drops on a refusal (a
+  read-your-writes re-read, a section of a pack) says so as it says for any failure. The
+  scans counted are those of the memory rows' vectors; the side legs over session
+  digests, entity vectors and observations are not. A worker's search runs outside a
+  request and is not capped.
 - **Scope-size flag.** Past `LOOM_NAMESPACE_SCAN_CEILING_ROWS` vector rows in one
   namespace (default 1,000,000, the first ceiling the
-  [scale measurements](../benchmarks/results.md#memory-at-scale) name, where a search and
-  every write's conflict check read about 0.6 GB), a `memory.set` into it carries
+  [scale measurements](../benchmarks/results.md#memory-at-scale) name for one read scope,
+  where a search and every write's conflict check read about 0.6 GB; the flag counts the
+  whole namespace, the widest scope a search reads), a `memory.set` into it carries
   `search: namespace_over_scan_ceiling` on `degraded`, and `namespace.audit` reports the
   finding `namespace_over_scan_ceiling` with the rows past the ceiling. It is a flag, not
-  a bound: the write is stored. The write never waits for the count: each process keeps
-  it for `LOOM_NAMESPACE_SCAN_SIZE_TTL_S` (300 s) and counts again beside a write that
-  finds it missing or expired, so the first writes after a start or an expiry carry no
-  flag.
+  a bound: the write is stored. An op that writes through `memory.set`'s path (a pin, a
+  move, a procedure save) carries the note too. The write never waits for the count: each
+  process keeps it for `LOOM_NAMESPACE_SCAN_SIZE_TTL_S` (300 s) and counts again beside a
+  write that finds it missing or expired, judging the write by an expired count until the
+  new one lands; the writes before a namespace's first count in a process carry no flag.
 
 ### Measuring
 

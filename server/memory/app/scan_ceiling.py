@@ -3,21 +3,26 @@ past the size its exact vector scan is sized for (about a million rows), and a
 `memory.set` into it says so on `degraded` (`namespace_over_scan_ceiling`). A flag, not a
 bound: the write is stored as before.
 
+The note rides the request's `degraded`, so an op that writes through `memory.set`'s path
+(`memory.pin`, `memory.move`, a procedure save, ...) carries it too: the namespace it
+wrote into is past what its search is sized for.
+
 The write never waits for the count. Each process keeps the namespace's count for
 `namespace_scan_size_ttl_s`; a write that finds none, or an expired one, starts a
-refresh beside its answer and is judged on what was kept, so the first writes after a
-start or an expiry say nothing. `namespace.audit` reports the same ceiling from its own
-read (`namespace_over_scan_ceiling`)."""
+refresh beside its answer and is judged on what was kept: an expired count until the new
+one lands, nothing when there is none yet (after a start, or once the namespace's count
+was evicted). `namespace.audit` reports the same ceiling from the same count
+(`vector_rows`, finding `namespace_over_scan_ceiling`)."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
 import time
-from collections.abc import Callable
+from typing import Any
 
 from server.core.background import create_deferred_task
-from server.memory.store.embeddings import namespace_vector_rows
+from server.memory.store import embeddings
 from server.observability import degradations
 from server.settings import settings
 
@@ -37,21 +42,26 @@ def reset() -> None:
     _refreshing.clear()
 
 
-async def refresh(org: str, namespace: str, *, clock: Callable[[], float] = time.monotonic) -> None:
+async def vector_rows(org: str, namespace: str, *, ch: Any = None) -> int:
+    """The namespace's vector rows its exact scan reads (`namespace_vector_rows`)."""
+    return await embeddings.namespace_vector_rows(org, namespace, ch=ch)
+
+
+async def refresh(org: str, namespace: str) -> None:
     """Count the namespace's vector rows again and keep the count. A failed count keeps
     the old one: the flag is advisory."""
     key = (org, namespace)
     try:
-        rows = await namespace_vector_rows(org, namespace)
+        rows = await vector_rows(org, namespace)
     except Exception as e:  # noqa: BLE001 — an advisory count must not fail anything
         log.warning("scan ceiling count %s/%s failed: %s", org, namespace, e)
         return
     if key not in _counts and len(_counts) >= _MAX_ENTRIES:
         _counts.pop(min(_counts, key=lambda k: _counts[k][0]), None)
-    _counts[key] = (clock(), rows)
+    _counts[key] = (time.monotonic(), rows)
 
 
-def flag_write(org: str, namespace: str, *, clock: Callable[[], float] = time.monotonic) -> None:
+def flag_write(org: str, namespace: str) -> None:
     """Note `namespace_over_scan_ceiling` on this write's `degraded` when the kept count
     of the namespace's vector rows is past the ceiling; refresh a missing or expired
     count beside the answer."""
@@ -60,10 +70,10 @@ def flag_write(org: str, namespace: str, *, clock: Callable[[], float] = time.mo
         return
     key = (org, namespace)
     kept = _counts.get(key)
-    if (kept is None or clock() - kept[0] >= settings.namespace_scan_size_ttl_s) and (
+    if (kept is None or time.monotonic() - kept[0] >= settings.namespace_scan_size_ttl_s) and (
         key not in _refreshing
     ):
-        task = create_deferred_task(refresh(org, namespace, clock=clock), name="scan-ceiling-count")
+        task = create_deferred_task(refresh(org, namespace), name="scan-ceiling-count")
         _refreshing[key] = task
         task.add_done_callback(lambda _: _refreshing.pop(key, None))
     if kept is not None and kept[1] > ceiling:

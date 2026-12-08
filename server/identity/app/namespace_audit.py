@@ -46,6 +46,7 @@ from server.identity.api.models_namespace_catalog import (
 )
 from server.identity.app.namespace_summary import state_change_ops
 from server.identity.app.report_rules import RuleContract, RuleLog, attach_evidence
+from server.memory.app import scan_ceiling
 from server.memory.app.search import pg_validation
 from server.memory.domain.excerpt import EXCERPT_LIMIT
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
@@ -275,9 +276,10 @@ _TEXT: dict[str, tuple[str, str]] = {
         "`knowledge.upsert`, checkpoints in `context.offload`.",
     ),
     "namespace_over_scan_ceiling": (
-        "Vector rows past the namespace's scan ceiling (`namespace_scan_ceiling_rows`): "
-        "every search and every write's conflict check scans all of them, so both slow as "
-        "the namespace grows; the count is the rows past the ceiling.",
+        "Vector rows past the namespace's scan ceiling (`namespace_scan_ceiling_rows`): a "
+        "search over the whole namespace scans all of them, and one over an agent's or a "
+        "user's rows scans their share, so searches slow as the namespace grows; the count "
+        "is the rows past the ceiling.",
         "Send new writes to narrower namespaces (one per project, team or user), and "
         "retire what is no longer read with `memory.delete`.",
     ),
@@ -1040,13 +1042,8 @@ class _Audit:
         )
 
     async def namespace_over_scan_ceiling(self) -> None:
-        # Without FINAL: what the exact vector scan reads, as the write's flag counts it
-        # (`memory.store.embeddings.namespace_vector_rows`).
-        r = await self.one(
-            f"SELECT count() AS vector_rows FROM loom.memory_embeddings "
-            f"WHERE {_SCOPE} AND tombstoned_at IS NULL"
-        )
-        rows = int(r.get("vector_rows") or 0)
+        # The count the write's flag keeps: what the exact vector scan reads.
+        rows = await scan_ceiling.vector_rows(self.inp.org, self.inp.namespace, ch=self.ch)
         ceiling = int(settings.namespace_scan_ceiling_rows)
         past = max(0, rows - ceiling) if ceiling > 0 else 0
         self.add(

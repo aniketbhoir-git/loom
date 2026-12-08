@@ -1166,8 +1166,8 @@ async def namespace_vector_rows(org: str, namespace: str, *, ch: _CHClient | Non
     """The rows of the namespace's vectors that are not tombstoned, counted without
     `FINAL`: what its exact vector scan reads, a version not yet merged away included."""
     row = await (ch or _default_client()).query_one(
-        "SELECT count() AS n FROM loom.memory_embeddings "
+        "SELECT count() AS vector_rows FROM loom.memory_embeddings "
         "WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL",
         {"org": org, "ns": namespace},
     )
-    return int(row["n"]) if row else 0
+    return int(row["vector_rows"]) if row else 0

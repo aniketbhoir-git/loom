@@ -5636,7 +5636,7 @@
           "default": 32,
           "minimum": 0,
           "type": "integer",
-          "description": "Memory searches one org may have scanning vectors at once, across the deployment: each process takes its share (divided by replicas × web workers, at least 1), and a search past it answers 429 RATE_LIMITED. 0 = no cap."
+          "description": "Requests one org may have scanning memory vectors at once, across the deployment: each process takes its share (divided by replicas × web workers, at least 1), and a search past it answers 429 RATE_LIMITED. A worker's search is not counted. 0 = no cap."
         },
         "memory_search_page_ttl_s": {
           "default": 1800,

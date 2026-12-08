@@ -4888,9 +4888,10 @@ settings:
   # [live]
   # memory_search_private_first_stop_similarity: 0.3
 
-  # Memory searches one org may have scanning vectors at once, across the deployment:
+  # Requests one org may have scanning memory vectors at once, across the deployment:
   # each process takes its share (divided by replicas × web workers, at least 1), and a
-  # search past it answers 429 RATE_LIMITED. 0 = no cap. [live]
+  # search past it answers 429 RATE_LIMITED. A worker's search is not counted. 0 = no
+  # cap. [live]
   # memory_search_org_vector_slots: 32
 
   # Tier waterfall stop: a per-tier best similarity at or above this stops the search

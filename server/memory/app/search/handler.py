@@ -7,7 +7,6 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from server.core import tenant_slots
 from server.core.ch import sequential_reads
 from server.embedding import get_embedder
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
@@ -305,31 +304,28 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
         await _run_graph_stages(ctx)
         _clock.mark("graph")
 
-        # The org's vector-scan slot, held while the legs scan: past the org's share of
-        # LOOM_MEMORY_SEARCH_ORG_VECTOR_SLOTS the search answers 429 before its vector legs start.
-        with tenant_slots.vector_scan(input.org):
-            _entity_boost_task = _launch_entity_boost(ctx)
+        _entity_boost_task = _launch_entity_boost(ctx)
 
-            # Curated-block retrieval legs, fanned out concurrently with the main
-            # vector legs and joined just before the assembler:
-            #   • Session-summary leg: top-N dense session digests per namespace,
-            #     folded into the pool (RRF-fused, NOT pinned). Fail-open [].
-            #   • Current-state observation leg: latest-dated value of one
-            #     single-valued attribute (LLM-free CH window function), gated on
-            #     stated_value_update. A resolved exact answer → tier-0 pinned.
-            _summary_task = _launch_summary_leg(ctx)
-            run.side_tasks = [_entity_boost_task, _summary_task]
-            _entity_summary_task = await _launch_entity_summary_leg(ctx)
-            _observation_task = _launch_observation_leg(ctx)
-            run.side_tasks += [_entity_summary_task, _observation_task]
+        # Curated-block retrieval legs, fanned out concurrently with the main
+        # vector legs and joined just before the assembler:
+        #   • Session-summary leg: top-N dense session digests per namespace,
+        #     folded into the pool (RRF-fused, NOT pinned). Fail-open [].
+        #   • Current-state observation leg: latest-dated value of one
+        #     single-valued attribute (LLM-free CH window function), gated on
+        #     stated_value_update. A resolved exact answer → tier-0 pinned.
+        _summary_task = _launch_summary_leg(ctx)
+        run.side_tasks = [_entity_boost_task, _summary_task]
+        _entity_summary_task = await _launch_entity_summary_leg(ctx)
+        _observation_task = _launch_observation_leg(ctx)
+        run.side_tasks += [_entity_summary_task, _observation_task]
 
-            await _run_retrieval_stages(
-                ctx,
-                _entity_boost_task,
-                _summary_task,
-                _observation_task,
-                _entity_summary_task,
-            )
+        await _run_retrieval_stages(
+            ctx,
+            _entity_boost_task,
+            _summary_task,
+            _observation_task,
+            _entity_summary_task,
+        )
 
         _count_graph_evidence(ctx, run)
 
