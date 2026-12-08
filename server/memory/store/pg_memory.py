@@ -491,6 +491,18 @@ def _key_arrays(keys: Sequence[IdentityKey]) -> list[list[str]]:
     return [[k[i] for k in keys] for i in range(6)]
 
 
+# A key's held writes under its user and session, any agent's (as `memory.get` shows
+# them as `held_version`), superseded by a commit that forgets the key: `$1`..`$5` are
+# arrays of the org, namespace, user_id, session_id and memory_key.
+SUPERSEDE_HELD = (
+    "UPDATE loom.memory_held_writes h SET verdict = 'superseded', verdict_at = now(), "
+    "detail = 'deleted', request = '{}' "
+    "FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[]) "
+    "AS k(org, namespace, user_id, session_id, memory_key) "
+    "WHERE (h.org, h.namespace, h.user_id, h.session_id, h.memory_key) "
+    "= (k.org, k.namespace, k.user_id, k.session_id, k.memory_key) AND h.verdict = 'held'"
+)
+
 # Every locker of heads takes them in this order, so no two of them deadlock (the
 # erasure step, which cannot import this module, repeats it as `steps_pg._KEY_ORDER`).
 _KEY_ORDER = "ORDER BY c.org, c.namespace, c.agent, c.user_id, c.session_id, c.memory_key"
@@ -797,14 +809,7 @@ async def commit_versions(
             # A forgotten key's held writes are older than its delete: superseded, and
             # their text cleared with the key's.
             await conn.execute(
-                "UPDATE loom.memory_held_writes h SET verdict = 'superseded', "
-                "verdict_at = now(), detail = 'deleted', request = '{}' "
-                "FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], "
-                "$6::text[]) AS k(org, namespace, agent, user_id, session_id, memory_key) "
-                "WHERE (h.org, h.namespace, h.agent, h.user_id, h.session_id, h.memory_key) "
-                "= (k.org, k.namespace, k.agent, k.user_id, k.session_id, k.memory_key) "
-                "AND h.verdict = 'held'",
-                *_key_arrays(keys),
+                SUPERSEDE_HELD, *[a for i, a in enumerate(_key_arrays(keys)) if i != 2]
             )
         seqs: list[tuple[str, str, int]] = []
         next_seq = {s: last[s] - per_scope[s] for s in scopes}

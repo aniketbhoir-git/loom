@@ -136,7 +136,7 @@ class CodeLink(BaseModel):
 
 class HeldVersion(BaseModel):
     """A write to the key still held for its admission (`admission: "held"`): not served
-    until it is admitted, and `memory.held_status(held_id)` says what became of it."""
+    until it is admitted, and `memory.held_status` with its `held_id` says what became of it."""
 
     held_id: str
     held_at: datetime
@@ -577,8 +577,8 @@ class MemorySetOutput(BaseModel):
     # "held" when the write was stored for a later admission instead of committed: its
     # embedder was unreachable, or its check kept moving past the admission deadline.
     # Nothing is committed yet (`version` is 0), reads serve what the key held before,
-    # and memory.held_status(held_id) says what became of it. "" when this answer is
-    # the write's own.
+    # and memory.held_status with its held_id says what became of it. "" when this answer
+    # is the write's own.
     admission: str = ""
     held_id: str = ""
 

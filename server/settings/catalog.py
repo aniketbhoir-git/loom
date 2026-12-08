@@ -6050,12 +6050,16 @@ class StorageSettings(BaseModel):
     # writes commit in its namespace (each round adds only those writes) before answering
     # 503 ADMISSION_CONTENDED: the bound on how far a namespace's admissions may queue.
     pg_admission_deadline_ms: int = Field(default=3000, ge=100)
-    # Writes a namespace, and an org, may hold for a later admission at once: a
-    # memory.set or memory.update_by_id whose embedder is unreachable, or whose check
-    # passed pg_admission_deadline_ms, is held and answers `admission: "held"`; past
-    # either bound it answers 503 ADMISSION_CONTENDED and nothing is stored. 0, the
-    # default, holds none: this build has no admission to commit a held write.
+    # Writes a namespace may hold for a later admission at once: a memory.set whose
+    # embedder is unreachable or whose check passed pg_admission_deadline_ms, or a
+    # memory.update_by_id whose embedder is unreachable, is held and answers
+    # `admission: "held"`; past the bound it answers the 503 it failed with and nothing is
+    # stored. 0, the default, holds none: this build has no admission to commit a held
+    # write. Holding needs this bound and pg_held_writes_per_org above 0.
     pg_held_writes_per_namespace: Annotated[int, LIVE] = Field(default=0, ge=0)
+    # Writes an org may hold at once, across its namespaces, counted as
+    # pg_held_writes_per_namespace is; past it a write answers the 503 it failed with. 0,
+    # the default, holds none.
     pg_held_writes_per_org: Annotated[int, LIVE] = Field(default=0, ge=0)
     # Revisions committed in a write's namespace during its check that its commit
     # reads to clear them; a longer gap sends the write back to its check.

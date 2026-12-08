@@ -7,7 +7,6 @@ answer's shape and the reads' authorization, without a database.
 
 from __future__ import annotations
 
-import inspect
 from datetime import UTC, datetime
 from typing import Any
 
@@ -28,6 +27,7 @@ from server.memory.api.models_crud import (
 from server.memory.app import held_writes
 from server.memory.store import pg_held
 from server.memory.store.pg_memory import AdmissionContendedError, AdmissionDeadlineError
+from server.settings import settings
 
 
 def _input(**extra: Any) -> MemorySetInput:
@@ -59,6 +59,8 @@ def holds(monkeypatch: pytest.MonkeyPatch) -> list[tuple[pg_held.HeldWrite, dict
         )
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(settings, "pg_held_writes_per_namespace", 10)
+    monkeypatch.setattr(settings, "pg_held_writes_per_org", 100)
     monkeypatch.setattr(pg_held, "hold", _hold)
     return stored
 
@@ -100,6 +102,48 @@ async def test_the_op_holds_a_write_that_failed_on_its_deadline_or_its_embedder(
     # The answer stored for a replay is the one given, its id included by the store.
     assert answer["admission"] == "held" and answer["memory_key"] == "k"
     assert counted == ["held"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("declared", "trace", "stamped"),
+    [(None, "", "asserted"), ("external", "", "external"), (None, "conversation:c1", "extracted")],
+)
+async def test_a_held_write_keeps_the_provenance_its_commit_would_stamp(
+    monkeypatch: pytest.MonkeyPatch,
+    holds: list[tuple[pg_held.HeldWrite, dict[str, Any]]],
+    declared: str | None,
+    trace: str,
+    stamped: str,
+) -> None:
+    """The class from the op, a declared downgrade and the server's own trace, as
+    `provenance.set_source_class` gives the commit; the actor and the claims from the
+    token."""
+    from server.auth.context import current_auth_var
+    from server.auth.jwt import AuthInfo
+    from server.memory.app import provenance
+    from server.operations.base import Role
+
+    auth = AuthInfo(
+        subject="writer-1",
+        org="o",
+        namespaces=("n",),
+        roles=(Role.WRITER,),
+        is_service_account=True,
+    )
+    input = _input(source_class=declared)
+    input._trace = trace
+    monkeypatch.setattr(write_mod, "_handle_memory_set", _failing(EmbedderUnreachableError()))
+    token = current_auth_var.set(auth)
+    try:
+        await write_mod.handle_memory_set_op(input)
+        actor = provenance.writer_actor()
+    finally:
+        current_auth_var.reset(token)
+    [(write, _answer)] = holds
+    assert write.source_class == provenance.set_source_class(input) == stamped
+    assert write.actor == actor != ""
+    assert write.principal["subject"] == "writer-1"
 
 
 @pytest.mark.asyncio
@@ -146,17 +190,34 @@ async def test_any_other_failure_answers_as_it_did(
 
 
 @pytest.mark.asyncio
-async def test_a_hold_past_its_bound_answers_the_write_s_own_503(
-    monkeypatch: pytest.MonkeyPatch, counted: list[str]
+@pytest.mark.parametrize("unset", ["pg_held_writes_per_namespace", "pg_held_writes_per_org"])
+async def test_with_a_bound_of_0_the_write_answers_its_own_error_and_nothing_is_held(
+    monkeypatch: pytest.MonkeyPatch, holds: list[Any], counted: list[str], unset: str
 ) -> None:
-    async def _full(_write: Any, _answer: Any) -> pg_held.Held:
-        raise AdmissionContendedError("full")
-
-    monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg_held, "hold", _full)
+    monkeypatch.setattr(settings, unset, 0)
     monkeypatch.setattr(write_mod, "_handle_memory_set", _failing(EmbedderUnreachableError()))
-    with pytest.raises(AdmissionContendedError):
+    with pytest.raises(EmbedderUnreachableError):
         await write_mod.handle_memory_set_op(_input())
+    assert holds == [] and counted == ["error"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error", [EmbedderUnreachableError("down"), AdmissionDeadlineError("busy")]
+)
+async def test_a_write_the_store_does_not_hold_answers_its_own_error(
+    monkeypatch: pytest.MonkeyPatch, holds: list[Any], counted: list[str], error: Exception
+) -> None:
+    """Past a bound, or over a head that moved, `pg_held.hold` stores nothing."""
+
+    async def _full(_write: Any, _answer: Any) -> None:
+        return None
+
+    monkeypatch.setattr(pg_held, "hold", _full)
+    monkeypatch.setattr(write_mod, "_handle_memory_set", _failing(error))
+    with pytest.raises(type(error)) as raised:
+        await write_mod.handle_memory_set_op(_input())
+    assert raised.value is error
     assert counted == ["error"]
 
 
@@ -185,28 +246,79 @@ def test_only_an_outage_of_the_embedder_is_unreachable(error: Exception, unreach
             raise error
 
 
-def test_the_write_paths_embed_under_the_outage_mark() -> None:
-    from server.memory.app import set_commit, update
+class _DownEmbedder:
+    model_name = "down"
+    dim = 4
 
-    assert "outage_unreachable()" in inspect.getsource(set_commit._set_embed)
-    assert "outage_unreachable()" in inspect.getsource(update._embed_value_and_key)
+    async def embed_many(self, _texts: list[str]) -> list[list[float]]:
+        raise httpx.ConnectError("refused")
 
 
-def test_the_update_by_id_op_holds_and_its_in_process_caller_does_not() -> None:
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key_text", ["", "the key"])
+async def test_an_update_whose_embedder_is_down_raises_unreachable(key_text: str) -> None:
+    from server.memory.app import update
+
+    with pytest.raises(EmbedderUnreachableError):
+        await update._embed_value_and_key(_DownEmbedder(), "the value", key_text)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("memory_key", ["k", "a key with words"])
+async def test_a_set_whose_embedder_is_down_raises_unreachable(memory_key: str) -> None:
+    from types import SimpleNamespace
+
+    from server.memory.app import set_commit
+
+    w = SimpleNamespace(input=_input().model_copy(update={"memory_key": memory_key}))
+    w.serialized_value = "the dog is Biscuit"
+    with pytest.raises(EmbedderUnreachableError):
+        await set_commit._set_embed(w, _DownEmbedder())  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_only_the_update_by_id_op_holds_a_revision(
+    monkeypatch: pytest.MonkeyPatch, holds: list[tuple[pg_held.HeldWrite, dict[str, Any]]]
+) -> None:
+    """The op holds; an in-process caller (the decision pass) gets the error."""
+    from types import SimpleNamespace
+
+    import server.memory.store as memory_repo
+    from server.memory.api.models_crud import MemoryUpdateByIdInput
     from server.memory.api.ops_crud import memory_update_by_id
-    from server.memory.app import decision_extract, update
+    from server.memory.app import id_namespace, update
 
-    assert memory_update_by_id.handler is update.handle_memory_update_by_id
-    assert inspect.signature(update.handle_memory_update_by_id).parameters["holds"].default
-    assert "holds=False" in inspect.getsource(decision_extract)
+    head = SimpleNamespace(
+        namespace="n",
+        agent="a",
+        user_id="u",
+        session_id="-",
+        memory_key="k",
+        actor="",
+        source_class="asserted",
+        version=7,
+    )
 
+    async def _namespace(*_a: Any, **_k: Any) -> str:
+        return "n"
 
-def test_only_the_verdict_deadline_raises_the_holdable_contention() -> None:
-    from server.memory.app import write
+    async def _head(*_a: Any, **_k: Any) -> Any:
+        return head
 
-    src = inspect.getsource(write)
-    assert src.count("raise AdmissionDeadlineError(") == 1
-    assert "raise AdmissionDeadlineError(" in inspect.getsource(write._memory_set_once)
+    async def _down(*_a: Any, **_k: Any) -> Any:
+        raise EmbedderUnreachableError("down")
+
+    monkeypatch.setattr(update, "get_client", lambda: None)
+    monkeypatch.setattr(id_namespace, "namespace_for_id", _namespace)
+    monkeypatch.setattr(memory_repo, "get_by_id", _head)
+    monkeypatch.setattr(update, "_update_live_row", _down)
+    input = MemoryUpdateByIdInput(org="o", memory_id="m", value="new")
+    with pytest.raises(EmbedderUnreachableError):
+        await update.handle_memory_update_by_id(input)
+    assert holds == []
+    out = await memory_update_by_id.handler(input)
+    assert (out.admission, out.updated) == ("held", False)
+    assert [w.over_version for w, _ in holds] == [7]
 
 
 def test_the_set_op_is_the_holding_handler() -> None:

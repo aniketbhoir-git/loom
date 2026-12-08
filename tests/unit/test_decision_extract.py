@@ -328,8 +328,7 @@ class _World:
                 raise world.refuse_record
             world.recorded.append(inp)
 
-        async def mem_update(inp, *, holds=True):
-            assert not holds  # a revision the pass needs committed is never held
+        async def mem_update(inp):
             if world.refuse_update:
                 raise world.refuse_update
             if inp.memory_id in world.value_moved:

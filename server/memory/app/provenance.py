@@ -5,8 +5,13 @@ are server.memory.domain.provenance."""
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from server.memory.domain import trust
-from server.memory.domain.provenance import pipeline_actor_var
+from server.memory.domain.provenance import pipeline_actor_var, source_class_for
+
+if TYPE_CHECKING:
+    from server.memory.api.models_crud import MemorySetInput
 
 
 def writer_actor(fallback: str = "") -> str:
@@ -33,3 +38,14 @@ def label_actor() -> str:
     `run.retract_credit` and a user erasure match the spellings, folded the same way,
     exactly and through the `actor` index."""
     return trust.fold_principal(writer_actor() or "-")
+
+
+def set_source_class(input: MemorySetInput) -> str:
+    """The source class a `memory.set` commit stamps: from the op and its source trace,
+    the server's own trace (`MemorySetInput._trace`) standing in for the caller's; the
+    body may only downgrade it to external or imported."""
+    return source_class_for(
+        default="asserted",
+        requested=input.source_class,
+        source_trace=input._trace or input.source_trace,
+    )

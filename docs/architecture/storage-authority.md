@@ -616,34 +616,40 @@ judged at commit, on the head as it is then.
 
 ### Held writes
 
-A `memory.set` or `memory.update_by_id` request that reaches that deadline, or whose
-embedder is unreachable, is held instead of refused while its bounds allow: it answers `admission: "held"` with
-a `held_id`, and `loom.memory_held_writes` keeps its validated input, the writer's
-claims (no secret), the hash of its value and the `seq` of the key's head when it was
-held. A held write is not a revision and owes no delivery, so nothing publishes it, and
-no read serves its value: search and `memory.get` serve what the key held before, and
-`memory.get` adds `held_version` (the newest held write of the key under the reader's
-user and session: its id, time, hash and op), on an answer that found no head too.
-`memory.held_status` answers what became of one: `held`, then `admitted`, `merged`,
-`refused` or `superseded`. An in-process caller of the write path, a dry run,
-`memory.bulk_set`, `memory.delete` and `memory.pin` are never held.
+A `memory.set` that reaches that deadline, or a `memory.set` or `memory.update_by_id`
+whose embedder is unreachable, is held instead of refused while its bounds allow: it
+answers `admission: "held"` with a `held_id`, and `loom.memory_held_writes` keeps its
+validated input, the writer's claims (no secret), the hash of its value and the `seq`
+of the key's head when it was held. A held write is not a revision and owes no
+delivery, so nothing publishes it, and no read serves its value: search and
+`memory.get` serve what the key held before, and `memory.get` adds `held_version` (the
+newest held write of the key under the reader's user and session, any agent's: its id,
+time, hash and op), on an answer that found no head too. `memory.held_status` answers
+what became of one: `held`, then `admitted`, `merged`, `refused` or `superseded`. An
+in-process caller of the write path, a dry run, `memory.bulk_set`, `memory.delete` and
+`memory.pin` are never held. A held `memory.update_by_id` answers `updated: false`: a
+client that does not read `admission` sees the update as not made, which it is not yet.
 
 - **Bounds.** A namespace holds at most `LOOM_PG_HELD_WRITES_PER_NAMESPACE` writes and
   an org `LOOM_PG_HELD_WRITES_PER_ORG`, counted under the org's hold lock; past either
-  the write answers the 503 `ADMISSION_CONTENDED` it would have answered unheld, and
-  nothing is stored. Holds of one org take turns on that lock, the ceiling on how fast
-  an org holds writes. Both bounds are 0 by default, which holds none: this build admits
-  no held write.
+  the write answers the 503 it failed with, and nothing is stored. Holds of one org take
+  turns on that lock, the ceiling on how fast an org holds writes. Both bounds are 0 by
+  default, which holds none: this build admits no held write.
 - **Replay.** The hold stores its answer as the request's idempotency answer in the
   same transaction, so a retry with the key replays the held answer and never holds the
   write twice; a claim a retry took over refuses the hold (`IDEMPOTENT_TAKEN_OVER`).
-- **Erasure and redaction.** A hold takes its scope's admission locks, which an erasure
-  of the scope holds alone, so the erasure's Postgres step either deletes it in its
-  transaction or runs after it; the table is in the residue census
-  (`pg:loom.memory_held_writes`). A commit that forgets a key's text (`memory.delete`,
-  `refuse_values`) marks the key's held writes `superseded` and clears their requests in
-  its transaction. A redaction refuses each held write
-  of its key whose value is the redacted text, and clears its request.
+- **Revisions.** A `memory.update_by_id` is held only while the head it read is the
+  key's; a commit since answers the 503 the write failed with.
+- **Erasure, delete and redaction.** A hold takes its scope's admission locks, which an
+  erasure of the scope holds alone, so the erasure's Postgres step either deletes it in
+  its transaction or runs after it, and it checks the erasures' refusals as a commit
+  does: text an erasure refused, or a scope an unfinished erasure may reach, is not
+  held. The table is in the residue census (`pg:loom.memory_held_writes`). A commit that
+  forgets a key's text (`memory.delete`, `refuse_values`), and a `memory.delete` of a
+  key with no head, mark the key's held writes under the user and session `superseded`
+  and clear their requests. A hold shares the namespace's generation row, which a
+  redaction locks, and a redaction refuses each held write of its key whose value is the
+  redacted text, and clears its request.
 - **Rolling upgrades.** Build N-1 neither reads nor erases the table
   ([rule 133](rolling-upgrades.md#the-rules)).
 

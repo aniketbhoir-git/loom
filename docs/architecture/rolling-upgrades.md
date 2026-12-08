@@ -2359,10 +2359,12 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `LOOM_PG_HELD_WRITES_PER_ORG`) are 0 by default, so N holds nothing until an
      operator sets one, and N admits no held write: one waits in the table. N-1 never
      reads the table, and a held write is no revision and owes no delivery, so no
-     publisher of either build sends it. N-1's erasure, redaction and residue census do
-     not reach the table: a held write of a scope N-1 erased keeps its row, and no build
-     serves its value (`held_version` carries its id and hash only). A rollback leaves
-     held writes in the table, read by no N-1 replica.
+     publisher of either build sends it. N-1's erasure, redaction, `memory.delete` and
+     residue census do not reach the table: a held write of a scope N-1 erased, or of a
+     key N-1 deleted, keeps its row and its request, and no build serves its value
+     (`held_version` carries its id and hash only). A held `memory.update_by_id` answers
+     `updated: false`, which a client that does not read `admission` takes for an update
+     not made. A rollback leaves held writes in the table, read by no N-1 replica.
      `tests/unit/test_pg_held_writes.py` and `tests/integration/test_pg_held_writes.py`
      check the hold, its replay and its erasure; the mixed-version gate does not check
      this rule.

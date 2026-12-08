@@ -117,6 +117,8 @@ _CALLERS = {
     "server/memory/store/lifecycle.py": "decides a delete, which commits",
     "server/memory/store/past_time.py": "the heads decide whether a read at another time "
     "serves a key's history; sends nothing",
+    "server/memory/store/pg_held.py": "a hold commits its own row and answer; a held "
+    "write's status and `held_version` to the caller, which send nothing",
     "server/memory/store/pg_batch.py": "a newer head copy is read again durably",
     "server/memory/store/pg_publish.py": "live decision writers are read durably",
     "server/memory/store/reads.py": "point reads to the caller; a read receipt sends the "

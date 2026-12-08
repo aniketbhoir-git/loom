@@ -46,7 +46,6 @@ from server.memory.app.set_commit import (
     settled,
 )
 from server.memory.domain import lock as _lock
-from server.memory.domain import provenance as _prov
 from server.memory.domain.expire_reasons import carried_reason
 from server.memory.domain.files import files_for_set
 from server.memory.domain.graph_quality import canonical_entities
@@ -583,12 +582,8 @@ def _set_build_memory_row(w: _SetWrite) -> None:
     # source_trace convention; the body may only downgrade to external / imported.
     writer_actor = app_provenance.writer_actor()
     # The server's own trace (`MemorySetInput._trace`) stands in for the caller's.
-    source_trace = getattr(input, "_trace", "") or input.source_trace
-    source_class = _prov.source_class_for(
-        default="asserted",
-        requested=getattr(input, "source_class", None),
-        source_trace=source_trace,
-    )
+    source_trace = input._trace or input.source_trace
+    source_class = app_provenance.set_source_class(input)
 
     memory_row = {
         "org": input.org,

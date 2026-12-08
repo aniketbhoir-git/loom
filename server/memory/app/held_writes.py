@@ -6,7 +6,9 @@ was unreachable (EmbedderUnreachableError), or its admission check kept moving p
 `pg_admission_deadline_ms` (AdmissionDeadlineError, memory.set's only). The write is
 stored in `loom.memory_held_writes` (`pg_held.hold`) and answers `admission: "held"`
 with its `held_id`; reads serve what the key held before, and `memory.held_status`
-answers what became of it. A dry run, and a write without the Postgres authority, is never held.
+answers what became of it. A dry run, a write without the Postgres authority, one
+while either bound is 0 (the default) and one past a bound is not held: it answers the
+error it failed with.
 """
 
 from __future__ import annotations
@@ -26,9 +28,9 @@ from server.memory.api.models_crud import (
     MemoryUpdateByIdOutput,
 )
 from server.memory.app import provenance as app_provenance
-from server.memory.domain import provenance as _prov
 from server.memory.store import pg_held
 from server.memory.store.pg_memory import AdmissionDeadlineError
+from server.settings import settings
 
 # What a write may be held on; any other failure, another contention included, answers
 # as it did. memory.update_by_id reaches no deadline: it is held on its embedder only.
@@ -37,6 +39,16 @@ HOLDABLE: tuple[type[Exception], ...] = (AdmissionDeadlineError, EmbedderUnreach
 
 def reason(error: Exception) -> str:
     return "embedder_unreachable" if isinstance(error, EmbedderUnreachableError) else "deadline"
+
+
+def holding() -> bool:
+    """Whether this deployment holds writes: the Postgres authority, with both bounds
+    above 0."""
+    return (
+        pg.enabled()
+        and settings.pg_held_writes_per_namespace > 0
+        and settings.pg_held_writes_per_org > 0
+    )
 
 
 def _principal() -> dict[str, Any]:
@@ -50,7 +62,7 @@ def _principal() -> dict[str, Any]:
 async def hold_set(input: MemorySetInput, error: Exception) -> MemorySetOutput:
     """Hold `input`, a memory.set that failed with `error`, or raise `error` when it
     cannot be held."""
-    if not pg.enabled() or input.dry_run:
+    if not holding() or input.dry_run:
         raise error
     sha = sha256_value(input.value)
     answer = MemorySetOutput(
@@ -73,15 +85,13 @@ async def hold_set(input: MemorySetInput, error: Exception) -> MemorySetOutput:
         request=input.model_dump(mode="json"),
         principal=_principal(),
         actor=app_provenance.writer_actor(),
-        source_class=_prov.source_class_for(
-            default="asserted",
-            requested=getattr(input, "source_class", None),
-            source_trace=input.source_trace,
-        ),
+        source_class=app_provenance.set_source_class(input),
         content_sha256=sha,
         reason=reason(error),
     )
     held = await pg_held.hold(write, answer.model_dump(mode="json"))
+    if held is None:
+        raise error
     answer.held_id = held.held_id
     return answer
 
@@ -91,7 +101,7 @@ async def hold_update_by_id(
 ) -> MemoryUpdateByIdOutput:
     """Hold `input`, a memory.update_by_id of `head` that failed with `error`, under
     `head`'s key, or raise `error` when it cannot be held."""
-    if not pg.enabled():
+    if not holding():
         raise error
     sha = sha256_value(input.value) if input.value is not None else ""
     answer = MemoryUpdateByIdOutput(updated=False, content_sha256=sha, admission="held")
@@ -114,6 +124,8 @@ async def hold_update_by_id(
         over_version=int(head.version),
     )
     held = await pg_held.hold(write, answer.model_dump(mode="json"))
+    if held is None:
+        raise error
     answer.held_id = held.held_id
     return answer
 

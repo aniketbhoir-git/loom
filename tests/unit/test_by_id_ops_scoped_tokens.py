@@ -136,7 +136,11 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
     # (`_worker_subject`).
     gates = ("row_in_scope", "_authorize_status_read", "namespace_for_id", "_worker_subject")
     for name in _ROW_SCOPED:
-        src = inspect.getsource(_op(name).handler)
+        handler = _op(name).handler
+        # An op's handler that wraps its write path (`*_op`, holding what it can) gates in
+        # the path it calls.
+        inner = getattr(inspect.getmodule(handler), handler.__name__.removesuffix("_op"))
+        src = inspect.getsource(handler) + inspect.getsource(inner)
         assert any(g in src for g in gates), name
 
 

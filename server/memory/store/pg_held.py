@@ -19,18 +19,15 @@ from datetime import datetime
 from typing import Any
 
 from server.core import idempotency, pg
-from server.memory.store import refusals
-from server.memory.store.pg_memory import (
-    AdmissionContendedError,
-    IdempotencyFenced,
-    bound_lock_waits,
-)
+from server.memory.store import pg_memory, refusals
+from server.memory.store.pg_memory import SUPERSEDE_HELD, IdempotencyFenced
 from server.memory.store.rows import IdentityKey
 from server.settings import settings
 
 # The advisory lock of an org's holds (`$1`, the org): the bounds are counted under it.
 _HOLD_LOCK = "hashtextextended('loom.held/' || $1::text, 0)"
 
+_KEY_COLUMNS = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
 _KEY = "org = $1 AND namespace = $2 AND agent = $3 AND user_id = $4 AND session_id = $5 "
 _KEY += "AND memory_key = $6"
 
@@ -59,19 +56,33 @@ class Held:
     held_at: datetime
 
 
-async def hold(write: HeldWrite, answer: Mapping[str, Any]) -> Held:
+async def hold(write: HeldWrite, answer: Mapping[str, Any]) -> Held | None:
     """Store `write` and, when the request claimed an idempotency key, `answer` as that
-    key's answer. Past a bound (`pg_held_writes_per_namespace`, `pg_held_writes_per_org`)
-    nothing is stored and it raises AdmissionContendedError, the 503 the write answers
-    unheld; it raises IdempotencyFenced when a retry took the key over."""
+    key's answer. None, with nothing stored, past a bound (`pg_held_writes_per_namespace`,
+    `pg_held_writes_per_org`) or when the head a revision read is no longer the key's:
+    the write answers the error it failed with. Raises IdempotencyFenced when a retry
+    took the key over."""
     org, namespace, agent, user_id, session_id, memory_key = write.key
     held_id = str(uuid.uuid4())
     async with pg.transaction() as conn:
-        await bound_lock_waits(conn)
-        # The scope's admission locks, which an erasure of it holds alone while it runs.
+        await pg_memory.bound_lock_waits(conn)
+        # The scope's admission locks, which an erasure of it holds alone while it runs,
+        # then the namespace's generation, which a redaction updates: neither runs
+        # beside a hold, so each deletes or refuses the held writes stored before it.
         await refusals.lock_postgres(
             conn, [{"org": org, "namespace": namespace, "user_id": user_id}]
         )
+        await conn.execute(
+            "SELECT 1 FROM loom.scope_generations WHERE org = $1 AND scope = $2 FOR SHARE",
+            org,
+            namespace,
+        )
+        # Text an erasure refused, or a scope an unfinished erasure may reach, refuses the
+        # hold as it would the commit.
+        value = write.request.get("value")
+        if value is not None:
+            policy_row = dict(zip(_KEY_COLUMNS, write.key, strict=True))
+            await refusals.check_postgres(conn, [refusals.content_policy_row(policy_row, value)])
         await conn.execute(f"SELECT pg_advisory_xact_lock({_HOLD_LOCK})", org)
         counts = await conn.fetchrow(
             "SELECT (SELECT count(*) FROM (SELECT 1 FROM loom.memory_held_writes "
@@ -83,10 +94,11 @@ async def hold(write: HeldWrite, answer: Mapping[str, Any]) -> Held:
             settings.pg_held_writes_per_namespace,
             settings.pg_held_writes_per_org,
         )
-        if counts["ns"] >= settings.pg_held_writes_per_namespace:
-            raise AdmissionContendedError(f"{namespace!r} holds as many writes as it may")
-        if counts["org"] >= settings.pg_held_writes_per_org:
-            raise AdmissionContendedError(f"org {org!r} holds as many writes as it may")
+        if (
+            counts["ns"] >= settings.pg_held_writes_per_namespace
+            or counts["org"] >= settings.pg_held_writes_per_org
+        ):
+            return None
         base = await conn.fetchrow(
             f"SELECT seq, memory_id, version FROM loom.memory_current WHERE {_KEY}",
             *write.key,
@@ -94,7 +106,7 @@ async def hold(write: HeldWrite, answer: Mapping[str, Any]) -> Held:
         if write.over_version is not None and (
             base is None or int(base["version"]) != write.over_version
         ):
-            raise AdmissionContendedError("the memory changed while the write was held")
+            return None
         held_at = await conn.fetchval(
             "INSERT INTO loom.memory_held_writes (org, held_id, namespace, agent, user_id, "
             "session_id, memory_key, operation, request, principal, actor, source_class, "
@@ -131,6 +143,22 @@ async def hold(write: HeldWrite, answer: Mapping[str, Any]) -> Held:
             if stored is None:
                 raise IdempotencyFenced()
     return Held(held_id=held_id, held_at=held_at)
+
+
+async def forget(org: str, namespace: str, user_id: str, session_id: str, memory_key: str) -> None:
+    """Supersede the key's held writes under `user_id` and `session_id`, any agent's: a
+    delete of a key with no head forgets them as a delete of its head does
+    (`pg_memory.commit_versions`)."""
+    if pg.unstorable((org, namespace, user_id, session_id, memory_key)):
+        return
+    async with pg.transaction() as conn:
+        await pg_memory.bound_lock_waits(conn)
+        await refusals.lock_postgres(
+            conn, [{"org": org, "namespace": namespace, "user_id": user_id}]
+        )
+        await conn.execute(
+            SUPERSEDE_HELD, [org], [namespace], [user_id], [session_id], [memory_key]
+        )
 
 
 async def status(org: str, held_id: str) -> dict[str, Any] | None:

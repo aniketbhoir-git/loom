@@ -529,7 +529,7 @@ async def handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
 
     with own_write_reads():  # the value a set/update just wrote
         out = await _handle_memory_get(input)
-    if not input.memory_key.startswith("chunk:"):
+    if not input.memory_key.startswith("chunk:") and (keep is None or "held_version" in keep):
         out.held_version = await _held_version(input)
     out._projection = keep
     if out.found and not out.unchanged:  # an unchanged poll exposes no body
@@ -817,7 +817,14 @@ async def handle_memory_delete(input: MemoryDeleteInput) -> MemoryDeleteOutput:
         if existing is not None and not same_user(existing, identity):
             existing = None  # the wide form ignores user_id; another user's row is not ours
     if existing is None:
-        # Idempotent: deleting a non-existent row is a no-op — and says so.
+        # Idempotent: deleting a non-existent row is a no-op — and says so. A write to the
+        # key still held is forgotten all the same.
+        if pg.enabled():
+            from server.memory.store import pg_held
+
+            await pg_held.forget(
+                input.org, input.namespace, input.user_id, input.session_id, input.memory_key
+            )
         return MemoryDeleteOutput(tombstoned=False, found=False, version=next_version())
     _lock.assert_unlocked(existing, "delete", op="memory.delete")
     assert_own_row(existing, op="memory.delete")

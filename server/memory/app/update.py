@@ -147,8 +147,14 @@ async def _revision_supersession(
     )
 
 
+async def handle_memory_update_by_id_op(input: MemoryUpdateByIdInput) -> MemoryUpdateByIdOutput:
+    """The `memory.update_by_id` op: the update, holding a revision that can be held
+    (`held_writes`)."""
+    return await handle_memory_update_by_id(input, holds=True)
+
+
 async def handle_memory_update_by_id(
-    input: MemoryUpdateByIdInput, *, holds: bool = True
+    input: MemoryUpdateByIdInput, *, holds: bool = False
 ) -> MemoryUpdateByIdOutput:
     """Update a memory's `value` by memory_id. Re-uses the existing
     memory_key + identity tuple; writes a new ReplacingMergeTree row
