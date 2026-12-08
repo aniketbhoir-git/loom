@@ -276,8 +276,6 @@ async def test_a_killed_weekly_run_is_retried_after_six_hours_not_a_week(tmp_pat
 async def test_a_failed_run_restarts_the_retry_window_at_its_end(tmp_path, monkeypatch) -> None:
     """A run that fails at its timeout hours after it started is not due again
     on the next pass."""
-    from server.code.app.index import scip_full as full_index_app
-
     state: dict[tuple[str, str], str] = {}
     monkeypatch.setattr(full_index_app, "move_checkout", AsyncMock())
     monkeypatch.setattr(
@@ -285,8 +283,6 @@ async def test_a_failed_run_restarts_the_retry_window_at_its_end(tmp_path, monke
         "run_full_harness",
         AsyncMock(return_value=(124, "timed out", Unmasked(b"timed out"))),
     )
-    from server.settings import settings
-
     monkeypatch.setattr(settings, "code_scip_work_dir", "")
     ticks = [1000.0, 1000.0 + 8 * 3600]
     monkeypatch.setattr(
