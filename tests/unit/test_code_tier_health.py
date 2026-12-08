@@ -754,7 +754,9 @@ async def test_scip_full_records_the_full_run(
     monkeypatch.setattr(compiler_tier, "unsandboxed_skip", lambda *_a, **_k: "")
     raised = {
         "harness": scip_full.FullIndexFailed(1, "cmake failed"),
-        "disk": DiskReserveReached("4.0 GiB free at /cache, at or below the 5 GiB reserve"),
+        "disk": DiskReserveReached(
+            "4.0 GiB free at /cache, at or below the 5 GiB reserve (LOOM_CODE_MIN_FREE_DISK_GB)"
+        ),
         "error": recorder.ToolOutputError("git submodule failed: Could not resolve host: h"),
         "lease_lost": EntryLockLost("entry lease lost"),
     }.get(outcome)

@@ -563,6 +563,7 @@ async def test_caller_cancellation_waits_for_producer_cleanup(full_run, monkeypa
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform != "linux", reason="pidfd is Linux-only")
 async def test_disk_pressure_uses_original_job_child_cleanup(full_run, monkeypatch, tmp_path):
     from server.code.app.index import sandbox
 

@@ -33,7 +33,8 @@ class DiskReserveReached(ToolOutputError):
 
 
 async def check(paths: tuple[Path, ...]) -> None:
-    """Raise `DiskReserveReached` when any of `paths` has no more than the reserve free."""
+    """Raise `DiskReserveReached` when any of `paths` has no more than the reserve free,
+    or when its free space cannot be read (kind `unknown`)."""
     reserve = math.ceil(settings.code_min_free_disk_gb * GIB)
     for path in paths:
         try:
