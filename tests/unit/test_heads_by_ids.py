@@ -42,7 +42,9 @@ def _row(mid: str, key: str, version: int, **over: Any) -> dict[str, Any]:
 
 class _Memory:
     """loom.memory's versions. Answers the locating read and the read of heads by key
-    under FINAL; a point read by id finds nothing. Records every statement."""
+    under FINAL (the later insert wins a version tie, and tombstoned heads are dropped
+    only when the statement asks); a point read by id finds nothing. Records every
+    statement."""
 
     def __init__(self, rows: list[dict[str, Any]]) -> None:
         self.rows = rows
@@ -64,9 +66,10 @@ class _Memory:
             heads: dict[Any, dict[str, Any]] = {}
             for r in self.rows:
                 k = sort_key(r)
-                if k in keys and (k not in heads or r["version"] > heads[k]["version"]):
+                if k in keys and (k not in heads or r["version"] >= heads[k]["version"]):
                     heads[k] = r
-            return [h for h in heads.values() if h["tombstoned_at"] is None]
+            live = "tombstoned_at IS NULL" in sql
+            return [h for h in heads.values() if not live or h["tombstoned_at"] is None]
         raise AssertionError(f"unexpected read: {sql}")
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> None:
