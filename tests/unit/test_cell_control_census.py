@@ -193,6 +193,13 @@ GENERIC_SQL_EXCLUSIONS = {
         ("run_keeper_delete", "ALTER TABLE", "{table}"): 1,
     },
     "server/erasure/store/reclaim.py": {("apply_deleted_mask", "ALTER TABLE", "{table}"): 1},
+    # The pre-copy's staging tables, its scope's own rows replaced in its transaction, and
+    # an erasure's removal from the copy, each over a fixed list of the copy's tables.
+    "server/cli/authority_mover.py": {
+        ("_staging", "INSERT INTO", "{name}"): 1,
+        ("copy_scope", "DELETE FROM", "loom.{table}"): 1,
+    },
+    "server/core/authority_copy.py": {("forget", "DELETE FROM", "loom.{table}"): 1},
     # Worker metadata erasure binds the scope and iterates a fixed list of worker metadata tables.
     "server/erasure/store/steps_pg.py": {("_delete_worker_metadata", "DELETE FROM", "{table}"): 1},
     "server/erasure/store/steps_memory.py": {

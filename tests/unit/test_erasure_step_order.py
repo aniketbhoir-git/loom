@@ -219,6 +219,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.instance_transfer_orgs"),
         ),
     ),
+    ("authority_copy.forget", ()),
 ]
 
 NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
@@ -371,6 +372,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("code_index.purge", ()),
+    ("authority_copy.forget", ()),
     ("knowledge_source_listings.delete", ((D, "loom.knowledge_source_listings"),)),
     ("knowledge_group_members.delete", ((D, "loom.knowledge_group_members"),)),
     ("knowledge_mirrors.forget", ()),
@@ -527,6 +529,7 @@ NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("code_index.purge", ()),
+    ("authority_copy.forget", ()),
     ("knowledge_source_listings.delete", ((D, "loom.knowledge_source_listings"),)),
     ("knowledge_group_members.delete", ((D, "loom.knowledge_group_members"),)),
     ("knowledge_mirrors.forget", ()),
@@ -744,6 +747,7 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.instance_transfer_orgs"),
         ),
     ),
+    ("authority_copy.forget", ()),
 ]
 
 

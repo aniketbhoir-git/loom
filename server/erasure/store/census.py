@@ -1048,8 +1048,6 @@ def step_owners(scope_type: str) -> dict[str, tuple[str, ...]]:
             out.setdefault(step, []).append(s.table)
     for table, step in _pg_census(scope_type).items():
         out.setdefault(step, []).append(table)
-    for table in authority_copy.residue_tables():
-        out.setdefault("authority_copy.forget", []).append(table)
     return {k: tuple(v) for k, v in out.items()}
 
 
@@ -1076,7 +1074,10 @@ def steps_to_reopen(residue: Mapping[str, Any] | str | None, scope_type: str) ->
     if not hot:
         return set()
     reopen = {_OBJECT_OWNER} if OBJECT_RESIDUE in hot else set()
-    hot |= {"loom." + t for t in hot if not t.startswith(("loom.", "pg:"))}
+    # A pre-copy's rows, counted only while it exists (`authority_copy.residue`).
+    if hot & set(authority_copy.residue_tables()):
+        reopen.add("authority_copy.forget")
+    hot |= {"loom." + t for t in hot if not t.startswith(("loom.", "pg:", "copy:"))}
     return reopen | {
         step for step, tables in step_owners(scope_type).items() if any(t in hot for t in tables)
     }

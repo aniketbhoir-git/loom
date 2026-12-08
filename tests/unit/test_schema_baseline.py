@@ -203,6 +203,7 @@ def test_the_journal_files() -> None:
         "154_chunk_vectors.sql",
         "155_chunk_vector_state.sql",
         "156_instance_transfers.sql",
+        "157_authority_copy.sql",
     ]
 
 
