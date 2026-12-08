@@ -851,8 +851,10 @@ def _partition_sample(ch: Any) -> dict[str, Any]:
 
 def part_rates(ch: Any, since: float, until: float) -> dict[str, dict[str, float]]:
     """Each `loom` table's new parts a second between `since` and `until`, from
-    `system.part_log`, beside the merges a second that ended and the parts a second they
-    merged away: a table whose new parts outpace the parts merged away grows a backlog."""
+    `system.part_log`, beside the merges a second that ended, the parts a second they
+    merged from, and the net change of its parts a second: a merge takes away the parts
+    it merged from and makes one, so a table whose net change stays above 0 grows a
+    backlog."""
     rows = ch.query(
         "SELECT table, countIf(event_type = 'NewPart'), countIf(event_type = 'MergeParts'), "
         "sumIf(length(merged_from), event_type = 'MergeParts') "
@@ -867,6 +869,7 @@ def part_rates(ch: Any, since: float, until: float) -> dict[str, dict[str, float
             "new_parts_per_s": round(r[1] / span, 2),
             "merges_per_s": round(r[2] / span, 2),
             "parts_merged_per_s": round(r[3] / span, 2),
+            "net_parts_per_s": round((r[1] + r[2] - r[3]) / span, 2),
         }
         for r in rows
         if r[1]
@@ -876,18 +879,18 @@ def part_rates(ch: Any, since: float, until: float) -> dict[str, dict[str, float
 def backlog(
     before: dict[str, Any], samples: list[dict[str, Any]], after: dict[str, Any]
 ) -> dict[str, dict[str, int]]:
-    """Per table that had parts: active parts before the run and after it, the most active
-    parts one partition reached and the most merges that ran at once, from the samples."""
+    """Per table that had parts in any of them: active parts before the run and after it,
+    the most active parts one partition reached and the most merges that ran at once on
+    the table, from the samples."""
     out: dict[str, dict[str, int]] = {}
-    for table, now in after["parts"].items():
-        seen = [s["parts"][table] for s in samples if table in s["parts"]]
+    every = [before, *samples, after]
+    for table in sorted({t for s in every for t in s["parts"]}):
+        seen = [s["parts"][table] for s in every if table in s["parts"]]
         out[table] = {
             "active_before": int(before["parts"].get(table, {}).get("active", 0)),
-            "active_after": int(now["active"]),
-            "max_in_partition": max(
-                [int(now["max_in_partition"])] + [int(v["max_in_partition"]) for v in seen]
-            ),
-            "max_merges": max([0] + [int(s["merges"].get(table, 0)) for s in samples]),
+            "active_after": int(after["parts"].get(table, {}).get("active", 0)),
+            "max_in_partition": max(int(v["max_in_partition"]) for v in seen),
+            "max_merges": max(int(s["merges"].get(table, 0)) for s in every),
         }
     return out
 
@@ -924,16 +927,29 @@ async def open_loop(
     return skipped, took
 
 
+def published(ch: Any, org: str) -> int:
+    """The org's memory keys ClickHouse holds."""
+    return int(
+        ch.query(
+            "SELECT uniqExact(memory_key) FROM loom.memory WHERE org = {org:String}",
+            parameters={"org": org},
+        ).result_rows[0][0]
+    )
+
+
 def fleet(args: argparse.Namespace) -> None:
     """`memory.set` at `--rate` writes a second, open loop (write i is sent at
     start + i / rate whatever earlier writes are doing, up to `--max-in-flight` at once),
     spread round-robin over `--base-url`'s servers, for `--seconds`; then each `loom`
-    table's new parts a second and parts merged away a second from `system.part_log`
+    table's new parts, merges and net change of its parts a second from `system.part_log`
     (`part_rates`), and its backlog (`backlog`: active parts before and `--settle` seconds
     after the writes, the most active parts any partition reached and the merges in
-    flight, sampled every second), against the tables' `parts_to_delay_insert` and
+    flight on it, sampled every second), against the tables' `parts_to_delay_insert` and
     `parts_to_throw_insert`. It reports the rate offered (writes sent a second) beside the
-    rate served (successful writes a second)."""
+    rate served (successful writes a second) and the org's keys published by the end of
+    the settle."""
+    if not args.org.startswith("scale-"):
+        raise SystemExit("--org starts with scale-: the harness keeps to its own orgs")
     env = _env(args.env)
     ch = ch_client(env)
     urls = [u.strip() for u in args.base_url.split(",") if u.strip()]
@@ -992,7 +1008,11 @@ def fleet(args: argparse.Namespace) -> None:
     time.sleep(args.settle)
     stop.set()
     watcher.join()
-    after = _partition_sample(ch)
+    try:
+        after = _partition_sample(ch)
+    except Exception as e:  # noqa: BLE001 — the run is measured; the last sample stands in
+        sample_errors.append(type(e).__name__)
+        after = samples[-1] if samples else before
     # New parts a second come from system.part_log, flushed alone: after a busy run a flush
     # of every log can outlast ClickHouse's limit on another one. A ClickHouse that cannot
     # flush it still has the sampled parts and merges, so the run keeps those.
@@ -1021,6 +1041,9 @@ def fleet(args: argparse.Namespace) -> None:
         "part_rates": rates,
         "backlog": backlog(before, samples, after),
         "settle_s": args.settle,
+        # The org's keys in ClickHouse after the settle: below the writes served, the
+        # publication fell behind in the run, and its part rates miss those writes.
+        "published": published(ch, args.org),
         "samples": len(samples),
         "samples_failed": len(sample_errors),
         "limits": limits,
@@ -1253,7 +1276,7 @@ def main(argv: list[str] | None = None) -> int:
     f.add_argument("--seconds", type=float, default=60)
     f.add_argument("--namespaces", type=int, default=16)
     f.add_argument(
-        "--org", default="scale-fleet", help="the org written under; a run of its own starts clean"
+        "--org", default="scale-fleet", help="the org written under, starting with scale-"
     )
     f.add_argument("--max-in-flight", type=int, default=512)
     f.add_argument("--timeout", type=float, default=60)

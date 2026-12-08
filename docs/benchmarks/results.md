@@ -1381,21 +1381,28 @@ and `OVERLOADED`. A rate of 1,500 a second would only raise the writes not sent 
 cap, and was not run.
 
 The same open loop at 16 writes a second over 1, 4 and 16 single-worker processes, plus
-one workers process, two minutes each on fresh stores, with a 30-second settle after the
-writes, measured each `loom` table from `system.part_log` and `system.parts` (ClickHouse
-26.11, one node; Postgres authority). The 1- and 4-process runs served all 16 a second
-(p50 362 and 693 ms); the 16-process run saturated the shared host (load 73 on 32 cores)
-and served 7.4. New parts a second against parts merged away a second:
+one workers process, two minutes each in a fresh org on the stores the runs before left,
+with a 30-second settle after the writes, measured each `loom` table from
+`system.part_log` and `system.parts`, sampled once a second (ClickHouse 26.11, one node;
+Postgres authority; a shared host with 32 cores, 1-minute load after the runs 25, 60 and
+73). The 1- and 4-process runs served all 1,920 writes (p50 362 and 693 ms, p99 1.3 and
+3.3 s) over 120 and 121 s. The 16-process run saturated the host: 589 writes failed (503
+`BACKEND_UNAVAILABLE` and `POSTGRES_UNAVAILABLE`, client timeouts), it served 7.4 a
+second, and its window is 180 s, the sends' 120 s and the slowest answers. Every write
+served reached `loom.memory` by the end of the series. New parts a second and the net
+change of the table's parts a second (new parts plus merges less the parts merged from):
 
-| Processes | `memory`    | `memory_embeddings` | `audit_log`   | `agent_events` | Most active parts in a partition |
-| --------- | ----------- | ------------------- | ------------- | -------------- | -------------------------------- |
-| 1         | 1.83 / 2.14 | 1.75 / 2.05         | 14.66 / 20.67 | 6.93 / 8.28    | 20                               |
-| 4         | 2.95 / 3.53 | 2.94 / 3.49         | 15.15 / 22.59 | 11.95 / 15.18  | 10                               |
-| 16        | 1.33 / 1.59 | 1.32 / 1.59         | 7.42 / 9.65   | 5.91 / 7.67    | 10                               |
+| Processes | `memory`    | `memory_embeddings` | `audit_log`  | `agent_events` | `entity_edge_rows` | `entity_canonical_map` | Most active parts in a partition, any table |
+| --------- | ----------- | ------------------- | ------------ | -------------- | ------------------ | ---------------------- | ------------------------------------------- |
+| 1         | 1.83 / 0.05 | 1.75 / 0.03         | 14.66 / 0.05 | 6.93 / 0.03    | 15.70 / 0.05       | 15.70 / 0.05           | 20 (`entity_edge_rows`)                     |
+| 4         | 2.95 / 0.01 | 2.94 / 0.01         | 15.15 / 0.00 | 11.95 / 0.01   | 5.41 / 0.01        | 5.41 / 0.01            | 10                                          |
+| 16        | 1.33 / 0.00 | 1.32 / -0.01        | 7.42 / -0.01 | 5.91 / 0.02    | 1.53 / 0.00        | 1.53 / 0.02            | 10                                          |
 
-Merges outpaced new parts on every table in every run, and in runs at 8 and 64 writes a
-second, which the host's load also cut short; the decision is in
-[publication](../architecture/storage-authority.md#publication).
+The net change stayed between -0.05 and +0.05 on every table taking a part every ten
+seconds or more; the decision is in
+[publication](../architecture/storage-authority.md#publication). Runs at 8 and 64 writes
+a second were cut short by the host's other load (the 16-process run at 8 served 0.3 a
+second) and are not used.
 
 **Extrapolated, and the ceiling hit first.** Each figure grows linearly with what it
 reads:
@@ -1416,7 +1423,8 @@ reads:
    all of it vectors.
 
 Reproduce, on a private ClickHouse and Postgres, with a server from source with background
-workers off, auth off and the fake embedder (`.env` for the ClickHouse authority,
+workers off (for `fleet`, one more process with them on, so the delivery worker drains
+what a flush leaves), auth off and the fake embedder (`.env` for the ClickHouse authority,
 `.env.pg`, a copy of `.env` that adds `LOOM_STORAGE_AUTHORITY=postgres` and
 `LOOM_PG_DSN`). The artifact records each run's setup (shape, size, caps, setting values);
 the commands follow this pattern:
@@ -1433,7 +1441,7 @@ $B --env .env.pg erase --base-url <server> --user <org>/<user> --org <org> --out
 $B --env .env.pg pg --dead-fraction 0.2 --out <run>-pg-dead.json   # then vacuum with dead rows
 $B --env .env.pg optimize --base-url <server> --shape single --out <run>-optimize.json
 $B --env .env.pg fleet --base-url <server>,<server> --rate 15 --seconds 40 --out <run>-fleet.json
-$B --env .env.pg fleet --base-url <server>,... --rate 16 --seconds 120 --settle 30 --org <fresh org> --out <run>-fleet.json
+$B --env .env.pg fleet --base-url <server>,... --rate 16 --seconds 120 --settle 30 --org scale-fleet-<run> --out <run>-fleet.json
 $B authority --to clickhouse                # then measure and erase without --env .env.pg
 ```
 

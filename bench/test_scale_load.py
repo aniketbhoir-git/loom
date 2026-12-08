@@ -2,21 +2,26 @@
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import math
 from typing import Any
 
 import httpx
+import pytest
 
 from bench.scale_load import (
     _error_code,
     _outcomes,
+    _partition_sample,
     _pct,
     _summary,
     backlog,
+    fleet,
     op_reads,
     open_loop,
     part_rates,
+    published,
     tenant_sql,
 )
 
@@ -154,9 +159,11 @@ class _PartLog:
     def __init__(self, rows: list[list[Any]]) -> None:
         self.rows = rows
         self.parameters: dict[str, Any] = {}
+        self.sql = ""
 
-    def query(self, sql: str, parameters: dict[str, Any]) -> Any:
-        self.parameters = parameters
+    def query(self, sql: str, parameters: dict[str, Any] | None = None) -> Any:
+        self.sql = sql
+        self.parameters = parameters or {}
         out = _Rows([])
         out.result_rows = self.rows
         return out
@@ -166,11 +173,28 @@ def test_part_rates_are_per_second_over_the_window_and_skip_tables_with_no_new_p
     # (table, new parts, merges, parts merged away) over a 10 s window
     ch = _PartLog([["memory", 20, 4, 24], ["audit_log", 0, 1, 6]])
     got = part_rates(ch, 100.0, 110.0)
+    # 20 new parts, and 4 merges that took 24 away and made 4: no net change
     assert got == {
-        "memory": {"new_parts_per_s": 2.0, "merges_per_s": 0.4, "parts_merged_per_s": 2.4}
+        "memory": {
+            "new_parts_per_s": 2.0,
+            "merges_per_s": 0.4,
+            "parts_merged_per_s": 2.4,
+            "net_parts_per_s": 0.0,
+        }
     }
+    # merging away more parts than it makes still grows when the merges' own parts count
+    growing = part_rates(_PartLog([["audit_log", 20, 10, 25]]), 0.0, 10.0)
+    assert growing["audit_log"]["net_parts_per_s"] == 0.5
     # the window is sent in microseconds, the unit of event_time_microseconds
     assert ch.parameters == {"a": 100_000_000, "b": 110_000_000}
+    # new parts, merges and the parts each merge took, of loom's tables, in that order
+    assert (
+        "countIf(event_type = 'NewPart'), countIf(event_type = 'MergeParts'), "
+        "sumIf(length(merged_from), event_type = 'MergeParts')" in ch.sql
+    )
+    assert "database = 'loom'" in ch.sql
+    # rounded to hundredths: 7 new parts over 3 s
+    assert part_rates(_PartLog([["m", 7, 0, 0]]), 0.0, 3.0)["m"]["new_parts_per_s"] == 2.33
 
 
 def _sample(parts: dict[str, tuple[int, int]], merges: dict[str, int]) -> dict[str, Any]:
@@ -185,6 +209,7 @@ def test_the_backlog_keeps_the_peak_of_every_sample_and_the_parts_before_and_aft
     samples = [
         _sample({"memory": (9, 14)}, {"memory": 2}),
         _sample({"memory": (12, 18), "audit_log": (4, 4)}, {"memory": 1, "audit_log": 3}),
+        _sample({"memory_drops": (2, 2)}, {}),
     ]
     after = _sample({"memory": (4, 6), "audit_log": (1, 1)}, {})
     got = backlog(before, samples, after)
@@ -196,6 +221,7 @@ def test_the_backlog_keeps_the_peak_of_every_sample_and_the_parts_before_and_aft
         "max_merges": 2,
     }
     # a table the run created starts at no part
+    assert list(got) == ["audit_log", "memory", "memory_drops"]
     assert got["audit_log"] == {
         "active_before": 0,
         "active_after": 1,
@@ -205,3 +231,56 @@ def test_the_backlog_keeps_the_peak_of_every_sample_and_the_parts_before_and_aft
     # no sample: the end state is the peak, and no merge was seen
     assert backlog(before, [], after)["memory"]["max_in_partition"] == 4
     assert backlog(before, [], after)["memory"]["max_merges"] == 0
+    # a table seen only in a sample, merged away by the end, is kept
+    assert got["memory_drops"] == {
+        "active_before": 0,
+        "active_after": 0,
+        "max_in_partition": 2,
+        "max_merges": 0,
+    }
+
+
+def test_published_counts_the_orgs_keys() -> None:
+    ch = _PartLog([[1920]])
+    assert published(ch, "scale-fleet-r1") == 1920
+    assert ch.parameters == {"org": "scale-fleet-r1"}
+
+
+def test_the_fleet_writes_only_under_the_harness_orgs() -> None:
+    # refused before any store is read: own_stores keeps to scale- orgs
+    with pytest.raises(SystemExit, match="scale-"):
+        fleet(argparse.Namespace(org="fleet-r1"))
+
+
+class _Sampler:
+    """Answers `_partition_sample`'s two reads: parts per table, then merges per table."""
+
+    def __init__(self) -> None:
+        self.sqls: list[str] = []
+
+    def query(self, sql: str, parameters: dict[str, Any] | None = None) -> Any:
+        self.sqls.append(sql)
+        if "system.merges" in sql:
+            return _rows_of([["memory", 2], ["audit_log", 1]])
+        return _rows_of([["memory", 9, 14], ["audit_log", 3, 3]])
+
+
+def _rows_of(rows: list[list[Any]]) -> Any:
+    out = _Rows([])
+    out.result_rows = rows
+    return out
+
+
+def test_a_partition_sample_is_each_tables_peak_partition_active_parts_and_merges() -> None:
+    ch = _Sampler()
+    assert _partition_sample(ch) == {
+        "parts": {
+            "memory": {"max_in_partition": 9, "active": 14},
+            "audit_log": {"max_in_partition": 3, "active": 3},
+        },
+        "merges": {"memory": 2, "audit_log": 1},
+    }
+    parts_sql = ch.sqls[0]
+    # active parts of loom's tables, counted per partition and then per table
+    assert "database = 'loom' AND active" in parts_sql
+    assert "GROUP BY table, partition" in parts_sql and "max(c), sum(c)" in parts_sql
