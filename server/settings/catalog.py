@@ -4156,8 +4156,10 @@ class MemorySearchSettings(BaseModel):
     memory_search_private_first_stop_similarity: Annotated[float, LIVE] = 0.30
     # Requests one org may have scanning memory vectors at once, across the deployment:
     # each process takes its share (divided by replicas × web workers, at least 1), and a
-    # search past it answers 429 RATE_LIMITED. A worker's search is not counted. 0 = no cap.
-    memory_search_org_vector_slots: Annotated[int, LIVE] = Field(default=32, ge=0)
+    # request whose first scan finds it in use answers 429 RATE_LIMITED. Half the in-flight
+    # cap, so a process keeps a few scans per org. A worker's search is not counted.
+    # 0 = no cap.
+    memory_search_org_vector_slots: Annotated[int, LIVE] = Field(default=128, ge=0)
 
     # Tier waterfall stop: a per-tier best similarity at or above this stops
     # the search before lower-priority tiers. A control cutoff, not a return

@@ -11,8 +11,10 @@ The write never waits for the count. Each process keeps the namespace's count fo
 `namespace_scan_size_ttl_s`; a write that finds none, or an expired one, starts a
 refresh beside its answer and is judged on what was kept: an expired count until the new
 one lands, nothing when there is none yet (after a start, or once the namespace's count
-was evicted). `namespace.audit` reports the same ceiling from the same count
-(`vector_rows`, finding `namespace_over_scan_ceiling`)."""
+was evicted). At most `_MAX_REFRESHING` counts run at once, so a process writing into
+more namespaces than it keeps does not send a count with every write. `namespace.audit`
+reports the same ceiling from the same count (`vector_rows`, finding
+`namespace_over_scan_ceiling`)."""
 
 from __future__ import annotations
 
@@ -35,6 +37,9 @@ _refreshing: dict[tuple[str, str], asyncio.Task[None]] = {}
 # Namespaces kept per process; past it the oldest count is dropped. Not a setting: it
 # bounds the memory of an advisory cache.
 _MAX_ENTRIES = 4096
+# Counts running at once per process; a write that finds this many skips its refresh.
+# Not a setting: it bounds the ClickHouse load of an advisory cache.
+_MAX_REFRESHING = 8
 
 
 def reset() -> None:
@@ -70,9 +75,8 @@ def flag_write(org: str, namespace: str) -> None:
         return
     key = (org, namespace)
     kept = _counts.get(key)
-    if (kept is None or time.monotonic() - kept[0] >= settings.namespace_scan_size_ttl_s) and (
-        key not in _refreshing
-    ):
+    stale = kept is None or time.monotonic() - kept[0] >= settings.namespace_scan_size_ttl_s
+    if stale and key not in _refreshing and len(_refreshing) < _MAX_REFRESHING:
         task = create_deferred_task(refresh(org, namespace), name="scan-ceiling-count")
         _refreshing[key] = task
         task.add_done_callback(lambda _: _refreshing.pop(key, None))

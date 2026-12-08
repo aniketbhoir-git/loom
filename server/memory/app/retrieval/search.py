@@ -10,6 +10,7 @@ import logging
 from collections.abc import Awaitable, Sequence
 from typing import Any
 
+from server.core import tenant_slots
 from server.core.hashing import hash_text
 from server.core.repo_base import _default_client
 from server.memory.app.retrieval.chunks import _search_memory_chunks
@@ -400,9 +401,15 @@ async def vector_search(
         memory_type / user_id / run_id filters.
       - rank_score: per-mode formula + entity-match bonus.
       - ORDER BY rank_score DESC, distance ASC, LIMIT top_k.
-    """
-    ch = ch or _default_client()
 
+    Runs on the request's vector-scan slot (`tenant_slots.vector_scan`): RateLimitedError
+    (429) when it is the request's first scan and the org's share is in use.
+    """
+    with tenant_slots.vector_scan(q.org):
+        return await _vector_search(q, ch or _default_client())
+
+
+async def _vector_search(q: SearchQuery, ch: _CHClient) -> list[SearchHit]:
     q = _apply_plane_mask(q)
 
     # BM25 precursor: per-token IDF, corpus avgdl
@@ -472,7 +479,8 @@ async def vector_search_trace(
         LIMIT {{top_k:UInt32}}
         SETTINGS query_plan_direct_read_from_text_index = 0
     """
-    rows = await ch.query_all(sql, params=params)
+    with tenant_slots.vector_scan(q.org):
+        rows = await ch.query_all(sql, params=params)
     return [
         SearchTraceHit(
             memory_key=r["memory_key"],

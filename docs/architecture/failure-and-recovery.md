@@ -437,18 +437,21 @@ take the vector scans every other org waits on. Two bounds keep that cost per te
 (`server/core/tenant_slots.py`, `server/memory/app/scan_ceiling.py`):
 
 - **Vector-scan slots.** An org has at most `LOOM_MEMORY_SEARCH_ORG_VECTOR_SLOTS` requests
-  scanning memory vectors at once across the deployment (default 32, 0 = no cap). Each
-  process takes its share, divided by replicas × web workers as the org's in-flight
-  requests are (`LOOM_TENANT_MAX_CONCURRENT_REQUESTS`), at least one. A request holds one
-  slot while any of its memory-search vector scans runs, however many run at once (a
+  scanning memory vectors at once across the deployment (default 128, half the in-flight
+  cap; 0 = no cap). Each process takes its share, divided by replicas × web workers as the
+  org's in-flight requests are (`LOOM_TENANT_MAX_CONCURRENT_REQUESTS`), at least one. A
+  request holds one slot while any of its scans runs, however many run at once (a
   search's namespaces and sub-queries, the sibling searches of a `search.query` or a
-  `context.pack`), and none between them. A scan that finds its request holding none and
+  `context.pack`), and none between them. Only a request's first scan can be refused: one
+  admitted takes the slot again over the cap, so a wide search is not cut off between
+  two read windows and its finished scans are not thrown away. A first scan that finds
   the org's share in use answers 429 `RATE_LIMITED` with `Retry-After: 1`: every op that
   runs a memory search can answer it (`memory.search`, `memory.ask`, `search.query`,
-  `context.pack`, `procedure.match`, ...), and a part such an op drops on a refusal (a
-  read-your-writes re-read, a section of a pack) says so as it says for any failure. The
-  scans counted are those of the memory rows' vectors; the side legs over session
-  digests, entity vectors and observations are not. A worker's search runs outside a
+  `context.pack`, `procedure.match`, ...), and a part such an op drops on a refusal says
+  so as it says for any failure. The scans counted are those `retrieval.vector_search`
+  runs, which every memory search and `memory.set_from_messages`' stored-neighbour read
+  go through, and the current-state and temporal-diff probes; the other statements of a
+  search and a write's conflict check are not counted. A worker's search runs outside a
   request and is not capped.
 - **Scope-size flag.** Past `LOOM_NAMESPACE_SCAN_CEILING_ROWS` vector rows in one
   namespace (default 1,000,000, the first ceiling the

@@ -1818,7 +1818,7 @@ async def test_scan_ceiling_warns_past_the_setting_and_counts_the_rows_past_it(
     out, _ = await _run(monkeypatch, {M_SCAN: {"vector_rows": 1250}})
     f = _finding(out, "namespace_over_scan_ceiling")
     assert (f.severity, f.count, f.population, f.share) == ("warning", 250, 1250, 0.2)
-    assert f.kind == "system_state" and f.samples == [] and out.healthy
+    assert f.kind == "usage_heuristic" and f.samples == [] and out.healthy
 
     at, _ = await _run(monkeypatch, {M_SCAN: {"vector_rows": 1000}})
     assert _finding(at, "namespace_over_scan_ceiling").severity == "info"

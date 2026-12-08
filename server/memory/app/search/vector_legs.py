@@ -9,7 +9,6 @@ import functools
 import logging
 from typing import Any
 
-from server.core import tenant_slots
 from server.core.vectors.private_first import best_similarity, each, search_private_first
 from server.identity.app import namespace_visibility
 from server.memory.api.models_search import _MemorySearchHit
@@ -110,10 +109,7 @@ async def _search_one(ctx: SearchContext, ns: str) -> tuple[str, list[Any]]:
 
     ctx.actual_work["vector_queries"] = int(ctx.actual_work["vector_queries"]) + 1
     try:
-        # On the request's vector-scan slot: 429 when it holds none and the org's share
-        # is in use (`tenant_slots.vector_scan`).
-        with tenant_slots.vector_scan(ctx.input.org):
-            return ns, await vector_search(_search_query_for(ctx, ns))
+        return ns, await vector_search(_search_query_for(ctx, ns))
     except Exception as e:
         if not _is_empty_block_column_error(e):
             raise

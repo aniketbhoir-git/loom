@@ -27,7 +27,6 @@ def _one_process(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "memory_search_org_vector_slots", 2)
     monkeypatch.setattr(settings, "replica_count", 1)
     monkeypatch.setattr(settings, "web_workers", 1)
-    monkeypatch.setattr(tenant_slots, "_VECTOR_SCANS", {})
 
 
 # ---------------------------------------------------------------------------
@@ -98,7 +97,9 @@ async def test_a_requests_concurrent_scans_share_one_slot() -> None:
     assert tenant_slots._VECTOR_SCANS == {}
 
 
-async def test_a_later_scan_finds_the_share_full_and_answers_429() -> None:
+async def test_only_a_requests_first_scan_is_refused() -> None:
+    """A search refused halfway would throw away the scans it ran: once admitted, a
+    request's later scan takes the slot again over the cap."""
     release = asyncio.Event()
     entered = [asyncio.Event(), asyncio.Event()]
     with tenant_slots.hold("acme"):
@@ -106,11 +107,72 @@ async def test_a_later_scan_finds_the_share_full_and_answers_429() -> None:
             pass  # the request's first scan ran and gave the slot back
         holders = [asyncio.create_task(_request("acme", e, release)) for e in entered]
         await asyncio.gather(*(e.wait() for e in entered))
-        with pytest.raises(RateLimitedError), tenant_slots.vector_scan("acme"):
-            pass
+        with tenant_slots.vector_scan("acme"):
+            assert tenant_slots._VECTOR_SCANS == {"acme": 3}
+            with tenant_slots.hold("acme"):  # a new request's first scan is refused
+                with pytest.raises(RateLimitedError), tenant_slots.vector_scan("acme"):
+                    pass
     release.set()
     await asyncio.gather(*holders)
     assert tenant_slots._VECTOR_SCANS == {}
+
+
+async def test_a_wide_search_keeps_its_place_between_read_windows() -> None:
+    """`each` reads namespaces four at a time, and the request holds no slot between two
+    windows: another request that takes the last slot there does not refuse the second
+    window."""
+    from server.core.vectors.private_first import each
+
+    release = asyncio.Event()
+    entered = asyncio.Event()
+    scanned: list[str] = []
+    holder: list[asyncio.Task[None]] = []
+
+    async def scan(ns: str) -> str:
+        with tenant_slots.vector_scan("acme"):
+            scanned.append(ns)
+        if ns == "ns3":  # the first window's last read: fill the share before the next
+            holder.extend(
+                asyncio.create_task(_request("acme", e, release))
+                for e in (entered, asyncio.Event())
+            )
+            await entered.wait()
+        return ns
+
+    with tenant_slots.hold("acme"):
+        got = await each(scan)([f"ns{i}" for i in range(8)])
+    assert got == scanned == [f"ns{i}" for i in range(8)]
+    release.set()
+    await asyncio.gather(*holder)
+    assert tenant_slots._VECTOR_SCANS == {}
+
+
+def test_no_scan_is_capped_at_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "memory_search_org_vector_slots", 0)
+    for _ in range(3):
+        with tenant_slots.hold("acme"), tenant_slots.vector_scan("acme"):
+            with tenant_slots.hold("acme"), tenant_slots.vector_scan("acme"):
+                assert tenant_slots._VECTOR_SCANS == {}
+
+
+async def test_hold_gives_the_outer_request_its_scans_back() -> None:
+    """A nested request (an assistant's tool call) counts its own scans, and the outer
+    one's are back when it ends, in this context or another."""
+    with tenant_slots.hold("acme"):
+        outer = tenant_slots._REQUEST_SCANS.get()
+        with tenant_slots.hold("acme"):
+            assert tenant_slots._REQUEST_SCANS.get() is not outer
+        assert tenant_slots._REQUEST_SCANS.get() is outer
+        inner = tenant_slots.hold("acme")
+        inner.__enter__()
+
+        async def end_elsewhere() -> None:
+            inner.__exit__(None, None, None)
+
+        # ended in a task's copy of the context, as a streamed answer ends: no error (a
+        # token reset would raise there)
+        await asyncio.create_task(end_elsewhere())
+    assert tenant_slots._REQUEST_SCANS.get() is None
 
 
 def test_a_failing_scan_releases_its_slot() -> None:
@@ -145,7 +207,24 @@ async def test_the_transport_gate_binds_the_requests_scans() -> None:
 
 @pytest.fixture
 def env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
-    return install_search_fakes(monkeypatch)
+    """The search fakes, with the fake scan under the real `vector_search`, which takes
+    the slot."""
+    from server.memory.app import retrieval
+    from server.memory.app.retrieval import search as retrieval_search
+
+    state = install_search_fakes(monkeypatch)
+    fake = retrieval.vector_search
+
+    async def scan(q: Any, ch: Any) -> Any:
+        state.slots_held.append(dict(tenant_slots._VECTOR_SCANS))
+        return await fake(q)
+
+    state.slots_held = []
+    state.scan = scan
+    state.search_module = retrieval_search
+    monkeypatch.setattr(retrieval_search, "_vector_search", scan)
+    monkeypatch.setattr(retrieval, "vector_search", retrieval_search.vector_search)
+    return state
 
 
 def _input(org: str = "o", query: str = "q") -> MemorySearchInput:
@@ -161,24 +240,41 @@ async def _search(inp: MemorySearchInput) -> Any:
         return await handle_memory_search(inp)
 
 
-async def test_memory_search_scans_on_its_requests_slot(
+async def test_memory_search_scans_on_its_requests_slot(env: SimpleNamespace) -> None:
+    await _search(_input())
+    assert env.slots_held and all(h == {"o": 1} for h in env.slots_held)
+    assert tenant_slots._VECTOR_SCANS == {}
+
+
+async def test_a_searchs_sub_queries_are_not_refused_once_its_main_leg_ran(
     env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from server.memory.app import retrieval
+    from server.memory.app.search import handler
 
-    held: list[dict[str, int]] = []
-    scan = retrieval.vector_search
+    subs = ["red plan price", "blue plan price"]
+    enrichment = handler._resolve_query_enrichment
 
-    async def recording(q: Any, *, ch: Any = None) -> Any:
-        held.append(dict(tenant_slots._VECTOR_SCANS))
-        return await scan(q, ch=ch)
+    async def with_sub_queries(*args: Any, **kwargs: Any) -> Any:
+        obs_date, intent, parts = await enrichment(*args, **kwargs)
+        return obs_date, intent, (*parts[:5], subs, parts[6])
 
-    monkeypatch.setattr(retrieval, "vector_search", recording)
+    monkeypatch.setattr(handler, "_resolve_query_enrichment", with_sub_queries)
+    texts: list[str] = []
+    scan = env.scan
+
+    async def other_requests_fill_the_share(q: Any, ch: Any) -> Any:
+        texts.append(q.query_text)
+        if len(texts) == 1:  # while the main leg runs, two other requests take the share
+            tenant_slots._VECTOR_SCANS["o"] += 2
+        return await scan(q, ch)
+
+    monkeypatch.setattr(env.search_module, "_vector_search", other_requests_fill_the_share)
     await _search(_input())
-    # the main leg and the sub-queries of a comparative question, each on the one slot
-    await _search(_input(query="is the red plan cheaper than the blue plan"))
-    assert len(held) >= 2 and all(h == {"o": 1} for h in held)
-    assert tenant_slots._VECTOR_SCANS == {}
+    assert {t for t in texts if t in subs} == set(subs)
+    # each sub-query scan took the slot again over the full share rather than answer 429
+    sub_scans = [h for h, t in zip(env.slots_held, texts, strict=True) if t in subs]
+    assert sub_scans and all(h == {"o": 3} for h in sub_scans)
+    assert tenant_slots._VECTOR_SCANS == {"o": 2}  # the other requests' slots
 
 
 async def test_memory_search_past_the_share_answers_429_before_any_vector_scan(
@@ -191,6 +287,39 @@ async def test_memory_search_past_the_share_answers_429_before_any_vector_scan(
     assert tenant_slots._VECTOR_SCANS == {"o": 2}
     await _search(_input("another"))  # another org still searches
     assert env.search_queries
+
+
+async def test_the_derived_probes_scan_on_the_requests_slot() -> None:
+    """The current-state leg and the temporal-diff operand probe read memory vectors
+    beside the legs; each takes the slot, and a refusal fails it open as any error."""
+    from server.memory.app.retrieval import derived
+
+    held: list[dict[str, int]] = []
+
+    class _Ch:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[Any]:
+            held.append(dict(tenant_slots._VECTOR_SCANS))
+            return []
+
+    common = {"org": "o", "namespace": "n", "agent": "a", "user_id": None}
+    with tenant_slots.hold("o"):
+        await derived.fetch_current_state_observation(
+            _Ch(), **common, query_vec=[0.1], embedding_model="m", entity_filter=["x"]
+        )
+        await derived._resolve_operand_event_date(
+            _Ch(), **common, operand_vec=[0.1], embedding_model="m"
+        )
+    assert held == [{"o": 1}, {"o": 1}]
+    tenant_slots._VECTOR_SCANS["o"] = 2  # the org's share is in use
+    degradations.begin()
+    with tenant_slots.hold("o"):
+        assert (
+            await derived._resolve_operand_event_date(
+                _Ch(), **common, operand_vec=[0.1], embedding_model="m"
+            )
+            is None
+        )
+    assert len(held) == 2 and any("temporal_diff_dropped" in d for d in degradations.current())
 
 
 # ---------------------------------------------------------------------------
@@ -249,6 +378,14 @@ async def test_a_write_is_flagged_from_the_kept_count_and_never_waits_for_it(
     degradations.begin()
     scan_ceiling.flag_write("o", "other")  # each namespace its own
     assert not _flagged()
+
+
+async def test_a_namespace_at_the_ceiling_is_not_flagged(counts: dict[str, Any]) -> None:
+    counts["rows"] = 1000  # at the ceiling, not past it, as namespace.audit counts it
+    scan_ceiling.flag_write("o", "n")
+    await _refreshed()
+    scan_ceiling.flag_write("o", "n")
+    assert counts["calls"] == 1 and not _flagged()
 
 
 async def test_the_count_is_kept_for_its_ttl_then_counted_again(counts: dict[str, Any]) -> None:
@@ -360,3 +497,17 @@ async def test_the_kept_counts_are_bounded(
         await scan_ceiling.refresh("o", ns)
         clock.advance(1)
     assert set(scan_ceiling._counts) == {("o", "b"), ("o", "c")}  # the oldest went
+
+
+async def test_the_counts_running_at_once_are_bounded(
+    counts: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(scan_ceiling, "_MAX_REFRESHING", 2)
+    for ns in ("a", "b", "c"):
+        scan_ceiling.flag_write("o", ns)
+    # the third write found two counts running and sent none
+    assert set(scan_ceiling._refreshing) == {("o", "a"), ("o", "b")}
+    await _refreshed()
+    scan_ceiling.flag_write("o", "c")  # a later write counts it
+    await _refreshed()
+    assert counts["calls"] == 3 and ("o", "c") in scan_ceiling._counts

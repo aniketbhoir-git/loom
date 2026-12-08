@@ -11,6 +11,7 @@ import logging
 from datetime import datetime
 from typing import Any
 
+from server.core import tenant_slots
 from server.core.vectors.search_settings import vector_search_settings
 from server.memory.app.search_llm import expand_verb_synonyms
 from server.memory.domain.search_parsing import _iso_date, expand_predicate_class
@@ -300,19 +301,19 @@ async def _resolve_operand_event_date(
         LIMIT 3
         {vector_search_settings(table="loom.memory_embeddings")}
     """
+    params = {
+        "q": operand_vec,
+        "org": org,
+        "ns": namespace,
+        "agent": agent,
+        **({"run_id": run_id} if run_id else {}),
+        "uid": user_id or "-",
+        "model": embedding_model,
+    }
     try:
-        rows = await ch.query_all(
-            sql,
-            params={
-                "q": operand_vec,
-                "org": org,
-                "ns": namespace,
-                "agent": agent,
-                **({"run_id": run_id} if run_id else {}),
-                "uid": user_id or "-",
-                "model": embedding_model,
-            },
-        )
+        # On the request's vector-scan slot; a refusal means no date answer, as any error.
+        with tenant_slots.vector_scan(org):
+            rows = await ch.query_all(sql, params=params)
     except Exception as e:  # noqa: BLE001 — a failed operand read means no date answer
         degradations.partial("memory.search", "temporal_diff_dropped", e)
         log.warning("_resolve_operand_event_date failed (fail-open): %s", e)
@@ -437,7 +438,9 @@ async def fetch_current_state_observation(
         {vector_search_settings(table="loom.memory_embeddings")}
     """
     try:
-        rows = await ch.query_all(sql, params=params)
+        # On the request's vector-scan slot; a refusal fails the leg open, as any error.
+        with tenant_slots.vector_scan(org):
+            rows = await ch.query_all(sql, params=params)
     except Exception as e:  # noqa: BLE001 — the current-state leg is additive; fail open
         degradations.partial("memory.search", "current_state_leg_dropped", e)
         log.warning("fetch_current_state_observation failed (fail-open): %s", e)

@@ -5,10 +5,12 @@ does comparable work (an upload) holds one around its own.
 
 Each org's requests scanning memory vectors in this process, capped the same way at its
 share of LOOM_MEMORY_SEARCH_ORG_VECTOR_SLOTS (`vector_scan`). A request holds one slot
-while any of its memory-search vector scans runs, however many run at once: the
-request's scans (`_RequestScans`, bound by `hold` at the op boundary) share it, sibling
-searches of one request included. Between its scans a request holds none. A scan outside
-a request (a worker's) is not capped."""
+while any of its memory vector scans runs, however many run at once: the request's scans
+(`_RequestScans`, bound by `hold` at the op boundary) share it, sibling searches of one
+request included. Between its scans a request holds none, and only its first scan can
+be refused: a search refused halfway would throw away the scans it already ran, so a
+request admitted once takes the slot again over the cap. A scan outside a request (a
+worker's) is not capped."""
 
 from __future__ import annotations
 
@@ -26,12 +28,14 @@ _VECTOR_SCANS: dict[str, int] = {}
 
 
 class _RequestScans:
-    """One request's vector scans running now, and the org whose slot they hold."""
+    """One request's vector scans running now, the org whose slot they hold, and whether
+    a scan of the request was admitted."""
 
-    __slots__ = ("active", "org")
+    __slots__ = ("active", "admitted", "org")
 
     def __init__(self) -> None:
         self.active = 0
+        self.admitted = False
         self.org = ""
 
 
@@ -63,8 +67,8 @@ def vector_scan_cap() -> int:
 
 def _take(slots: dict[str, int], org: str, cap: int, what: str) -> None:
     """Take one of `org`'s `cap` slots in `slots`; RateLimitedError (429 RATE_LIMITED)
-    when they are all in use."""
-    if slots.get(org, 0) >= cap:
+    when they are all in use. A `cap` of 0 takes one whatever is in use."""
+    if cap and slots.get(org, 0) >= cap:
         raise RateLimitedError(
             f"org {org!r} already has {cap} {what} running on this server; retry shortly",
             retry_after_s=1,
@@ -105,17 +109,18 @@ def hold(org: str | None) -> Iterator[None]:
 
 @contextmanager
 def vector_scan(org: str) -> Iterator[None]:
-    """Run one memory-search vector scan on the request's slot: the first of the request's
-    scans running takes one of `org`'s slots, the last to end gives it back. A scan outside
-    a request (a worker's) runs uncapped. RateLimitedError (429 RATE_LIMITED) when the
-    request holds none and the org's share is all in use."""
+    """Run one memory vector scan on the request's slot: the first of the request's scans
+    running takes one of `org`'s slots, the last to end gives it back. A scan outside a
+    request (a worker's) runs uncapped. RateLimitedError (429 RATE_LIMITED) when it is the
+    request's first scan and the org's share is all in use."""
     scans = _REQUEST_SCANS.get()
     cap = vector_scan_cap()
     if scans is None or not org or cap <= 0:
         yield
         return
     if scans.active == 0:
-        _take(_VECTOR_SCANS, org, cap, "requests scanning memory vectors")
+        _take(_VECTOR_SCANS, org, 0 if scans.admitted else cap, "requests scanning memory vectors")
+        scans.admitted = True
         scans.org = org
     scans.active += 1
     try:

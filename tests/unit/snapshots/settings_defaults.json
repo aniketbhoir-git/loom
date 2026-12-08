@@ -982,7 +982,7 @@
  "memory_search_key_match_mode": "gated",
  "memory_search_max_pool_top_k": 150,
  "memory_search_min_similarity": 0.22,
- "memory_search_org_vector_slots": 32,
+ "memory_search_org_vector_slots": 128,
  "memory_search_page_ttl_s": 1800,
  "memory_search_per_key_cap": 3,
  "memory_search_pool_multiplier_deep": 5,

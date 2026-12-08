@@ -5633,10 +5633,10 @@
           "description": "Cosine floor: hits below it are dropped as noise (ANN always returns top_k). The backstop when rerank is bypassed or fails."
         },
         "memory_search_org_vector_slots": {
-          "default": 32,
+          "default": 128,
           "minimum": 0,
           "type": "integer",
-          "description": "Requests one org may have scanning memory vectors at once, across the deployment: each process takes its share (divided by replicas × web workers, at least 1), and a search past it answers 429 RATE_LIMITED. A worker's search is not counted. 0 = no cap."
+          "description": "Requests one org may have scanning memory vectors at once, across the deployment: each process takes its share (divided by replicas × web workers, at least 1), and a request whose first scan finds it in use answers 429 RATE_LIMITED. Half the in-flight cap, so a process keeps a few scans per org. A worker's search is not counted. 0 = no cap."
         },
         "memory_search_page_ttl_s": {
           "default": 1800,

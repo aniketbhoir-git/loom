@@ -455,11 +455,15 @@ _CONTRACT: dict[str, RuleContract] = {
         ),
     ),
     "namespace_over_scan_ceiling": RuleContract(
-        "system_state",
+        "usage_heuristic",
         1,
         exceptions=(
             "Tombstoned vectors are not counted; a version not yet merged away is, as the "
             "scan reads it. 0 in the setting turns the check off."
+        ),
+        uncertainty=(
+            "A namespace searched only by agent or user scans each one's share of the rows, "
+            "which may be well under the ceiling."
         ),
     ),
 }

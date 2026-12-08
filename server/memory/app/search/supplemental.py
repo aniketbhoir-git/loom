@@ -8,7 +8,6 @@ import logging
 from dataclasses import replace
 from typing import Any
 
-from server.core import tenant_slots
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.vector_legs import _search_query_for, _wire_hit
@@ -38,21 +37,16 @@ async def _supplemental_leg(
         degradations.partial("embedder", "sub_query_dropped", err)
         return []
     ctx.actual_work["vector_queries"] = int(ctx.actual_work["vector_queries"]) + len(ctx.namespaces)
-    # On the request's vector-scan slot, as the main legs are (`tenant_slots.vector_scan`).
-    with tenant_slots.vector_scan(input.org):
-        sub_per_ns = await asyncio.gather(
-            *[
-                vector_search(
-                    replace(
-                        _search_query_for(ctx, ns),
-                        query_vec=sub_vec,
-                        top_k=top_k,
-                        query_text=sub_q,
-                    )
+    sub_per_ns = await asyncio.gather(
+        *[
+            vector_search(
+                replace(
+                    _search_query_for(ctx, ns), query_vec=sub_vec, top_k=top_k, query_text=sub_q
                 )
-                for ns in ctx.namespaces
-            ]
-        )
+            )
+            for ns in ctx.namespaces
+        ]
+    )
     include_tags = bool(getattr(input, "include_tags", False))
     out: list[_MemorySearchHit] = []
     for ns_name, hits in zip(ctx.namespaces, sub_per_ns, strict=True):
