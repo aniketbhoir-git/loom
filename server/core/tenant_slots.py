@@ -147,7 +147,7 @@ def check_vector_scan(org: str) -> None:
     no model call (query enrichment, HyDE, the query embedding) on a request its scan
     then turns away. Takes no slot."""
     scans = _request_scans()
-    if scans is None or not org or scans.active.get(org) or org in scans.admitted:
+    if scans is None or not org or org in scans.admitted:
         return
     _refuse_when_full(_VECTOR_SCANS, org, vector_scan_cap(), _SCANNING)
 

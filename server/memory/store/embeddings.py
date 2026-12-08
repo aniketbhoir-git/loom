@@ -1163,12 +1163,13 @@ async def live_vectors(
 
 
 async def namespace_vector_rows(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
-    """Every row of the namespace's vectors: what a namespace-wide vector scan reads. The
-    scan reads under `FINAL` and filters tombstones and the model after it, so tombstoned
-    rows, versions not yet merged away and another model's rows all count."""
+    """The vector rows of the namespace's larger scope, private or shared: what the widest
+    one vector scan of it reads (a statement reads one scope). The scan reads under
+    `FINAL` and filters tombstones and the model after it, so tombstoned rows, versions
+    not yet merged away and another model's rows all count."""
     row = await (ch or _default_client()).query_one(
-        "SELECT count() AS vector_rows FROM loom.memory_embeddings "
-        "WHERE org = {org:String} AND namespace = {ns:String}",
+        "SELECT max(n) AS vector_rows FROM (SELECT count() AS n FROM loom.memory_embeddings "
+        "WHERE org = {org:String} AND namespace = {ns:String} GROUP BY scope)",
         {"org": org, "ns": namespace},
     )
     return int(row["vector_rows"]) if row else 0

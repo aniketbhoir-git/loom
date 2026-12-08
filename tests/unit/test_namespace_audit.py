@@ -1824,5 +1824,26 @@ async def test_scan_ceiling_warns_past_the_setting_and_counts_the_rows_past_it(
     assert _finding(at, "namespace_over_scan_ceiling").severity == "info"
     monkeypatch.setattr(settings, "namespace_scan_ceiling_rows", 0)  # off
     off, ch = await _run(monkeypatch, {M_SCAN: {"vector_rows": 10**9}})
-    assert _finding(off, "namespace_over_scan_ceiling").count == 0
-    assert not any(M_SCAN in sql for sql in ch.sqls)  # off sends no count
+    # off sends no count and says it did not run, so it does not read as a clean check
+    assert not any(M_SCAN in sql for sql in ch.sqls)
+    assert off.skipped == ["namespace_over_scan_ceiling: namespace_scan_ceiling_rows is 0"]
+    assert all(f.code != "namespace_over_scan_ceiling" for f in off.findings)
+
+
+@pytest.mark.asyncio
+async def test_scan_ceiling_reads_the_write_flags_own_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.settings import settings
+
+    calls: list[tuple[str, str]] = []
+
+    async def flag_count(org: str, namespace: str, *, ch: Any = None) -> int:
+        calls.append((org, namespace))
+        return 1500
+
+    monkeypatch.setattr(settings, "namespace_scan_ceiling_rows", 1000)
+    monkeypatch.setattr(na.scan_ceiling, "vector_rows", flag_count)
+    out, _ = await _run(monkeypatch, {})
+    assert calls == [("o", "ns")]
+    assert _finding(out, "namespace_over_scan_ceiling").count == 500

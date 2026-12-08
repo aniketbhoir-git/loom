@@ -226,6 +226,35 @@ def test_a_cap_raised_mid_request_does_not_refuse_its_next_scan(
             assert tenant_slots._VECTOR_SCANS == {"acme": 2}
 
 
+async def test_the_up_front_check_refuses_only_what_a_first_scan_would() -> None:
+    tenant_slots._VECTOR_SCANS["acme"] = 2  # the org's share is in use
+    tenant_slots.check_vector_scan("acme")  # a worker's search, outside any request
+    with tenant_slots.hold("acme"):
+        with pytest.raises(RateLimitedError):
+            tenant_slots.check_vector_scan("acme")
+        started, go_on = asyncio.Event(), asyncio.Event()
+
+        async def deferred() -> None:
+            started.set()
+            await go_on.wait()
+            tenant_slots.check_vector_scan("acme")  # after its request ended: a worker's
+
+        task = asyncio.create_task(deferred())
+        await started.wait()
+        with tenant_slots.hold("acme"):  # a nested request ended in another context
+            inner = tenant_slots.hold("acme")
+            inner.__enter__()
+
+            async def end_elsewhere() -> None:
+                inner.__exit__(None, None, None)
+
+            await asyncio.create_task(end_elsewhere())
+            with pytest.raises(RateLimitedError):  # judged as the outer request
+                tenant_slots.check_vector_scan("acme")
+    go_on.set()
+    await task
+
+
 def test_a_failing_scan_releases_its_slot() -> None:
     with tenant_slots.hold("acme"):
         for _ in range(3):
@@ -668,34 +697,39 @@ class _Recorder:
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
-async def test_the_count_is_every_vector_row_of_the_namespace() -> None:
+async def test_the_count_is_every_vector_row_of_the_namespaces_larger_scope() -> None:
     from server.memory.store.embeddings import namespace_vector_rows
 
     ch = _Recorder()
     await namespace_vector_rows("o", "n", ch=ch)
     assert "FINAL" not in ch.sql
     rows = [
-        ("o", "n", "a", 1, "NULL", "m", 3072),
+        ("o", "n", "a", 1, "NULL", "m", 3072, "private"),
         # The scan reads all four under FINAL and filters after it: a version not merged
         # away yet, a tombstone, a re-embed's old model and a row with no vector yet.
-        ("o", "n", "a", 2, "NULL", "m", 3072),
-        ("o", "n", "b", 1, "now()", "m", 3072),
-        ("o", "n", "a", 1, "NULL", "old", 3072),
-        ("o", "n", "c", 1, "NULL", "m", 0),
-        ("o", "other", "a", 1, "NULL", "m", 3072),
-        ("x", "n", "a", 1, "NULL", "m", 3072),
+        ("o", "n", "a", 2, "NULL", "m", 3072, "private"),
+        ("o", "n", "b", 1, "now()", "m", 3072, "private"),
+        ("o", "n", "a", 1, "NULL", "old", 3072, "private"),
+        ("o", "n", "c", 1, "NULL", "m", 0, "private"),
+        # the other scope: a statement reads one scope, so the larger one is counted
+        ("o", "n", "s", 1, "NULL", "m", 3072, "shared"),
+        ("o", "n", "t", 1, "NULL", "m", 3072, "shared"),
+        ("o", "other", "a", 1, "NULL", "m", 3072, "private"),
+        ("x", "n", "a", 1, "NULL", "m", 3072, "private"),
     ]
     inserts = [
         "INSERT INTO loom.memory_embeddings (org, namespace, memory_key, version, "
-        "tombstoned_at, embedding_model, embedding_dim, embedding, memory_key_embedding) "
-        f"SELECT '{o}', '{n}', '{k}', {v}, {t}, '{m}', {d}, arrayWithConstant(3072, 0.5), "
-        "arrayWithConstant(3072, 0.5)"
-        for o, n, k, v, t, m, d in rows
+        "tombstoned_at, embedding_model, embedding_dim, scope, embedding, "
+        f"memory_key_embedding) SELECT '{o}', '{n}', '{k}', {v}, {t}, '{m}', {d}, '{sc}', "
+        "arrayWithConstant(3072, 0.5), arrayWithConstant(3072, 0.5)"
+        for o, n, k, v, t, m, d, sc in rows
     ]
     # no merge may fold the two versions into one before the count
-    stop = "SYSTEM STOP MERGES loom.memory_embeddings"
-    out = run([*EMBEDDINGS, stop, *inserts], ch.sql, ch.params)
+    setup = [*EMBEDDINGS, "SYSTEM STOP MERGES loom.memory_embeddings", *inserts]
+    out = run(setup, ch.sql, ch.params)
     assert [int(r["vector_rows"]) for r in out] == [5]
+    empty = run(setup, ch.sql, {**ch.params, "ns": "none"})
+    assert [int(r["vector_rows"]) for r in empty] == [0]
 
 
 async def test_the_kept_counts_are_bounded(

@@ -96,7 +96,7 @@ Write one section per finding. Only codes the audit returned get a section.
 | `hand_rolled_index_rows`                                                | the rows stay readable and gain `tags`; the writer stops producing them  | tags only (`memory.update_by_id`); no move                                                                                                             |
 | `exact_key_store`, `version_churn`                                      | the writer changes                                                       | list the keys for the owner                                                                                                                            |
 | `telemetry_unavailable`, `index_backlog`, `intentional_exact_key_reads` | nothing: the deployment's state, or a workflow                           | no rework; for `telemetry_unavailable` rerun once the ledger covers the window, for a stalled `index_backlog` check the embedding worker               |
-| `namespace_over_scan_ceiling`                                           | the writers send new rows to narrower namespaces                         | list the namespace's size for the owner; retire rows no longer read with `memory.delete`                                                               |
+| `namespace_over_scan_ceiling`                                           | the writers send new rows to narrower namespaces                         | list the namespace's size for the owner; a `memory.delete` keeps its tombstone row, so deletes do not shrink it                                        |
 
 The mentor (`mentor.brief`) names three more shapes that are data changes. They are
 reworked under the same rules, with the hint's `evidence` as the count:

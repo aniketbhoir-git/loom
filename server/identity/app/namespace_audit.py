@@ -276,12 +276,13 @@ _TEXT: dict[str, tuple[str, str]] = {
         "`knowledge.upsert`, checkpoints in `context.offload`.",
     ),
     "namespace_over_scan_ceiling": (
-        "Vector rows past the namespace's scan ceiling (`namespace_scan_ceiling_rows`): a "
-        "search over the whole namespace scans all of them, and one over an agent's or a "
-        "user's rows scans their share, so searches slow as the namespace grows; the count "
-        "is the rows past the ceiling.",
-        "Send new writes to narrower namespaces (one per project, team or user), and "
-        "retire what is no longer read with `memory.delete`.",
+        "Vector rows past the namespace's scan ceiling (`namespace_scan_ceiling_rows`) in "
+        "its larger scope, private or shared: a search over the whole namespace scans all "
+        "of that scope's rows, and one over an agent's or a user's rows scans their share, "
+        "so searches slow as the namespace grows; the count is the rows past the ceiling.",
+        "Send new writes to narrower namespaces (one per project, team or user). A "
+        "`memory.delete` keeps its tombstone row, which the scan still reads, so deletes "
+        "do not shrink the count.",
     ),
 }
 
@@ -458,9 +459,9 @@ _CONTRACT: dict[str, RuleContract] = {
         "usage_heuristic",
         1,
         exceptions=(
-            "Every vector row of the namespace counts, as the scan reads it: tombstoned "
-            "rows, versions not yet merged away and another model's rows included. 0 in "
-            "the setting turns the check off."
+            "Every vector row of the namespace's larger scope counts, as the scan reads it: "
+            "tombstoned rows, versions not yet merged away and another model's rows "
+            "included. 0 in the setting turns the check off."
         ),
         uncertainty=(
             "A namespace searched only by agent or user scans each one's share of the rows, "
@@ -1048,8 +1049,8 @@ class _Audit:
 
     async def namespace_over_scan_ceiling(self) -> None:
         ceiling = int(settings.namespace_scan_ceiling_rows)
-        if ceiling <= 0:  # off: no count sent
-            self.add("namespace_over_scan_ceiling", "info", 0, 0.0, [])
+        if ceiling <= 0:  # off: no count sent, and not reported as a clean check
+            self.rules.skip("namespace_over_scan_ceiling", "namespace_scan_ceiling_rows is 0")
             return
         # The same count the write's flag takes: what the exact vector scan reads.
         rows = await scan_ceiling.vector_rows(self.inp.org, self.inp.namespace, ch=self.ch)
