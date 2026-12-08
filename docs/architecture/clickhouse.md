@@ -156,24 +156,29 @@ insert waits between `ch_batched_insert_wait_min_ms` (writes are sparse) and
 `ch_batched_insert_wait_max_ms` (under load) for others to join it, and holds its pooled
 connection for the wait. The insert sends `async_insert_use_adaptive_busy_timeout = 1`
 so these bounds hold whatever the server profile sets; with it off, every flush waits
-the full maximum. Under steady load a table gets about 1000 /
-`ch_batched_insert_wait_max_ms` parts a second per ClickHouse node, insert shape
-(ClickHouse keeps one buffer per column list and settings) and partition written: more
-when a buffer fills before the wait ends, at most one per insert when writes are sparse.
-The insert also sends `async_insert_max_query_number = 10000`, so at high rates the
-window, not ClickHouse's default of 450 statements, decides the flush.
+the full maximum. ClickHouse keeps one buffer per column list and settings, and each
+insert carries settings of its own: its `insert_deduplication_token`
+(`ch_writes.dedup_settings`) and, on the request path, the request's `log_comment` (the
+op and the request id). So no two inserts share a buffer, and a table takes about one
+part per insert and partition written whatever the window. Measured: six concurrent
+inserts with distinct tokens, or with distinct `log_comment`s, made six parts, and the
+same six with neither made one; under 16 `memory.set` a second `audit_log` and
+`agent_events` took one part per 1.0 to 1.5 inserts
+([publication](storage-authority.md#publication)). The insert also sends
+`async_insert_max_query_number = 10000`, so at high rates the window, not ClickHouse's
+default of 450 statements, decides the flush.
 
 Two windows: the usage-event flusher and shutdown drain, the write-mark flush and the
 `read_receipts` sender wait up to `ch_batched_insert_background_wait_max_ms` (200 ms,
-ClickHouse's own default), so they collect more rows per part. Every other batched or waited async insert waits at most
+ClickHouse's own default). Every other batched or waited async insert waits at most
 `ch_batched_insert_wait_max_ms` (50 ms), the `agent_events` timer flush included
 (`flush_now` waits for a flush in flight), and so does a usage-event flush a request
 makes because the buffer is full. The two windows are two insert shapes, so they fill
 separate buffers.
 
 ClickHouse's own target is about one insert, one part, a second per table, with 1,000
-rows or more per insert. These windows stay well short of it; they cut the part rate
-from one per insert to the rate above. Batching trades latency for parts: each waited
+rows or more per insert. With the per-insert settings above the windows do not reach it:
+a table's part rate stays its insert rate. The windows still cost latency: each waited
 insert adds up to its window, and holds its pooled connection meanwhile. A sustained
 R_request request-path and R_background background batched inserts a second therefore
 hold at least R_request × `ch_batched_insert_wait_max_ms` / 1000 + R_background ×

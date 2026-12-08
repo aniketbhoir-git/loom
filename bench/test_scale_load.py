@@ -13,8 +13,10 @@ from bench.scale_load import (
     _outcomes,
     _pct,
     _summary,
+    backlog,
     op_reads,
     open_loop,
+    part_rates,
     tenant_sql,
 )
 
@@ -146,3 +148,60 @@ def test_the_open_loop_starts_each_send_on_time_and_counts_those_past_the_cap() 
     started.clear()
     # a slot for every send: none is past the cap however late the loop runs
     assert asyncio.run(open_loop(10, 1000.0, 10, fast))[0] == 0 and len(started) == 10
+
+
+class _PartLog:
+    def __init__(self, rows: list[list[Any]]) -> None:
+        self.rows = rows
+        self.parameters: dict[str, Any] = {}
+
+    def query(self, sql: str, parameters: dict[str, Any]) -> Any:
+        self.parameters = parameters
+        out = _Rows([])
+        out.result_rows = self.rows
+        return out
+
+
+def test_part_rates_are_per_second_over_the_window_and_skip_tables_with_no_new_part() -> None:
+    # (table, new parts, merges, parts merged away) over a 10 s window
+    ch = _PartLog([["memory", 20, 4, 24], ["audit_log", 0, 1, 6]])
+    got = part_rates(ch, 100.0, 110.0)
+    assert got == {
+        "memory": {"new_parts_per_s": 2.0, "merges_per_s": 0.4, "parts_merged_per_s": 2.4}
+    }
+    # the window is sent in microseconds, the unit of event_time_microseconds
+    assert ch.parameters == {"a": 100_000_000, "b": 110_000_000}
+
+
+def _sample(parts: dict[str, tuple[int, int]], merges: dict[str, int]) -> dict[str, Any]:
+    return {
+        "parts": {t: {"max_in_partition": m, "active": a} for t, (m, a) in parts.items()},
+        "merges": merges,
+    }
+
+
+def test_the_backlog_keeps_the_peak_of_every_sample_and_the_parts_before_and_after() -> None:
+    before = _sample({"memory": (3, 5)}, {})
+    samples = [
+        _sample({"memory": (9, 14)}, {"memory": 2}),
+        _sample({"memory": (12, 18), "audit_log": (4, 4)}, {"memory": 1, "audit_log": 3}),
+    ]
+    after = _sample({"memory": (4, 6), "audit_log": (1, 1)}, {})
+    got = backlog(before, samples, after)
+    # the peak is a sample's, not the end state's
+    assert got["memory"] == {
+        "active_before": 5,
+        "active_after": 6,
+        "max_in_partition": 12,
+        "max_merges": 2,
+    }
+    # a table the run created starts at no part
+    assert got["audit_log"] == {
+        "active_before": 0,
+        "active_after": 1,
+        "max_in_partition": 4,
+        "max_merges": 3,
+    }
+    # no sample: the end state is the peak, and no merge was seen
+    assert backlog(before, [], after)["memory"]["max_in_partition"] == 4
+    assert backlog(before, [], after)["memory"]["max_merges"] == 0

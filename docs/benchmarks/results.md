@@ -1380,6 +1380,23 @@ The refusals were the host's limits, all 503s: `PROJECTION_BEHIND`, `ADMISSION_C
 and `OVERLOADED`. A rate of 1,500 a second would only raise the writes not sent at the
 cap, and was not run.
 
+The same open loop at 16 writes a second over 1, 4 and 16 single-worker processes, plus
+one workers process, two minutes each on fresh stores, with a 30-second settle after the
+writes, measured each `loom` table from `system.part_log` and `system.parts` (ClickHouse
+26.11, one node; Postgres authority). The 1- and 4-process runs served all 16 a second
+(p50 362 and 693 ms); the 16-process run saturated the shared host (load 73 on 32 cores)
+and served 7.4. New parts a second against parts merged away a second:
+
+| Processes | `memory`    | `memory_embeddings` | `audit_log`   | `agent_events` | Most active parts in a partition |
+| --------- | ----------- | ------------------- | ------------- | -------------- | -------------------------------- |
+| 1         | 1.83 / 2.14 | 1.75 / 2.05         | 14.66 / 20.67 | 6.93 / 8.28    | 20                               |
+| 4         | 2.95 / 3.53 | 2.94 / 3.49         | 15.15 / 22.59 | 11.95 / 15.18  | 10                               |
+| 16        | 1.33 / 1.59 | 1.32 / 1.59         | 7.42 / 9.65   | 5.91 / 7.67    | 10                               |
+
+Merges outpaced new parts on every table in every run, and in runs at 8 and 64 writes a
+second, which the host's load also cut short; the decision is in
+[publication](../architecture/storage-authority.md#publication).
+
 **Extrapolated, and the ceiling hit first.** Each figure grows linearly with what it
 reads:
 
@@ -1416,6 +1433,7 @@ $B --env .env.pg erase --base-url <server> --user <org>/<user> --org <org> --out
 $B --env .env.pg pg --dead-fraction 0.2 --out <run>-pg-dead.json   # then vacuum with dead rows
 $B --env .env.pg optimize --base-url <server> --shape single --out <run>-optimize.json
 $B --env .env.pg fleet --base-url <server>,<server> --rate 15 --seconds 40 --out <run>-fleet.json
+$B --env .env.pg fleet --base-url <server>,... --rate 16 --seconds 120 --settle 30 --org <fresh org> --out <run>-fleet.json
 $B authority --to clickhouse                # then measure and erase without --env .env.pg
 ```
 

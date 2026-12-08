@@ -467,6 +467,22 @@ month of `created_at` written, at the default, whatever the write rate; a flush'
 retirement of old vectors (`OLD_VECTORS`) and a refused flush sent again commit by
 commit add their own.
 
+Measured, so that per-process flushes stay: 16 `memory.set` a second, open loop, over 1,
+4 and 16 serving processes for two minutes each, on small data with one ClickHouse node
+and one Postgres (`bench/scale_load.py fleet`;
+[results](../benchmarks/results.md#memory-at-scale)). `loom.memory` took 1.8, 3.0 and
+1.3 new parts a second, well under the 4 a process the pace allows, since a flush
+carries every commit queued since the last. On every table ClickHouse merged away more
+parts a second than it made, no partition held more than 20 active parts
+(`parts_to_delay_insert` is 1,000) and at most 2 merges ran at once; so it did in the
+runs at 8 and 64 writes a second. The 16-process runs saturated the host and served 7.4
+writes a second of 16, so they bound the trend rather than measure 16 processes at full
+rate. One leased publisher loop per cell would replace these flushes only if a table's
+new parts a second grew with the process count past the parts merged away a second; no
+run came near it. The tables that do take about a part per write are written on the
+request path, not by the flush: `audit_log` and `agent_events` ([batched
+inserts](clickhouse.md#batched-inserts)).
+
 The search document is built, and its vector computed, by the writer before its commit,
 as on the ClickHouse authority; until its flush it is held in the writer's process, and
 Postgres stores no vector. A process that stops before its flush loses the document, not
