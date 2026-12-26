@@ -131,9 +131,10 @@ def detach_sql(table: str, name: str, how: str) -> str:
     return f"ALTER TABLE loom.{table} DETACH PARTITION loom.{name} {how}"
 
 
-async def existing(table: str) -> Partitions:
-    """The Postgres clock and the tables of `table`'s partitions."""
-    row = await pg.fetchrow(
+async def existing(table: str, conn: Any = None) -> Partitions:
+    """The Postgres clock and the tables of `table`'s partitions, read on `conn` (None: a
+    pooled session)."""
+    row = await (pg if conn is None else conn).fetchrow(
         "SELECT now() AS now, "
         "ARRAY(SELECT relname::text FROM pg_class WHERE relnamespace = 'loom'::regnamespace "
         "AND relkind = 'r' AND relname ~ $1) AS tables, "

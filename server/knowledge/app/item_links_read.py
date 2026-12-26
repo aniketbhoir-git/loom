@@ -414,13 +414,14 @@ async def seed_refs(
         found.setdefault(
             address,
             SeedRef(
-                *at,
-                address,
-                item[0],
-                (),
-                str(head.get("title") or ""),
-                _source_tags(tags, str(head.get("actor") or "")),
-                fenced_class(str(head.get("source_class") or "")),
+                namespace=at[0],
+                source_uri=at[1],
+                address=address,
+                shown_namespace=item[0],
+                keys=(),
+                title=str(head.get("title") or ""),
+                tags=_source_tags(tags, str(head.get("actor") or "")),
+                source_class=fenced_class(str(head.get("source_class") or "")),
             ),
         )
     seeds: dict[int | str, SeedRef] = {}
@@ -435,14 +436,14 @@ async def _row_seed(org: str, row: DocumentRow, namespace: str) -> SeedRef:
     address its node shows (a mirrored copy's without its suffix)."""
     address = strip_mirror(row.source_uri, row.tags)
     ref = SeedRef(
-        row.namespace,
-        row.source_uri,
-        address,
-        namespace,
-        (),
-        row.title,
-        _source_tags(row.tags, row.actor),
-        fenced_class(row.source_class),
+        namespace=row.namespace,
+        source_uri=row.source_uri,
+        address=address,
+        shown_namespace=namespace,
+        keys=(),
+        title=row.title,
+        tags=_source_tags(row.tags, row.actor),
+        source_class=fenced_class(row.source_class),
     )
     (keyed,) = await with_keys(org, [ref])
     return keyed
@@ -786,13 +787,13 @@ def _found(
         if (owner := _alias_owner(alias)) is not None:
             copies.append(seen[owner])
     return Resolved(
-        strip_mirror(uri, tags),
-        ns,
-        _shown(scope, ns, uri, tags),
-        uri,
-        "live" if _live(pick) else "gone",
-        str(pick.get("title") or ""),
-        _source_tags(tags, str(pick.get("actor") or "")),
+        address=strip_mirror(uri, tags),
+        namespace=ns,
+        shown_namespace=_shown(scope, ns, uri, tags),
+        source_uri=uri,
+        state="live" if _live(pick) else "gone",
+        title=str(pick.get("title") or ""),
+        tags=_source_tags(tags, str(pick.get("actor") or "")),
         revision=int(pick.get("revision") or 0),
         source_class=fenced_class(str(pick.get("source_class") or "")),
         moved_from=end.address if moved else None,
@@ -2301,23 +2302,30 @@ async def expand(
     """Each hit's readable links at depth 1 as a search answer serves them, aligned with
     `hits`: the first `limit` in served order over what the read gathered, and a cut
     with the fetch that reads the rest. A hit follows its shown namespace's `follows`,
-    and one shown in a namespace that has none is not expanded. The read stops past
-    `max(limit, knowledge_links_hub_degree)` links, so for an item with at most that many
-    they are the first page `knowledge.get` serves, and a busier item reads pages of that
-    many rows plus one until it holds more. As `knowledge.get`, it sets no cap on its
-    pages: rows the reader may not read fill no seed, and a cap would cut off just the
-    items whose rows are out of reach. One paged end read serves the items of every hit,
-    a second only items sharing a key with one already read or following other
-    relations. No row stored under a derived rule's name of a hit's namespace is read
-    (`RelationIndex.derived_names`). Hits of one item share its expansion; a hit placed
-    nowhere, or whose address no link can name, has none. The entity ends of every hit
-    resolve in one `entity_read.resolve_links` call, as the hit's item mentions each
-    (`_with_entities`). The answer retains the proof of every mirrored copy the
-    expansion rests on: each seed's and those its served links rest on (`_admitted`)."""
-    placed, seen = await _placed(scope, hits)
+    and one shown in a namespace that has none is neither placed nor expanded. The read
+    stops past `max(limit, knowledge_links_hub_degree)` links, so for an item with at
+    most that many they are the first page `knowledge.get` serves, and a busier item
+    reads pages of that many rows plus one until it holds more. As `knowledge.get`, it
+    sets no cap on its pages: rows the reader may not read fill no seed, and a cap would
+    cut off just the items whose rows are out of reach. One paged end read serves the
+    items of every hit, a second only items sharing a key with one already read or
+    following other relations. No row stored under a derived rule's name of a hit's
+    namespace is read (`RelationIndex.derived_names`). Hits of one item share its
+    expansion; a hit placed nowhere, or whose address no link can name, has none. The
+    entity ends of every hit resolve in one `entity_read.resolve_links` call, as the
+    hit's item mentions each (`_with_entities`). The answer retains the proof of every
+    mirrored copy the expansion rests on: each seed's and those its served links rest
+    on (`_admitted`)."""
+    followed = [i for i, hit in enumerate(hits) if hit.namespace in follows]
+    if not followed:
+        return [_UNEXPANDED] * len(hits)
+    placed: list[Address | None] = [None] * len(hits)
+    found, seen = await _placed(scope, [hits[i] for i in followed])
+    for i, at in zip(followed, found, strict=True):
+        placed[i] = at
     shown: dict[Address, HitAt] = {}
     for at, hit in zip(placed, hits, strict=True):
-        if at is not None and hit.namespace in follows:
+        if at is not None:
             shown.setdefault(at, hit)
     refs = [SeedRef(*at, hit.source_uri, hit.namespace, ()) for at, hit in shown.items()]
     seeds = {_at(ref): ref for ref in await with_keys(scope.org, refs) if ref.keys}

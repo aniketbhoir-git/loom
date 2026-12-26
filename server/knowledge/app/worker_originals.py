@@ -204,7 +204,7 @@ async def _placed(
     if retention_governed(src) and await turns.kept_by_controls(
         turn,
         checked.date,
-        holds_copy=functools.partial(turns.holds_copy, src, home, uri, input.moved_from),
+        copy_held=functools.partial(turns.holds_copy, src, home, uri, input.moved_from),
     ):
         await turns.admitted(turn, uri)
         return Answer(status="unchanged", source_uri=uri, format=fmt)

@@ -24,6 +24,7 @@ from server.assistant.api.models import (
     AssistantNotChecked,
     ChartDropped,
     MessageSpeaker,
+    ScreenWithheld,
 )
 from server.assistant.domain.limits import MAX_CHAT_MESSAGES, MAX_MESSAGE_CHARS, MAX_NAME_CHARS
 from server.assistant.domain.steps import LABEL_MAX, Phase
@@ -193,6 +194,9 @@ class ChatCompletionAnswer(AnswerChecks, _ChatHead):
     charts_dropped: list[ChartDropped]
     usage: ChatUsage
     completion: AssistantCompletion
+    # Why the outbound screen withheld the answer (`AssistantAskOutput.screen_withheld`);
+    # only when it did.
+    screen_withheld: ScreenWithheld = Field(default="", exclude_if=operator.not_)
     # The `loom` keys this build does not read, each as `loom.<key>`; only when any.
     ignored_args: list[str] = Field(default_factory=list, exclude_if=operator.not_)
 
@@ -244,6 +248,9 @@ class DoneEvent(_Event):
 
     object: Literal["loom.done"]
     completion: AssistantCompletion
+    # Why the outbound screen withheld the answer (`AssistantAskOutput.screen_withheld`);
+    # only when it did.
+    screen_withheld: ScreenWithheld = Field(default="", exclude_if=operator.not_)
     # The `loom` keys this build does not read, each as `loom.<key>`; only when any.
     ignored_args: list[str] = Field(default_factory=list, exclude_if=operator.not_)
 

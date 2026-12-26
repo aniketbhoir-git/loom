@@ -1477,7 +1477,12 @@ def heads(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
     now: dict[str, int] = {}
 
     async def read(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
-        return {k: {"version": now[k[-1]], "status": "active"} for k in keys if k[-1] in now}
+        # A real head carries its label columns: an unlabelled row's, here.
+        return {
+            k: {"version": now[k[-1]], "status": "active", "label_set_id": 0, "reach_removed": []}
+            for k in keys
+            if k[-1] in now
+        }
 
     async def mine(org: str) -> Any:
         return SimpleNamespace(namespaces=[NS])

@@ -154,7 +154,8 @@ def list_form(
         section = lists.get(path) or beside.get(path)
         if fields and section is not None:
             sent = _projected(items, named | PROJECTION_ALWAYS[section])
-        tabled = table and path not in beside
+        # `shaped` makes a table of the op's hit lists alone (`tabulate_items`).
+        tabled = table and path in lists
         if not (tabled and sent and all(isinstance(item, dict) for item in sent)):
             return None, items if whole_hits else sent
         cells = _table(sent)

@@ -38,13 +38,14 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 
 from server.core import readiness
+from server.core.background import detached_task
 from server.core.errors import caller_text
 from server.core.ttl_cache import TtlCache
 from server.llm import customer
 from server.memory.store import calibration as calibration_store
 from server.memory.store import pg_calibration
 from server.memory.store.rows import next_version
-from server.observability import degradations
+from server.observability import degradations, roots
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -830,7 +831,11 @@ async def refresh_shared() -> None:
         if _calibration is None or (readable and _calibration_source == "probe"):
             # A replica whose boot probe failed retries; one that probed while
             # the table was unreadable publishes once it can.
-            c = _calibration or await calibrate_embedder()
+            c = _calibration
+            if c is None:
+                # The probe's model calls belong to no request: a trace root of their own.
+                with roots.background("embedder_calibration"):
+                    c = await calibrate_embedder()
             published = c is not None and readable and await publish_calibration(c)
             set_calibration(c, source="shared" if published else "probe")
     except Exception as e:  # noqa: BLE001 — a refresh tick keeps the current calibration
@@ -860,9 +865,9 @@ def start_refresh_loop() -> asyncio.Task[None]:
 
     from server.core.retirement import get_gate
 
-    _refresh_task = get_gate().track(
-        asyncio.get_running_loop().create_task(_loop(), name="loom-calibration-refresh")
-    )
+    # The loop belongs to the process: started at boot or by an op, it must not hold the
+    # boot probe's or the op's span as the parent of every span it opens.
+    _refresh_task = get_gate().track(detached_task(_loop(), name="loom-calibration-refresh"))
     return _refresh_task
 
 

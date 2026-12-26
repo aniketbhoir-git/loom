@@ -362,8 +362,8 @@ class Measure:
     says the measure writes non-ASCII text as escapes (MCP's `units.reply_chars`) rather
     than as itself (HTTP's compact JSON), which sets the length of an item and a text.
     `fenced` says the reply's structured content is sent fenced (MCP to a client whose
-    model reads it, `lean_results.fence_structured`), so an item is measured fenced as
-    `whole` measures the reply."""
+    model reads it, `lean_results.fence_structured`), so a list's item is measured fenced
+    as `whole` measures it in the reply (`entries`)."""
 
     whole: Callable[[dict[str, Any]], int]
     ascii: bool
@@ -375,11 +375,11 @@ class Measure:
     fenced: bool = False
 
     def item(self, value: Any) -> int:
-        """`value` as one more entry of a list: its JSON and a separator, with the text of
-        an item that names an untrusted class fenced when `fenced`
-        (`prompt_fence.fence_untrusted`). A fence is as long under any nonce. An entry
-        whose class its container names is measured unfenced: the fit's last check is
-        `whole`, which fences it."""
+        """`value` measured alone: its JSON and a separator, fenced when `fenced` as a value
+        held under no key (`prompt_fence.fence_untrusted`). It measures what is no item of
+        a fitted list: a call's arguments, a field with its name, a list whole. A fence is
+        as long under any nonce. An item of a list is measured by `entries`, under the
+        list's key."""
         if self.fenced:
             value, _ = prompt_fence.fence_untrusted(value, prompt_fence.new_nonce())
         return self._sent(value)
@@ -387,20 +387,25 @@ class Measure:
     def entries(self, path: str, items: list[Any]) -> list[int]:
         """Each of `items`, the list at `path`, as one more entry of it as it is sent
         (`form`), the first with what the list sends once while it keeps an item. When
-        `fenced`, a table's rows are fenced with its columns and constants, as the items
-        they stand for (`prompt_fence.fence_untrusted`), and each part measured apart."""
-        if self.form is None:
-            return [self.item(item) for item in items]
-        head, forms = self.form(path, items)
-        measure = self.item
-        if self.fenced and head is not None:
-            table, _ = prompt_fence.fence_untrusted(
-                {**head, "rows": forms}, prompt_fence.new_nonce()
-            )
-            head, forms, measure = {key: table[key] for key in head}, table["rows"], self._sent
-        sizes = [measure(sent) for sent in forms]
+        `fenced`, the list is fenced once, as the reply holds it
+        (`prompt_fence.fence_untrusted`): under its own key, the last of `path`, by which
+        the fence reads the fields of its records, or, for a table, its rows with its
+        columns and constants, as the items they stand for, each part measured apart. An
+        item then measures what `whole` counts for it, except one that takes its class
+        from a record above the list, which is measured unfenced: the fit's last check is
+        `whole`, which fences it."""
+        head, forms = (None, items) if self.form is None else self.form(path, items)
+        if self.fenced:
+            nonce = prompt_fence.new_nonce()
+            if head is None:
+                key = path.rpartition(".")[2]
+                forms = prompt_fence.fence_untrusted({key: forms}, nonce)[0][key]
+            else:
+                table, _ = prompt_fence.fence_untrusted({**head, "rows": forms}, nonce)
+                head, forms = {name: table[name] for name in head}, table["rows"]
+        sizes = [self._sent(sent) for sent in forms]
         if sizes and head is not None:
-            sizes[0] += measure(head)
+            sizes[0] += self._sent(head)
         return sizes
 
     def entry(self, path: str, item: Any) -> int:
@@ -1144,10 +1149,11 @@ def _riding_sizes(fit: _Fit, lists: list[tuple[str, list[Any]]]) -> dict[int, in
     paired_lists = _paired_lists(fit.payload, fit.shape)
     end = 0
     for path, items in lists:
-        for of, _, held in paired_lists:
+        for of, paired_list, held in paired_lists:
             if of == path:
-                for i, entry in enumerate(held[: len(items)], start=end):
-                    sizes[i] = sizes.get(i, 0) + fit.measure.item(entry)
+                riding = fit.measure.entries(paired_list, held[: len(items)])
+                for i, size in enumerate(riding, start=end):
+                    sizes[i] = sizes.get(i, 0) + size
         end += len(items)
         fields = [(f, value_at(fit.payload, f)) for f in derived_of(fit.shape, (path,))]
         size = sum(fit.measure.item({f: v}) for f, v in fields if v is not None)

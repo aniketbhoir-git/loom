@@ -19,7 +19,14 @@ from server.memory.api.models_procedure import (
     ProcedureReviseInput,
     ProcedureReviseOutput,
 )
-from server.memory.app.procedure import _load_procedure_value, _procedure_memory_key
+from server.memory.app.procedure import (
+    _agent_of,
+    _load_procedure_value,
+    _procedure_memory_key,
+    _run_counts,
+    _write_back_class,
+    rejected_revisions,
+)
 from server.memory.domain.procedural_contract import PROCEDURAL_TYPE
 from server.memory.store.pg_memory import AdmissionContendedError, ContendedBeforeCommitError
 
@@ -227,14 +234,17 @@ async def _rmw_procedure(
     mutate: Callable[[dict[str, Any]], dict[str, Any]],
     attempts: int = 6,
     trace: str = "",
-) -> tuple[int, dict[str, Any]]:
+) -> tuple[int, str]:
     """Read-modify-write a procedure row under optimistic concurrency.
 
     loom.memory is a ReplacingMergeTree, so a just-written version is not
     always visible to the next read (read-your-writes lag) and two writers can
     race. We read the row + its content hash, apply `mutate`, and write back
     with `if_match_sha256`; a stale read makes the precondition fail, and we
-    re-read and retry with backoff until it converges. Returns (version, value).
+    re-read and retry with backoff until it converges. Returns the version written
+    and the class the row it was written over is read by, which the answer names
+    beside the text `mutate` read from that row. The write declares that class where
+    a request may (`_write_back_class`), so the version it writes is read by it too.
     A write that loses every attempt raises the retryable 503 `ADMISSION_CONTENDED`.
     Under the Postgres memory authority a write that gives up before its commit raises
     the same, at once; a contention raised after the commit is raised as it came.
@@ -251,7 +261,7 @@ async def _rmw_procedure(
 
     last: Exception | None = None
     for attempt in range(attempts):
-        value, sha, stored = await _load_procedure_value(
+        value, sha, stored, source_class = await _load_procedure_value(
             org,
             namespace,
             agent,
@@ -273,11 +283,12 @@ async def _rmw_procedure(
             memory_type=PROCEDURAL_TYPE,
             tags=["procedure", *list(new_value.get("tags", []))],
             if_match_sha256=sha,
+            source_class=_write_back_class(source_class),
         ).model_copy(update=stored)
         write._trace = trace
         try:
             result = await handle_memory_set(write)
-            return int(result.version), new_value
+            return int(result.version), source_class
         except ContendedBeforeCommitError as e:
             # It stored no version and neither caller writes before this helper, so the
             # same call can be sent again. No further attempt here: the rounds and the
@@ -310,15 +321,13 @@ def _fold_agent_stats(value: dict[str, Any], agents_ok: list[tuple[str, bool]]) 
     if not isinstance(by_agent, dict):
         by_agent = {}
     for agent, ok in agents_ok:
-        a = (agent or "").strip()
-        if not a or a in ("*", "-"):
+        a = _agent_of(agent)
+        if a is None:
             continue
         if a not in by_agent and len(by_agent) >= MAX_AGENTS_TRACKED:
             continue
-        cur = by_agent.get(a) or {"total": 0, "ok": 0}
-        cur["total"] = int(cur.get("total", 0)) + 1
-        cur["ok"] = int(cur.get("ok", 0)) + (1 if ok else 0)
-        by_agent[a] = cur
+        cur = _run_counts(by_agent.get(a))
+        by_agent[a] = {"total": cur["total"] + 1, "ok": cur["ok"] + (1 if ok else 0)}
     value["run_stats_by_agent"] = by_agent
 
 
@@ -339,7 +348,7 @@ def _fold_runs_into_value(value: dict[str, Any], traces: list[Any]) -> dict[str,
         if isinstance(raw_graph, dict)
         else steps_to_graph(list(value.get("steps", [])))
     )
-    stats = RunStats.model_validate(value.get("run_stats") or {})
+    stats = RunStats.model_validate(_run_counts(value.get("run_stats")))
     runs = [RunTrace.model_validate(r) for r in (value.get("runs") or []) if isinstance(r, dict)]
     for t in traces:
         graph, stats, runs = merge_run(graph, stats, runs, t)
@@ -367,14 +376,16 @@ async def _evolve_ledger(
     by_revision: dict[int, tuple[int, int]] | None = None
     cost_by_revision: dict[int, dict[str, float]] | None = None
     cost_pool: list[int] | None = None
-    probe, _, _ = await _load_procedure_value(
-        input.org,
-        input.namespace,
-        input.agent,
-        input.user_id,
-        input.session_id,
-        input.memory_key,
-    )
+    probe = (
+        await _load_procedure_value(
+            input.org,
+            input.namespace,
+            input.agent,
+            input.user_id,
+            input.session_id,
+            input.memory_key,
+        )
+    ).value
     pending = await procedure_ledger.unfolded(
         org=input.org,
         namespace=input.namespace,
@@ -468,9 +479,10 @@ def _record_evolve_metric(out: dict[str, Any]) -> None:
 
 
 def _evolve_output(
-    input: ProcedureEvolveInput, version: int, out: dict[str, Any]
+    input: ProcedureEvolveInput, version: int, out: dict[str, Any], source_class: str
 ) -> ProcedureEvolveOutput:
     return ProcedureEvolveOutput(
+        source_class=source_class,
         memory_key=input.memory_key,
         version=version,
         revision=int(out["revision"]),
@@ -544,7 +556,7 @@ async def handle_procedure_evolve(input: ProcedureEvolveInput) -> ProcedureEvolv
             if isinstance(raw_graph, dict)
             else steps_to_graph(list(value.get("steps", [])))
         )
-        stats = RunStats.model_validate(value.get("run_stats") or {})
+        stats = RunStats.model_validate(_run_counts(value.get("run_stats")))
         evolved, changed = evolve_graph(graph, stats, min_runs=input.min_runs)
         limit = (
             int(input.strike_limit)
@@ -582,7 +594,7 @@ async def handle_procedure_evolve(input: ProcedureEvolveInput) -> ProcedureEvolv
         out["run_stats"] = stats.model_dump()
         return value
 
-    version, _ = await _rmw_procedure(
+    version, source_class = await _rmw_procedure(
         input.org,
         input.namespace,
         input.agent,
@@ -592,7 +604,7 @@ async def handle_procedure_evolve(input: ProcedureEvolveInput) -> ProcedureEvolv
         mutate,
     )
     _record_evolve_metric(out)
-    return _evolve_output(input, version, out)
+    return _evolve_output(input, version, out, source_class)
 
 
 async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureReviseOutput:
@@ -635,16 +647,13 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
             and graph_digest(ProcedureGraph.model_validate(pend.get("graph") or {})) == digest
             else None
         )
-        for r in value.get("rejected") or []:
-            if (
-                isinstance(r, dict)
-                and r.get("digest") == digest
-                and not input.force
-                and withdrawing is None
-            ):
+        for r in rejected_revisions(value):
+            if r.get("digest") == digest and not input.force and withdrawing is None:
+                # The refusal names the entry by the fields Loom wrote there alone.
+                at = f" at revision {r['revision']}" if "revision" in r else ""
                 raise ValidationError(
-                    f"this topology was rejected at revision {r.get('revision')} "
-                    f"(success {r.get('before')} -> {r.get('after')}); pass force=true to retry"
+                    f"this topology was rejected{at} "
+                    f"(success {r['before']} -> {r['after']}); pass force=true to retry"
                 )
         current = ProcedureGraph.model_validate(value.get("graph") or {})
         if graph_digest(current) == digest:
@@ -696,7 +705,7 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
         out["steps"] = list(value["steps"])
         return value
 
-    version, _ = await _rmw_procedure(
+    version, source_class = await _rmw_procedure(
         input.org,
         input.namespace,
         input.agent,
@@ -714,6 +723,7 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
         digest=digest,
         steps=list(out["steps"]),
         outcome=out["outcome"],
+        source_class=source_class,
     )
 
 
@@ -788,7 +798,9 @@ async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutpu
     revision, pending edit and rejection is reset, because a procedure proven
     by other agents in another namespace is unproven here — exactly what the
     per-agent record and the `authored` status will then say. Lineage is kept
-    in `forked_from`. A source with a default label is refused
+    in `forked_from`. The copy declares the class its source's row is read by where
+    a request may (`_write_back_class`), so the text it copies is read by it there
+    too. A source with a default label is refused
     (`namespace_labels.refuse_labelled_source`): the copy would carry no label."""
     from server.auth import namespace_labels
     from server.memory.app.write import handle_memory_set
@@ -805,7 +817,7 @@ async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutpu
         from_org, input.from_namespace, input.namespace, destination_org=input.org
     )
 
-    source, _, _ = await _load_procedure_value(
+    read = await _load_procedure_value(
         from_org,
         input.from_namespace,
         "*",
@@ -813,6 +825,7 @@ async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutpu
         "-",
         input.memory_key,
     )
+    source = read.value
     name = (input.new_name or str(source.get("name") or "")).strip()
     if not name:
         raise ValidationError("source procedure has no name; pass new_name")
@@ -850,7 +863,7 @@ async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutpu
         "revision": int(source.get("revision", 1) or 1),
         "digest": graph_digest(src_graph),
         "template": bool(source.get("template", False)),
-        "run_stats": dict(source.get("run_stats") or {}),
+        "run_stats": _run_counts(source.get("run_stats")),
         "by": caller,
         "reason": input.reason,
         "ts": _now_iso(),
@@ -879,6 +892,7 @@ async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutpu
             value=value,
             memory_type=PROCEDURAL_TYPE,
             tags=["procedure", *value["tags"]],
+            source_class=_write_back_class(read.source_class),
         )
     )
     return ProcedureForkOutput(
@@ -887,4 +901,5 @@ async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutpu
         name=name,
         steps=list(value["steps"]),
         forked_from=forked_from,
+        source_class=read.source_class,
     )

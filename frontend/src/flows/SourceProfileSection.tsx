@@ -35,6 +35,7 @@ import { ProfileRuleList } from "./ProfileRuleList";
 export const PROFILE_PREVIEWING = "Previewing up to 200 items…";
 export const PROFILE_UNSERVED = "This server does not run source profiles yet.";
 export const PROFILE_UNREAD = "This source's stored link profile could not be read.";
+export const PROFILE_READ_AGAIN = "Read again";
 
 /** The part of a source's inspect answer the section reads; without its `kind` the section
  *  leaves out the rule keys only some kinds hold. */
@@ -356,10 +357,18 @@ function fieldClassChoices(defined: readonly string[] | null | undefined, ...pro
 
 /**
  * A source's link profile, for a namespace admin: the edge switches and a list per rule
- * key, edited as a copy of the stored profile the dialog's inspect answer holds. "Dry
- * run" previews the keys that differ from it; "Apply" writes exactly the body the last
- * successful dry run previewed, and the profile is read again after it. The Extractors
- * list offers each of `extractorDefaults` the profile does not name.
+ * key, edited as a copy of the stored profile the dialog's inspect answer holds, and of a
+ * later answer whose profile differs. "Dry run" previews the keys that differ from it;
+ * "Apply" writes exactly the body the last successful dry run previewed, and the profile
+ * is read again after it, with no edit and no dry run until that read lands or the dialog
+ * passes a later profile: the read replaces the profile edited, and an edit of the one
+ * read before the apply would be lost. A read that lands replaces the profile edited only
+ * when its profile differs, so an edit of the same profile, made once a dialog answer
+ * settled the read, is kept. A read that fails is said under the editor, beside what the
+ * apply answered, with a button that reads it again: a dry run against the profile read
+ * before the apply would leave out a change that reverts the apply. A read that fails
+ * once a dialog answer settled it is not said. The Extractors list offers each of
+ * `extractorDefaults` the profile does not name.
  */
 export function SourceProfileSection({
   org,
@@ -390,10 +399,46 @@ export function SourceProfileSection({
   // The schemes input's text as typed; the draft holds its lines.
   const [schemes, setSchemes] = useState(schemesText(detail.profile));
   const [applies, setApplies] = useState(0);
+  // The last apply whose read settled, by landing or by a dialog answer adopted: behind
+  // `applies` while that read is pending or failed.
+  const [readFor, setReadFor] = useState(0);
+  // The reads asked again after one failed.
+  const [rereads, setRereads] = useState(0);
+  // The apply's read that landed, adopted below as a dialog answer is.
+  const [landed, setLanded] = useState<ProfileDetail | null>(null);
   const [busy, setBusy] = useState<"dry" | "apply" | null>(null);
   const [previewed, setPreviewed] = useState<{ body: string; preview: ProfilePreview } | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [applied, setApplied] = useState<ProfileAnswer | null>(null);
+  // The dialog's profile last adopted: a later answer whose profile differs from it and
+  // from the one edited replaces the one edited.
+  const givenText = canonicalJson(detail.profile ?? null);
+  const [given, setGiven] = useState(givenText);
+  // Edit `profile` in place of the one edited: what a dry run previewed or refused was of
+  // the edits it drops.
+  const editAnew = (profile: SourceProfile | undefined) => {
+    setDraft(profile ?? {});
+    setSchemes(schemesText(profile));
+    setPreviewed(null);
+    setError(null);
+  };
+  if (givenText !== given) {
+    setGiven(givenText);
+    if (givenText !== canonicalJson(read.profile ?? null)) {
+      setRead(detail);
+      editAnew(detail.profile);
+      // A stored profile read by the dialog settles a pending or failed apply's read.
+      setReadFor(applies);
+      setReadError(null);
+    }
+  }
+  if (landed !== null) {
+    setLanded(null);
+    setRead(landed);
+    // The profile edited may be the same one, a dialog answer adopted while the read was
+    // pending: its edits are kept.
+    if (canonicalJson(landed.profile ?? null) !== canonicalJson(read.profile ?? null)) editAnew(landed.profile);
+  }
 
   useAbortableEffect(
     async (signal, live) => {
@@ -402,18 +447,16 @@ export function SourceProfileSection({
       try {
         const fresh = await inspectKnowledgeSource({ org, namespace }, name, { signal });
         if (!live()) return;
-        setRead(fresh);
-        setDraft(fresh.profile ?? {});
-        setSchemes(schemesText(fresh.profile));
+        setLanded(fresh);
+        setReadFor(applies);
         setReadError(null);
       } catch (e) {
         if (live()) setReadError(e);
       }
     },
-    [org, namespace, name, applies],
+    [org, namespace, name, applies, rereads],
   );
 
-  if (readError) return <Alert role="alert" state="danger" text={humanizeError(readError, { read: true })} />;
   const loaded = read.profile;
   if (!loaded) {
     // A server that answers no profile, or one that could not read the stored one.
@@ -424,6 +467,12 @@ export function SourceProfileSection({
   const body = changedKeys(loaded, draft);
   const bodyText = canonicalJson(body);
   const differs = Object.keys(body).length > 0;
+  // A dry run compares with the stored profile, and the read replaces the profile edited:
+  // neither while the apply's read is pending or failed.
+  const rereading = readFor !== applies;
+  const locked = busy !== null || rereading;
+  // A failure of a read a dialog answer settled since says nothing of the profile edited.
+  const unread = rereading ? readError : null;
   const refusals = rowRefusals(error);
   const edit = (next: SourceProfile) => {
     setDraft(next);
@@ -453,6 +502,9 @@ export function SourceProfileSection({
       const answer = await setSourceProfile({ org, namespace }, name, body);
       setApplied(answer);
       setPreviewed(null);
+      // Drop a failure of an earlier read that a dialog answer settled, so the read this
+      // apply starts is the only one shown.
+      setReadError(null);
       setApplies((n) => n + 1);
       if (answer.changed) onApplied?.();
     } catch (e) {
@@ -478,7 +530,7 @@ export function SourceProfileSection({
             <Switch
               label={s.label}
               checked={draft[s.key] === true}
-              disabled={busy !== null}
+              disabled={locked}
               onCheckedChange={(on) => edit({ ...draft, [s.key]: on === true })}
               aria-describedby={`${headingId}-${s.key}`}
             />
@@ -507,7 +559,7 @@ export function SourceProfileSection({
             rules={rules}
             onChange={(next) => edit(withRules(draft, kind, next))}
             refusals={refusals.get(kind.key)}
-            disabled={busy !== null}
+            disabled={locked}
             presets={kind.presets?.(rules, extractorDefaults ?? undefined)}
             fieldClasses={kind.key === "facets" ? fieldClassChoices(fieldClasses, loaded, draft) : undefined}
           />
@@ -520,7 +572,7 @@ export function SourceProfileSection({
             label="Unresolvable schemes"
             rows={3}
             value={schemes}
-            disabled={busy !== null}
+            disabled={locked}
             onChange={(v) => {
               setSchemes(v);
               edit({ ...draft, [SCHEMES]: schemesOf(v) });
@@ -562,8 +614,24 @@ export function SourceProfileSection({
             : "Nothing changed: the profile sent equals the stored one."}
         </p>
       )}
+      {unread !== null && (
+        <div className="space-y-2">
+          <Alert role="alert" state="danger" text={humanizeError(unread, { read: true })} />
+          <Button
+            type="secondary"
+            htmlType="button"
+            disabled={busy !== null}
+            onClick={() => {
+              setReadError(null);
+              setRereads((n) => n + 1);
+            }}
+          >
+            {PROFILE_READ_AGAIN}
+          </Button>
+        </div>
+      )}
       <div className="flex flex-wrap justify-end gap-2">
-        <Button type="secondary" htmlType="button" disabled={!differs || busy !== null} onClick={() => void dryRun()}>
+        <Button type="secondary" htmlType="button" disabled={!differs || locked} onClick={() => void dryRun()}>
           Dry run
         </Button>
         <Button

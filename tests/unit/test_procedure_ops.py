@@ -61,7 +61,7 @@ def _stub_search_and_bulk(
         assert scope is _SCOPE
         hidden = high if exclude_high_sensitivity else frozenset()
         return [
-            NS(memory_key=k, value=rows[k], expires_at=None)
+            NS(memory_key=k, value=rows[k], expires_at=None, source_class="asserted")
             for k in keys
             if k in rows and k not in hidden
         ]
@@ -128,7 +128,11 @@ def test_match_sent_an_empty_user_reads_the_row_add_stored_under_the_default(
 
     async def _rows(ident: Any, keys: list[str], **_: Any) -> list[Any]:
         stored = (ident.user_id, ident.session_id) == ("-", "-")
-        return [NS(memory_key=k, value=_value("auth"), expires_at=None) for k in keys if stored]
+        return [
+            NS(memory_key=k, value=_value("auth"), expires_at=None, source_class="asserted")
+            for k in keys
+            if stored
+        ]
 
     monkeypatch.setattr("server.memory.store.get_many_by_keys", _rows)
     sent = ProcedureMatchInput(org="o", namespace="ns", situation="x", user_id="", session_id="")
@@ -178,6 +182,7 @@ def test_locate_reads_graph_and_renders_neighbourhood(monkeypatch: pytest.Monkey
             agent=inp.agent,
             user_id=inp.user_id,
             session_id=inp.session_id,
+            source_class="asserted",
         )
 
     monkeypatch.setattr("server.memory.app.handlers.handle_memory_get", _get)
@@ -219,6 +224,7 @@ def _ledger_fixture(monkeypatch: pytest.MonkeyPatch, row_value: dict[str, Any]) 
             agent=inp.agent,
             user_id=inp.user_id,
             session_id=inp.session_id,
+            source_class="asserted",
         )
 
     async def _set(inp: Any) -> Any:
@@ -1045,6 +1051,7 @@ def test_locate_reports_loop_and_attaches_failure_notes(monkeypatch: pytest.Monk
             agent=inp.agent,
             user_id=inp.user_id,
             session_id=inp.session_id,
+            source_class="asserted",
         )
 
     async def _notes(**kw: Any) -> list[dict[str, Any]]:
@@ -1157,12 +1164,19 @@ def test_list_never_reads_a_high_procedures_body(monkeypatch: pytest.MonkeyPatch
     async def _list(_inp: Any) -> Any:
         return NS(
             entries=[
-                NS(memory_key="procedure_auth", sensitivity="", tags=[], created_at=created),
+                NS(
+                    memory_key="procedure_auth",
+                    sensitivity="",
+                    tags=[],
+                    created_at=created,
+                    source_class="asserted",
+                ),
                 NS(
                     memory_key="procedure_vault",
                     sensitivity="high",
                     tags=["procedure", "prod", "sensitivity:high"],
                     created_at=created,
+                    source_class="asserted",
                 ),
             ]
         )
@@ -1186,7 +1200,14 @@ def test_list_leaves_out_an_expired_body(monkeypatch: pytest.MonkeyPatch) -> Non
 
     async def _rows(_ident: Any, keys: list[str], **_k: Any) -> list[Any]:
         past = datetime(2026, 1, 1)
-        return [NS(memory_key="procedure_old", value=_value("old"), expires_at=past)]
+        return [
+            NS(
+                memory_key="procedure_old",
+                value=_value("old"),
+                expires_at=past,
+                source_class="asserted",
+            )
+        ]
 
     async def _list(_inp: Any) -> Any:
         entry = NS(
@@ -1194,6 +1215,7 @@ def test_list_leaves_out_an_expired_body(monkeypatch: pytest.MonkeyPatch) -> Non
             sensitivity="",
             tags=["procedure", "ops"],
             created_at=datetime(2025, 9, 1),
+            source_class="asserted",
         )
         return NS(entries=[entry])
 

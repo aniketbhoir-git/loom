@@ -27,7 +27,7 @@ cannot pass the filter.
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -72,7 +72,7 @@ def refuse_combinations(input: MemorySearchInput) -> None:
         return
     if input.scope != "private":
         raise ValidationError(
-            "entity_type filters private memories; this search reads shared ones. "
+            "entity_type filters the namespace's own memories; this search reads shared ones. "
             "Leave entity_type out.",
             reason="entity_type_scope",
         )
@@ -92,6 +92,20 @@ def refuse_another_type(sent: str | None, parked: object) -> None:
         raise ValidationError(
             "entity_type cannot change between pages: send the first page's or none"
         )
+
+
+def parked(stored: object, readable: Collection[str]) -> TypeCheck | None:
+    """The `type_check` a later page answers: the one its search parked with the tail
+    (`search_pages.encode_page`), naming only the namespaces of `readable`, those the
+    reader still reads; None for a page parked without one."""
+    if not isinstance(stored, dict):
+        return None
+    check = TypeCheck.model_validate(stored)
+    return TypeCheck(
+        ranked_only=[ns for ns in check.ranked_only if ns in readable],
+        skipped=[ns for ns in check.skipped if ns in readable],
+        partial=check.partial,
+    )
 
 
 @dataclass(slots=True)

@@ -223,14 +223,15 @@ async def handle_memory_search_op(input: MemorySearchInput) -> MemorySearchOutpu
     input = input.model_copy()
     input._private_notes = input._names_replaced = input._follow_replaced = True
     input._ranks_settled = rank_reasons(input.tags)
-    # The memories the search withheld for the audience (`audience_count`), and how its
-    # fact statement ranked each namespace (`memory_vector_leg.record`).
+    # The memories the search withheld for the audience (`audience_count`), the label scope
+    # its hits are labelled from included, and how its fact statement ranked each
+    # namespace (`memory_vector_leg.record`).
     with coverage_tally.collect() as tally, vector_index_read.reporting() as vectors:
         out = await handle_memory_search(input)
-    hits = served_hits(out)
-    await hit_labels.label_memory_hits(input.org, input.namespace, hits)
-    if await serve_line.mark_ended(input.org, input.namespace, hits, op="memory.search"):
-        render_reader_block_again(out)
+        hits = served_hits(out)
+        await hit_labels.label_memory_hits(input.org, input.namespace, hits)
+        if await serve_line.mark_ended(input.org, input.namespace, hits, op="memory.search"):
+            render_reader_block_again(out)
     if out.coverage is None:  # an answer for another time carries its own
         out.coverage = _coverage(input, out, tally, vectors)
         metrics.record_coverage("memory.search", out.coverage)
@@ -314,7 +315,7 @@ def _coverage(
     leg.vector = vectors.vector_legs() or None
     empty = not out.results and not out.taken_up_results
     counted = out._settled_input is not None and settled.namespace_scope == "all_mine"
-    lost = coverage_tally.uncounted(tally) if counted else reach.audience_cut()
+    lost = tally.audience_uncounted if counted else reach.audience_cut()
     return present_coverage(
         [audience_marked(leg, lost)],
         withheld=tally.counts() | reach.withheld_counts(),

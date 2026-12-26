@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 from server.identity.app import namespace_ontology
-from server.identity.domain.ontology_layers import OntologyEntry
+from server.identity.domain.ontology_offer import OfferedType
 from server.identity.domain.type_tree import TypeEntry, build
 from server.identity.store import ontology as ontology_store
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry
@@ -508,13 +508,14 @@ async def test_the_ontology_read_cuts_a_types_description_on_a_character(
     )
     monkeypatch.setattr(ontology_store, "_default_client", lambda: ch)
     namespace_ontology._ontology_cache.clear()
-    # 160 characters of two bytes each, none split; a verb's description is unused; by
-    # kind, then name; a tombstoned entry is not read.
-    assert await namespace_ontology.load_ontology("o-cut", "n") == (
-        OntologyEntry("entity_type", "person", "a human", ""),
-        OntologyEntry("entity_type", "team", "é" * 160, ""),
-        OntologyEntry("relation_verb", "own_by", "", ""),
+    # 160 characters of two bytes each, none split; a verb is offered by name; each kind
+    # by name; a tombstoned entry is not read.
+    offerable = (await namespace_ontology.load_snapshot("o-cut", "n")).offerable
+    assert offerable.types == (
+        OfferedType("person", "a human", (), ""),
+        OfferedType("team", "é" * 160, (), ""),
     )
+    assert offerable.verbs == ("own_by",)
 
 
 @pytest.mark.asyncio

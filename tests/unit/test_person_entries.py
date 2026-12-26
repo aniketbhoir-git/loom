@@ -218,7 +218,7 @@ async def _read(w: Any, reader: str, audience: str = "", bot: str = "") -> Label
     sent = reach.Audience(kind, name=name, sent=audience)  # type: ignore[arg-type]
     with reach.bound(reach.Reach(org=ORG, audience=sent)):
         scope = await namespace_labels._with_shadows(ORG, LabelScope(targets=("c",)))
-        w.uncounted = reach.audience_uncounted()
+        w.uncounted = scope.uncounted
     return scope
 
 

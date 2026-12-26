@@ -100,12 +100,11 @@ from server.knowledge.app.source_search_proofs import SearchProofs
 from server.knowledge.domain import exact_keys, mark_notes, search_cursor
 from server.knowledge.domain import lifecycle as lifecycle_domain
 from server.knowledge.domain.chunking import embedding_text
-from server.knowledge.domain.date_range import date_range
+from server.knowledge.domain.date_range import created_kinds, date_filters, date_range
 from server.knowledge.domain.docset import DocSetFilter, FacetPredicate
 from server.knowledge.domain.document_review import ReviewRules
 from server.knowledge.domain.documents import check_search_limits
 from server.knowledge.domain.hit_folding import CopyKey, Document
-from server.knowledge.domain.kinds import created_date_kinds
 from server.knowledge.domain.search_cursor import PageEdge, Position
 from server.knowledge.domain.search_match import check_every_token
 from server.knowledge.domain.search_order import (
@@ -1049,9 +1048,6 @@ async def _ordinary_search(
 ) -> KnowledgeSearchOutput:
     if input.live_sources:
         return await _search_with_live_sources(input)  # records no miss (`_missed`)
-    if link_filtered(input) and input._links is None:
-        # Onto `input`, once a request: the glossary's pass copies it after this search.
-        await compile_links(input)
     checked = await checked_knowledge_search(input, gaps=gaps)
     source_publication.retain(checked.proofs)
     return _sourced(checked.output, checked.sources)
@@ -1229,7 +1225,10 @@ async def resolve_search(
     the caller's reach (`scope`, resolved here when not given), its link filters and its
     facet conditions and counted fields compiled over it unless a caller compiled them
     (`compile_links`, `compile_facets`), and under `order: "recent"` the options a search
-    by date serves otherwise (`search_order.clamp_recent`)."""
+    by date serves otherwise (`search_order.clamp_recent`). The link filters compile
+    after every refusal and onto `input` too, so a later pass that copies it (the
+    glossary's) compiles them no second time."""
+    given = input
     date_range(input.since, input.until)  # refuses `until` earlier than `since`
     if input.cursor is not None:
         search_cursor.check_order(input.order)
@@ -1256,6 +1255,7 @@ async def resolve_search(
         scope = await resolve_scope(input)
     if input._links is None:
         await compile_links(input, scope=scope)
+        given._links = input._links
     if input._facets is None:
         await compile_facets(input, scope=scope)
     return SearchRequest(
@@ -1292,34 +1292,6 @@ def query_words(input: KnowledgeSearchInput) -> list[str]:
     return knowledge_bm25.tokenize(input.query)
 
 
-async def resolve_scope(input: KnowledgeSearchInput, *, refuse: bool = True) -> SearchScope:
-    """The namespaces a search of `input` reads under the caller's reach, and the readable
-    ones its namespace limit left unread. `sources` and `kinds` select sources among those
-    of all of them (`source_filter.resolve`, which refuses a name it does not find unless
-    `refuse` is off), and narrow the namespaces to the selected sources' before the limit
-    applies, so a selected source past it is read in place of a namespace that holds
-    none. The selection then keeps the sources of the namespaces read alone. A key kind
-    among `kinds` with no term in the query is refused (`key_kind_needs_query`): it
-    keeps the chunks that hold the query's terms as its keys."""
-    input = _scoped_for_caller(input)
-    (namespaces, skipped), cut = await _search_scope(input)
-    readable = [*namespaces, *skipped]
-    selection = await source_filter.resolve(
-        input.org, readable, sources=input.sources, kinds=input.kinds, refuse=refuse
-    )
-    kind_keys_of(input.query, selection)
-    if selection is not None:
-        # The limit is what was read: every readable namespace when none was left unread.
-        limit = len(namespaces)
-        kept = [ns for ns in readable if ns in selection.namespaces]
-        namespaces, skipped = kept[:limit], kept[limit:]
-        selection = selection.within(namespaces)
-        # The selection holds no source of a namespace the audience cut, so no read can
-        # count what it cut there.
-        cut = AudienceCut(uncounted=bool(cut.names) or cut.uncounted)
-    return SearchScope(tuple(namespaces), tuple(skipped), selection, cut)
-
-
 # The refusal of a key kind in `kinds` beside a query with no term to look up.
 KEY_KIND_NEEDS_QUERY = (
     "a key kind in kinds matches the query's terms against exact keys; add a term to the "
@@ -1337,6 +1309,34 @@ def kind_keys_of(query: str, selection: SourceSelection | None) -> tuple[str, ..
     if key_kinds and not keys:
         raise ValidationError(KEY_KIND_NEEDS_QUERY, reason="key_kind_needs_query", field="kinds")
     return keys
+
+
+async def resolve_scope(input: KnowledgeSearchInput, *, refuse: bool = True) -> SearchScope:
+    """The namespaces a search of `input` reads under the caller's reach, and the readable
+    ones its namespace limit left unread. `sources` and `kinds` select sources among those
+    of all of them (`source_filter.resolve`, which refuses a name it does not find unless
+    `refuse` is off), and narrow the namespaces to the selected sources' before the limit
+    applies, so a selected source past it is read in place of a namespace that holds
+    none. The selection then keeps the sources of the namespaces read alone. A key kind
+    among `kinds` with no term in the query is refused (`key_kind_needs_query`): it
+    keeps the chunks that hold the query's terms as its keys."""
+    input = _scoped_for_caller(input)
+    (namespaces, skipped), cut = await _search_scope(input)
+    readable = [*namespaces, *skipped]
+    selection = await source_filter.resolve(
+        input.org, readable, sources=input.sources, kinds=input.kinds, refuse=refuse
+    )
+    kind_keys_of(input.query, selection)  # refuses a key kind beside a query with no term
+    if selection is not None:
+        # The limit is what was read: every readable namespace when none was left unread.
+        limit = len(namespaces)
+        kept = [ns for ns in readable if ns in selection.namespaces]
+        namespaces, skipped = kept[:limit], kept[limit:]
+        selection = selection.within(namespaces)
+        # The selection holds no source of a namespace the audience cut, so no read can
+        # count what it cut there.
+        cut = AudienceCut(uncounted=bool(cut.names) or cut.uncounted)
+    return SearchScope(tuple(namespaces), tuple(skipped), selection, cut)
 
 
 def link_filtered(input: KnowledgeSearchInput) -> bool:
@@ -1521,9 +1521,9 @@ async def _search_and_render(request: SearchRequest, plan: ReadPlan) -> CheckedS
 def _counting(
     request: SearchRequest, plan: ReadPlan, model: str, docset: DocSetFilter
 ) -> asyncio.Task[facet_reads.CountsRead] | None:
-    """`request`'s facet counts as a task over its filters alone, its document-set filter
-    `docset` and the source filter's included (`count_query`); None when nothing is
-    counted."""
+    """`request`'s facet counts as a task over its filters alone (`count_query`): the
+    document-set filter `docset` and the source filter among them, counting chunks of the
+    embedding `model`; None when nothing is counted."""
     if not request.facets.count_fields:
         return None
     query = count_query(request, model, docset)
@@ -2040,7 +2040,7 @@ def _cursor_digest(input: KnowledgeSearchInput) -> str:
     exact += ("rewrite",) if input.rewrite != "off" else ()
     # The kinds an unset date compares by creation: a listing whose dated arm differs never
     # pages on the same cursor.
-    by_creation = _created_kinds(input)
+    by_creation = created_kinds(input)
     links = {
         name: sent.model_dump(mode="json")
         for name in ("linked_to", "not_linked")
@@ -2057,14 +2057,6 @@ def _cursor_digest(input: KnowledgeSearchInput) -> str:
             **facets,
         }
     )
-
-
-def _created_kinds(input: KnowledgeSearchInput) -> tuple[str, ...]:
-    """The kinds whose documents an unset `date` compares by their creation, when a bound
-    is set; () otherwise."""
-    if input.date is not None or (input.since is None and input.until is None):
-        return ()
-    return created_date_kinds()
 
 
 def _position(hit: _SearchHit) -> Position:
@@ -2268,8 +2260,6 @@ def scoped_query(
     (`source_homes`)."""
     from server.knowledge.app.search import HybridSearchQuery
 
-    window = date_range(input.since, input.until)
-    created = input.date == "created"
     return HybridSearchQuery(
         org=input.org,
         namespaces=tuple(namespaces),
@@ -2280,9 +2270,7 @@ def scoped_query(
         tags_every=input.tags_every,
         exclude_tags=list(input.exclude_tags),
         since_seconds=input.since_seconds,
-        dated=None if created else window,
-        created=window if created else None,
-        created_kinds=_created_kinds(input),
+        **date_filters(input),
         # A search ordered by date with neither a word nor a literal lists every document
         # its filters keep.
         list_all=input.order == "recent" and not words and input.contains is None,

@@ -139,11 +139,11 @@ def _health_provider_fields(
     )
     from server.insights.app import provider_runtime, security_canary, sql_surface_pg
     from server.insights.app.analysis import analysis_state, doc_set_form
-    from server.knowledge.app import anchor_lag, extractors
+    from server.knowledge.app import anchor_lag, extractors, outbound_screen
     from server.llm import endpoint_posture
     from server.llm.client import llm_is_fake
     from server.memory.app import code_link_lag, event_coverage_gaps
-    from server.observability import audit, provider_health
+    from server.observability import audit, provider_health, roots
     from server.observability import egress as _egress
     from server.observability import instance as _instance
     from server.observability.problems import HealthState, collect_problems, derive_status
@@ -228,6 +228,7 @@ def _health_provider_fields(
             code_audience_drift=len(audience_config.drift()),
             document_anchors_behind=anchor_lag.behind(),
             audit_dropped=audit.stats()["by_event_type"],
+            trace_orphans=roots.orphan_roots_last_hour() if roots.census_active() else None,
             extractor_hidden_text_missing=extractors.hidden_text_missing(),
             out_of_date_gaps=event_coverage_gaps.gaps(),
             model_endpoints_seen=endpoint_posture.observed(),
@@ -241,6 +242,7 @@ def _health_provider_fields(
             security_canary=security_canary.health(),
             # Whether a refusal holds, and whether the canary runs: a platform admin's to read.
             canary_shown=platform_admin,
+            outbound_screen_unavailable=outbound_screen.recent_unavailable(),
         ),
     )
     return {

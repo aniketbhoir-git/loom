@@ -1,6 +1,6 @@
 """The gauge of live operations failing their golden-parameter probe: one unlabelled value
 from the check pass, reported until its reading goes stale and only by the process that
-holds the workers' lease."""
+holds the workers' lease. It registers with the other worker gauges, each named once."""
 
 from __future__ import annotations
 
@@ -35,7 +35,8 @@ def test_a_process_that_lost_the_lease_reports_nothing(monkeypatch: pytest.Monke
     assert metrics_gauges._live_probe_failing_reading(None) == []
 
 
-def test_the_gauge_is_registered_unlabelled_by_operation() -> None:
+def _worker_gauges() -> list[dict[str, Any]]:
+    """What `_register_worker_gauges` passes for each gauge it creates, in order."""
     created: list[dict[str, Any]] = []
 
     class Meter:
@@ -43,6 +44,43 @@ def test_the_gauge_is_registered_unlabelled_by_operation() -> None:
             created.append(kw)
 
     metrics_gauges._register_worker_gauges(Meter())
-    [gauge] = [g for g in created if g["name"] == "loom.live.probe_failing_operations"]
+    return created
+
+
+def test_the_gauge_is_registered_unlabelled_by_operation() -> None:
+    [gauge] = [g for g in _worker_gauges() if g["name"] == "loom.live.probe_failing_operations"]
     assert gauge["unit"] == "{operation}"
     assert gauge["callbacks"] == [metrics_gauges._live_probe_failing_reading]
+
+
+def test_the_worker_gauges_are_each_registered_once() -> None:
+    """Fails when a helper of `_register_worker_gauges` drops a gauge, or registers one
+    twice."""
+    names = [g["name"] for g in _worker_gauges()]
+    assert sorted(names) == sorted(
+        {
+            "loom.worker.consecutive_failures",
+            "loom.worker.partial_failures",
+            "loom.repair.walk_age_seconds",
+            "loom.after_write.oldest_step_seconds",
+            "loom.governance.labelled_awaiting_review",
+            "loom.governance.labelled_awaiting_review_oldest_s",
+            "loom.knowledge.purge.lag_s",
+            "loom.knowledge.stt.queue_age_seconds",
+            "loom.conversation.embed_repair_lag_seconds",
+            "loom.quota.orgs_near",
+            "loom.knowledge.revocation_purge_overdue",
+            "loom.source.tags_pending",
+            "loom.catalog.cards_probe_failing",
+            "loom.knowledge.rolling_overdue_sources",
+            "loom.extractors.below_floor",
+            "loom.decision.cascade.lag_s",
+            "loom.decision.purge.lag_s",
+            "loom.erasure.compaction_overdue_seconds",
+            "loom.erasure.sagas",
+            "loom.erasure.saga_oldest_in_flight_seconds",
+            "loom.live.probe_failing_operations",
+            "loom.credentials.overdue",
+            "loom.langfuse.breaker",
+        }
+    )

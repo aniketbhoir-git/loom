@@ -825,6 +825,87 @@ def test_a_heal_goes_on_after_the_last_path_it_healed() -> None:
     assert repo.stamp_writes()[-1][2]["through"] == "src/c.cpp"
 
 
+def test_a_heal_waits_while_a_dependents_step_is_owed_then_goes_on_after_its_last_path() -> None:
+    """A dependents step waiting for room in its record lists its lookups again from the
+    symbols and name table on each retry, so a re-chunk mid-walk writes nothing while the
+    step is owed. Once the record clears, the next pass goes on after the last path it
+    healed, and the walk reaches every path after it."""
+    from server.code.app.index.dependents import OWED_KEY
+
+    progress = {
+        "target": "s2",
+        "cursor": 2,
+        "total": 5,
+        "stages": ["chunk"],
+        "through": "src/b.cpp",
+    }
+    repo = _Repo(
+        ["src/a.cpp", "src/b.cpp", "src/c.cpp", "src/d.cpp", "src/e.cpp"],
+        _state("s1", progress, stages={"chunk": "c0", "symbol": "s1", "edge": "e1", "guard": "g1"}),
+    )
+    owed = {"paths": {"src/x.cpp": [["f", "id"]]}, "sha": "a" * 40}
+    repo.state[OWED_KEY] = {"value": "1", "detail": json.dumps(owed)}
+    batches, result = _run(repo, stamp="s2", per_pass=2, passes=2)
+    assert batches == [] and repo.writes == [] and result.rechunked == 0
+    del repo.state[OWED_KEY]
+    batches, _ = _run(repo, stamp="s2", per_pass=2, passes=2)
+    assert batches == [
+        (["src/c.cpp", "src/d.cpp"], frozenset({"chunk"})),
+        (["src/e.cpp"], frozenset({"chunk"})),
+    ]
+    assert repo.state["extractor_stamp"]["value"] == "s2", "the walk completed"
+
+
+def test_a_pass_whose_owed_step_waits_still_fails_its_tier_with_the_backlog_kind(
+    monkeypatch,
+) -> None:
+    """The re-chunk's wait records nothing of its own: the reconciliation's retry of the
+    owed step that finds the scan record full still fails the ingest tier, and the record
+    reads as `dependents_backlog`."""
+    from unittest.mock import AsyncMock
+
+    from server.code.app.index import ingest_pass as w
+    from server.code.app.index import pass_budget
+    from server.code.app.index.dependents import OWED_KEY, ScanQueueFull
+    from server.code.domain.index import tier_health
+
+    monkeypatch.setattr(settings, "code_reconcile_enabled", True)
+    monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 0)
+    for name in ("_retire_refused", "fill_registrations"):
+        monkeypatch.setattr(w, name, AsyncMock())
+    monkeypatch.setattr(w.twin_purge, "maybe_purge", AsyncMock())
+    monkeypatch.setattr(w, "_retry_owed", AsyncMock(side_effect=ScanQueueFull(3, 47)))
+    progress = {
+        "target": "s2",
+        "cursor": 1,
+        "total": 2,
+        "stages": ["chunk"],
+        "through": "src/a.cpp",
+    }
+    repo = _Repo(
+        ["src/a.cpp", "src/b.cpp"],
+        _state("s1", progress, stages={"chunk": "c0", "symbol": "s1", "edge": "e1", "guard": "g1"}),
+    )
+    owed = {"paths": {"src/x.cpp": [["f", "id"]]}, "sha": "a" * 40}
+    repo.state[OWED_KEY] = {"value": "1", "detail": json.dumps(owed)}
+    heal = AsyncMock()
+    result = pass_budget.CodeIngestResult()
+
+    async def go() -> None:
+        with (
+            patch("server.code.domain.extract.extractor_stamp.extractor_stamp", return_value="s2"),
+            patch("server.code.domain.extract.extractor_stamp.stage_stamps", return_value=CUR),
+            patch("server.code.app.index.reconcile.heal", new=heal),
+        ):
+            await w._steady_state(repo, _cfg(), "head", result)
+
+    asyncio.run(go())
+    heal.assert_not_called()
+    error = result.tier_outcomes[("o", "n", "ingest")]
+    assert error == "reconcile: ScanQueueFull"
+    assert tier_health.classify(error) == "dependents_backlog"
+
+
 def test_an_edge_move_heals_chunk_edge_and_guard_and_a_parse_move_heals_everything() -> None:
     repo = _Repo(
         ["src/a.cpp"],

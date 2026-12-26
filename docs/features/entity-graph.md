@@ -191,21 +191,34 @@ the list, and its pairs are linked to the new value.
 ### Entity types
 
 `namespace.register_ontology` with `kind: "entity_type"` and `status: "accepted"` registers a type and its description.
-A type can also carry usage notes, code refs and aliases, other names of the type; extraction
-reads none of them ([team vocabulary](team-vocabulary.md)).
+A type can also carry usage notes, code refs, aliases (other names of the type) and a parent type; extraction reads
+its aliases and its parent type, not its notes or refs ([team vocabulary](team-vocabulary.md)).
 Each server process caches a namespace's accepted entries for `LOOM_NAMESPACE_ONTOLOGY_CARDINALITY_TTL_S` (60 seconds
 by default), so an accepted type reaches another process's extraction and reads within that time. While a namespace has
-accepted types, `memory.set_from_messages` offers the first 20 by name, each with the first 160 characters of its
-description, in its extraction prompt (not in a session capture's), beside the first 20 of the namespace's accepted
+accepted types, `memory.set_from_messages` offers them in its extraction prompt (not in a session capture's), each
+with its parent type, its first 3 aliases and the first 160 characters of its description
+(`- payment_service (a kind of service; also: payments, pay): Takes card payments.`), beside the namespace's accepted
 verbs (a seed relation only while memory facts use it) as preferred relation words for a relation the text states,
-read subject first. A relation the text denies, or
-says has ended without a date, keeps its own words; one that ended on a date keeps the listed word, with that date as
-the fact's `valid_to`. The relation backfill, which gives a relation to a fact the first reading left with two or more
-entities and no relation, is not offered the verbs. A fact may then give some of its entities a listed type, by its
-name or an alias in any case or number (`Services` and an alias `svc` both give `service`). A type the accepted set
-does not hold that way is not stored and draws a note ([team vocabulary](team-vocabulary.md#notes-on-a-write)). Each
-typed entity of a row the write stores becomes a `loom.entity_type_rows` row, under the entity's name as the row
-stores it.
+read subject first. A relation the text denies, or says has ended without a date, keeps its own words; one that ended
+on a date keeps the listed word, with that date as the fact's `valid_to`. The relation backfill, which gives a
+relation to a fact the first reading left with two or more entities and no relation, is not offered the verbs. Each
+extraction call, one per segment of a long ingest, is offered at most 20 types and 20 verbs:
+
+- While every accepted type and verb fits, each call is offered all of them by name, in the system prompt, which is
+  then the same for every call of the namespace, so the provider can reuse its cached prefix.
+- Past 20 of either, a call is offered first the types its messages name, by name or any alias, in the order they
+  name them, then the parent types of those, then the rest by name; and its verbs the same way, without the parent
+  step. That list ends the user prompt, and the system prompt says in one fixed line that the types come with the
+  input. A name is found in the first 20,000 characters of the call's messages as
+  [delivery](team-vocabulary.md#matching-a-prompt) finds one, a common word in prose too, since a match here only
+  moves a type up the list. Types and verbs are found apart, so a verb `customer_of` does not hide a type `customer`.
+
+`namespace.list_ontology` answers `extraction` (the accepted types, 20 per input) and, past 20 accepted types, the
+`types_over_offer` section warning, which `namespace.validate` reports as its `types_over_offer` check. A fact may
+give some of its entities a listed type, by its name or an alias in any case or number (`Services` and an alias `svc`
+both give `service`). A type the accepted set does not hold that way is not stored and draws a note
+([team vocabulary](team-vocabulary.md#notes-on-a-write)). Each typed entity of a row the write stores becomes a
+`loom.entity_type_rows` row, under the entity's name as the row stores it.
 
 **A writer's types.** `memory.set`, `memory.pin`, `memory.update`, `memory.update_by_id` and each `memory.bulk_set`
 entry take `entity_types`, a map of at most 32 entities to a type's name or alias (over HTTP and in the SDKs' typed
@@ -278,7 +291,17 @@ only as a relation end. The dashboard's Memory inspector names each typed entity
   one): past it the page is answered without types and the reply's degradations name `entity_types_unread`. The
   256-vote limit keeps one heavily typed entity from carrying its page past that cap; a page of several, in a
   namespace of millions of rows spread over many months, can still pass it.
-- The `entity_extractor` worker types no entity.
+- The `entity_extractor` worker types entities in a namespace that accepts a type: each call, a value sent alone
+  included, offers every accepted type by name while 20 fit, verbs aside, since it offers none; past 20 types, the
+  types its values name first, as an ingest offers them, each value read whole and in the order the call carries them.
+  It asks for a listed type per entity, or none. A value whose typed answer cannot be read is asked again for its names
+  alone, so it keeps its entities, untyped. A type that names an accepted one by name or alias, one the call did not
+  list too, is stored as a type row of the row's value, stamped 1970-01-01 so any writer's typing of that entity in
+  that value takes the vote; an entity a type row already types in that value gets none. The type rows are written
+  after the entities, only for a row that still holds the value read. A namespace whose vocabulary cannot be read is
+  extracted untyped, a failed read of the types the values hold writes no type, and a failed write of the type rows
+  keeps the entities written; each of the three marks the pass partial (`entity_types`), since those values are not
+  extracted again. A namespace with no accepted type keeps the untyped prompts.
 - `namespace.tune` drafts the verbs a namespace's facts already use and, on an admin's request, entity types a model
   groups the entities its facts are most about into; nothing is registered until an admin accepts a draft
   ([ontology drafts](namespaces-and-sharing.md#ontology-drafts)).

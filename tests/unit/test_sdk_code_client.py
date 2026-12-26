@@ -148,6 +148,16 @@ async def test_grep_and_symbol_send_at_commit_only_when_given() -> None:
     assert symbol_given == {**symbol_unset, "at_commit": "a" * 40}
 
 
+async def test_symbol_only_sends_relationships_when_disabled() -> None:
+    ag = _Agent()
+    c = CodeClient(ag)  # type: ignore[arg-type]
+    await c.symbol("DB::f")
+    await c.symbol("DB::f", include_relationships=False)
+    default, location = (body for _, body in ag.transport.calls)
+    assert "include_relationships" not in default
+    assert location == {**default, "include_relationships": False}
+
+
 async def test_review_brief_sends_tier_and_only_the_named_optionals() -> None:
     ag = _Agent()
     c = CodeClient(ag)  # type: ignore[arg-type]

@@ -173,7 +173,7 @@ async def _search(q: SessionQuery) -> SessionPage:
                 hits=[], empty_note=await _empty_note(q, reach, None), mine=reach.mine
             )
         window = leg_window(q.top_k)
-        turns = await session_lexical.with_label(_turn_filter(q, reach))
+        turns = await session_lexical.load_label(_turn_filter(q, reach))
         reachable = [ns for ns in q.namespaces if ns in everyone or ns in mine_only]
         words_wanted = q.mode != "semantic" or q.phrase is not None
         meaning_wanted = (

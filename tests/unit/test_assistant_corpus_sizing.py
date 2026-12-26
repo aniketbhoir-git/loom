@@ -47,7 +47,7 @@ DEFAULTS = {
 # Each read's text: about 10 KB, so a round of two adds about 20 KB to every later turn.
 TEXT = "Restart the queue worker after a deploy, then check its lag before paging. " * 133
 ROUNDS = 5
-# A thread of 30 messages, about 50 KB: the last request, about 198 KB, leaves about 10 KB
+# A thread of 30 messages, about 50 KB: the last request, about 200 KB, leaves about 8 KB
 # of the wrap-up share of the context bound free, so a longer tool description does not
 # end the answer early.
 THREAD = [

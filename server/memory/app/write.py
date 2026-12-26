@@ -112,11 +112,12 @@ from server.memory.domain.memory_types import (  # noqa: E402
     is_searchable_type,
 )
 
-# Terminal failure shapes of `memory.set`, keyed by the `code` in the HTTPException detail.
-# Mapped once at the handler boundary rather than counted at each raise site, so no refusal
-# branch goes uncounted (a namespace whose writes are all refused must not look identical to
-# one receiving no traffic). A new refusal branch is picked up here for free; only an
-# unmapped code needs a line added.
+# Terminal failure shapes of `memory.set`, keyed by the `code` of the refusal's detail: an
+# HTTPException's `detail` or a LoomServerError's `to_detail()`. Mapped once at the handler
+# boundary rather than counted at each raise site, so no refusal branch goes uncounted (a
+# namespace whose writes are all refused must not look identical to one receiving no
+# traffic). A code not mapped here counts by its status: `rejected` for a 4xx, `error`
+# otherwise.
 _WRITE_OUTCOME_BY_ERROR_CODE: dict[str, str] = {
     "PINNED_CONFLICT": "rejected",
     "BLACKLISTED": "blacklisted",
@@ -125,7 +126,7 @@ _WRITE_OUTCOME_BY_ERROR_CODE: dict[str, str] = {
 }
 
 
-# Anything not in that map is not a refusal — see handle_memory_set.
+# A failure that is no refusal: a 5xx, or an exception that carries no detail.
 _WRITE_OUTCOME_UNMAPPED = "error"
 
 

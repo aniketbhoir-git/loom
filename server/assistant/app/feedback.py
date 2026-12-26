@@ -1,6 +1,7 @@
 """`assistant.feedback.submit`: a person, or a token with no person behind it, labels an
 assistant answer's run; `assistant.feedback.list`: an admin pages the labelled answers of
-a namespace (docs/architecture/assistant.md, "Answer feedback").
+a namespace; `assistant.feedback.close`: an admin settles a label that waits as an answer
+report (docs/architecture/assistant.md, "Answer feedback").
 
 Who labels comes from the credential alone, never the body: the person it stands for,
 folded onto one spelling, else the token's own principal as automation. A caller may label
@@ -10,27 +11,36 @@ under the answer's home namespace, and judged by its history rules, only when th
 reads that namespace now; a caller admitted otherwise whose check there cannot be verified
 is refused 503. A labeler's newer label replaces their earlier one, and the label
 keeps the answer's hash, the namespaces it read and the online judge's fingerprint in force.
+A person's `wrong` files a review draft on each item the answer cited that the person reads
+now (`reports.file_answer_drafts`), and a person's `wrong`, `partly_correct` or `unsure`
+with a note waits for the home namespace's admins as an answer report, which the worklist
+lists (`answer_reports_waiting`) until one closes it.
 
 The list names no namespace its caller does not read: the namespaces an answer read are a
 count, a cited item shows only in a namespace the caller reads, and a note only to a caller
 who reads every namespace the answer read. The run's record of its reads takes each
 namespace the page serves from: the listed one, each shown item's and, for a shown note,
-every namespace its answer read, whose content the note can repeat.
+every namespace its answer read, whose content the note can repeat. Only a caller who reads
+every namespace the answer read closes a report: a close settles a note its caller must be
+able to read.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any, get_args
+from typing import Any, Final, get_args
 
 from server.assistant.api.models import (
     AnswerCitedItem,
     AnswerFeedbackItem,
     AnswerLabelItem,
+    AssistantFeedbackCloseInput,
+    AssistantFeedbackCloseOutput,
     AssistantFeedbackListInput,
     AssistantFeedbackListOutput,
     AssistantFeedbackSubmitInput,
@@ -47,8 +57,10 @@ from server.assistant.domain.feedback import (
     LabelerKind,
     LabelRow,
     audience_admits,
+    draft_targets,
     effective_label,
     note_visible,
+    opens_answer_report,
 )
 from server.assistant.store import feedback as feedback_store
 from server.auth import authz, fail_closed, machines, sharing
@@ -56,6 +68,7 @@ from server.auth.context import current_auth, process_caller
 from server.auth.jwt import AuthInfo
 from server.auth.own_namespace import person_behind
 from server.core import ch, request_work
+from server.core.background import bounded_gather
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import (
@@ -66,10 +79,13 @@ from server.core.errors import (
 )
 from server.core.principals import USER, principal_id
 from server.identity.app.policy_gate import gate_row
+from server.knowledge.app import record_writes, reports
 from server.knowledge.app.people import PersonUnresolved, folded_person
 from server.memory.domain.provenance import source_class_for
 from server.memory.domain.trust import actor_for
+from server.memory.domain.worklist import ANSWER_REPORT, Caller, Entry
 from server.observability import degradations, metrics
+from server.observability.budget_shape import note_budget_shape
 from server.operations.base import Role
 from server.settings import settings
 
@@ -79,6 +95,14 @@ log = logging.getLogger(__name__)
 _LABELER_KINDS: frozenset[str] = frozenset(get_args(LabelerKind))
 # A run's answer row as the list reads it, and its citations.
 type _Answer = tuple[Mapping[str, Any], list[CitedItem]]
+# A close by an admin who does not read every namespace the answer read: it names none.
+CLOSE_NOTE_UNREADABLE: Final = (
+    "only an admin who reads every namespace this answer read can close its report"
+)
+# A close reads the erasure ledger once for each namespace whose erasure deletes the label.
+_ERASURE_CHECKS_AT_ONCE: Final = 8  # not a setting: one call's fan-out
+# The budget shape of a submit that files review drafts (`OP_SHAPE_BUDGETS_P99_MS`).
+DRAFTS_SHAPE: Final = "drafts"
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,6 +166,7 @@ def _record(org: str, row: dict[str, Any]) -> AnswerRecord:
         answered_at=row["answered_at"],
         answer_sha256=str(row["answer_sha256"]),
         namespaces_read=tuple(str(n) for n in row["namespaces_read"]),
+        citations=tuple(_cited(c) for c in row["citations"]),
         audience=str(row["audience"]),
         user_id=str(row["user_id"]),
         actor=str(row["actor"]),
@@ -262,12 +287,120 @@ async def handle_assistant_feedback_submit(
     )
     await feedback_store.insert_rows([row])
     metrics.record_answer_feedback(label=input.label, labeler_kind=labeler.kind)
+    drafts = 0
+    # Only a submit that files drafts is held to their shape's budget.
+    if (
+        labeler.kind == "person"
+        and input.label == "wrong"
+        and (targets := draft_targets(record.citations))
+    ):
+        note_budget_shape(DRAFTS_SHAPE)
+        drafts = await reports.file_answer_drafts(
+            input.org, input.run_id, targets, labeler=labeler.key
+        )
     return AssistantFeedbackSubmitOutput(
         run_id=input.run_id,
         label=input.label,
         labeler_kind=labeler.kind,
         recorded_at=naive_utc_now(),
+        drafts_opened=drafts,
+        answer_report=opens_answer_report(
+            labeler_kind=labeler.kind, label=input.label, has_note=bool(note), closed=False
+        ),
     )
+
+
+async def handle_assistant_feedback_close(
+    input: AssistantFeedbackCloseInput,
+) -> AssistantFeedbackCloseOutput:
+    """Close the labeler's label on the run when it waits as an answer report. A caller
+    who does not administer the answer's home namespace, a run of another org and a
+    missing label are answered alike, as missing. An admin of it who does not read every
+    namespace the answer read, as the label's note asks, is refused 403 `note_unreadable`
+    before the label's state is told, naming no namespace: the list already shows that
+    admin the run, with its note withheld. One whose reach of such a namespace could not
+    be verified is refused 503 with a retry. The admin check files the call under the home
+    namespace, whose history rules then judge it (`gate_row`). An erasure that deletes the
+    label and reached it since the close began refuses the close (409 `ERASURE_RUNNING`)."""
+    await machines.require_fleet(ch.get_client(), feedback_store.ANSWER_FEEDBACK_MIGRATION)
+    # Before the label is read: an erasure from here on may delete what the copy repeats.
+    started_s = int(time.time())
+    row = await feedback_store.label_of(
+        input.org,
+        input.run_id,
+        input.labeler,
+        retention=settings.answer_feedback_retention_days,
+    )
+    if row is None or not await authz.row_in_scope(
+        input.org, str(row["namespace"]), Role.ADMIN, files_row=True
+    ):
+        raise NotFoundError(f"answer run {input.run_id!r} has no such label")
+    await gate_row("assistant.feedback.close")
+    # A run's labels copy the answer's namespaces read.
+    read = [str(n) for n in row["namespaces_read"]]
+    reach = await _reach_of(input.org, read)
+    if not note_visible(admin_of_home=True, reach=reach, namespaces_read=read):
+        if False in reach.values():
+            raise AuthInsufficientError(CLOSE_NOTE_UNREADABLE, reason="note_unreadable")
+        # No namespace refused the caller: a grant that could not be read withholds the
+        # note, and a retry may find it readable.
+        raise BackendUnavailableError(
+            "the grants of a namespace the answer read could not be read; retry"
+        )
+    if not opens_answer_report(
+        labeler_kind=str(row["labeler_kind"]),
+        label=str(row["label"]),
+        has_note=bool(row["note"]),
+        closed=row["closed_at"] > EPOCH,
+    ):
+        return AssistantFeedbackCloseOutput(closed=False)
+    # The copy keeps the label's note and its `ts`, which a user erasure's census counts.
+    # An erasure of the labeler, of the home namespace or of a namespace the answer read
+    # deletes the label: one that reached it since it was read refuses the copy, so a close
+    # never writes back what an erasure removed.
+    people = {str(row["labeler"]), str(row["user_id"])}
+    await bounded_gather(
+        _ERASURE_CHECKS_AT_ONCE,
+        (
+            record_writes.refuse_erased(input.org, namespace, started_s, people)
+            for namespace in dict.fromkeys((str(row["namespace"]), *read))
+        ),
+    )
+    await feedback_store.insert_rows([feedback_store.closed_row(row)])
+    return AssistantFeedbackCloseOutput(closed=True)
+
+
+async def answer_reports_waiting(
+    org: str, namespace: str, limit: int, caller: Caller
+) -> tuple[int, bool, list[Entry]]:
+    """The namespace's labels that wait as answer reports: the whole count, and at most
+    `limit` of them, the oldest first. The kind's listing role already asked the caller
+    for admin, and every such caller is answered the same. An entry names the run and the
+    labeler, the settling op's arguments, and the label; never the note."""
+    retention = settings.answer_feedback_retention_days
+    total = await feedback_store.count_open_answer_reports(org, namespace, retention=retention)
+    if limit == 0:
+        return total, False, []
+    rows = await feedback_store.open_answer_reports(
+        org, namespace, limit=limit, retention=retention
+    )
+    entries = [
+        Entry(
+            kind=ANSWER_REPORT,
+            target_kind="answer",
+            target_key=str(r["run_id"]),
+            agent="-",
+            # The labeler, which the settling op takes with the run.
+            ref=str(r["labeler"]),
+            revision=None,
+            state="open",
+            label=str(r["label"]),
+            waiting_since=r["ts"],
+        )
+        for r in rows
+    ]
+    # The count reads every open report, so it is exact.
+    return total, False, entries
 
 
 async def handle_assistant_feedback_list(
@@ -279,8 +412,10 @@ async def handle_assistant_feedback_list(
     until = to_naive_utc(input.until) if input.until else naive_utc_now()
     retention = settings.answer_feedback_retention_days
     # One run is a key read, so it looks over the whole retention: a link to an answer
-    # older than the default window still finds it.
-    window = timedelta(days=retention if input.run_id else LIST_WINDOW_DAYS)
+    # older than the default window still finds it. So do the waiting reports, which the
+    # worklist counts over the retention.
+    wide = input.run_id or input.open_only
+    window = timedelta(days=retention if wide else LIST_WINDOW_DAYS)
     since = to_naive_utc(input.since) if input.since else until - window
     if since >= until:
         raise ValidationError("since must be before until", reason="window_empty")
@@ -299,6 +434,7 @@ async def handle_assistant_feedback_list(
         after=after,
         limit=input.limit + 1,
         retention=retention,
+        open_only=input.open_only,
     )
     page = runs[: input.limit]
     if not page:
@@ -449,6 +585,12 @@ def _item(
                 # Only a list that asked for notes says one is withheld.
                 note_withheld=input.include_notes and not shows and bool(row["has_note"]),
                 closed=label.closed,
+                waiting=opens_answer_report(
+                    labeler_kind=label.labeler_kind,
+                    label=label.label,
+                    has_note=bool(row["has_note"]),
+                    closed=label.closed,
+                ),
             )
             for row, label in labelled
         ],

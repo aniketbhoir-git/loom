@@ -39,11 +39,13 @@ from server.core.backup_groups import (
     DESTINATION_RE,
     FULL_EVERY,
     GROUPS,
+    LAYOUT,
     PATH_RE,
     RESTORE_PREFIX,
     RUNNING_STALE,
     BackupPath,
     Group,
+    Restore,
     backup_path,
     backup_statement,
     destination,
@@ -723,6 +725,12 @@ def restore_refusal(pairs: Sequence[tuple[str, str]]) -> tuple[dict[Group, Backu
             return {}, (
                 f"{RESTORE_PREFIX}--from {group}={path}: the path holds a {found.group} backup"
             )
+        if found.layout > LAYOUT:
+            return {}, (
+                f"{RESTORE_PREFIX}--from {group}={path}: the path names backup layout "
+                f"{found.layout}, newer than this build's {LAYOUT}: restore with a Loom build "
+                "that writes it"
+            )
         if found.group in parsed:
             return {}, f"{RESTORE_PREFIX}--from names {group} twice"
         parsed[found.group] = found
@@ -794,6 +802,14 @@ def _next_steps(parsed: dict[Group, BackupPath]) -> list[str]:
     return lines
 
 
+def _restore_of(parsed: dict[Group, BackupPath]) -> Restore:
+    """Where the restore of `parsed` takes each table from, by the layout each path names.
+    Both paths hold a moved table when the path of the group it joined names that move's
+    layout or a later one, as in every set this build writes, and the restore takes it
+    from that path; otherwise only the path of the group it was in first holds it."""
+    return Restore({g: p.layout for g, p in parsed.items()})
+
+
 def _ledger_cuts(parsed: dict[Group, BackupPath]) -> dict[Group, datetime]:
     """Per group, the time after which an entry of the retention ledgers, backed up with
     the content group, may record a write that the restored rows of the group's tables
@@ -848,8 +864,9 @@ def restore_groups(
         print(
             f"loom migrate failed after the restore. The database is complete at migration "
             f"head {head}, with its views running. Run loom migrate again. If a migration's "
-            f"precheck refused: with the Loom build whose newest migration is {head}, run the "
-            "step above, then serve; upgrade once the precheck's condition holds",
+            f"precheck refused: with a Loom build whose newest migration is {head} and that "
+            "reads every restored path, run the step above, then serve; upgrade once the "
+            "precheck's condition holds",
             file=sys.stderr,
         )
         return 1
@@ -875,13 +892,14 @@ def _print_plan(parsed: dict[Group, BackupPath], head: int) -> None:
     )
     on_shared = "on a Replicated or Shared database"
     codecs = f"with {CODEC_SETTING} = 1 and {CHAIN_SETTING} = 1 where this user may turn them on"
+    restore = _restore_of(parsed)
     print(f"would run: loom migrate --target {head}")
     print(
         f"would send, for each refreshable view: {stop} loom.<view> ({coordinated_stop} "
         f"{on_shared}), then wait until none refreshes"
     )
     for group, p in parsed.items():
-        tables = tables_of(group, existing)
+        tables = restore.tables(group, existing)
         dest = destination(settings.backup_destination, p.path)
         for table in tables:
             print(f"would send: {truncate_statement(table)}")
@@ -902,8 +920,8 @@ def _print_plan(parsed: dict[Group, BackupPath], head: int) -> None:
             print("would record each restored running row of loom.backup_points as failed")
     cuts = ", ".join(f"{g} {iso_utc_ms(t)}" for g, t in _ledger_cuts(parsed).items())
     print(
-        f"would reset each retention ledger entry written after the cut of its table's group "
-        f"({cuts}), so the workers apply it again"
+        f"would reset each retention ledger entry written after the cut of the group its "
+        f"table was restored from ({cuts}), so the workers apply it again"
     )
     print(
         f"would send, for each refreshable view: {start} loom.<view> ({coordinated_start} "
@@ -1022,13 +1040,14 @@ async def _restore_tables(ch: Any, parsed: dict[Group, BackupPath]) -> int:
     # under (`vector_codec_ddl`): each one this user may turn on.
     codec = CodecSettings.from_rows(await ch.query_all(CODEC_SETTINGS_SQL))
     coded = {name: 1 for name in (CODEC_SETTING, CHAIN_SETTING) if codec.settable(name)}
+    restore = _restore_of(parsed)
     with (
         pg_mirrors.publishing(),
         governance_journal.ungoverned("a restore writes back the rows a backup held"),
         governance_journal.not_journalled("backup.restore"),
     ):
         for group, p in parsed.items():
-            tables = tables_of(group, existing)
+            tables = restore.tables(group, existing)
             for table in tables:
                 await _truncate(ch, table)
             code = await _restore_group(ch, cluster, group, p, tables, coded)
@@ -1038,7 +1057,7 @@ async def _restore_tables(ch: Any, parsed: dict[Group, BackupPath]) -> int:
                 now = await _server_now(ch)
                 for running in await backup_points.open_running(ch=ch):
                     await _record_end(running, "restored copy", now, ch)
-        await retention_state.reset_after_restore(ch, _ledger_cuts(parsed))
+        await retention_state.reset_after_restore(ch, _ledger_cuts(parsed), restore)
     for view in views:
         await ch.execute(f"{start} loom.{view}")
     return 0

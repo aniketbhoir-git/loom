@@ -599,7 +599,7 @@ def ee_env(monkeypatch: pytest.MonkeyPatch):
         return {"memory": len(items), "memory_embeddings": len(items)}
 
     async def _extract(v):
-        return ["alice"]
+        return ee.Named(["alice"], {})
 
     monkeypatch.setattr(memory_repo, "find_unentitied_memories", _find)
     monkeypatch.setattr(memory_repo, "apply_entities_batch", _batch)
@@ -655,6 +655,22 @@ async def test_a_busy_pass_does_not_mark_idle(ee_env) -> None:
         assert pass_context.current().idle is False
     finally:
         pass_context.clear()
+
+
+async def test_a_unit_pass_reads_no_ontology(ee_env, monkeypatch) -> None:
+    """Unmarked, a unit test's extractor reads no namespace's ontology
+    (`_no_extractor_ontology_read`), so a ClickHouse listening on this host decides
+    nothing: its calls stay untyped and its pass clean."""
+    from server.identity.app import namespace_ontology
+    from server.memory.workers import entity_extractor as ee
+
+    async def read(org: str, namespace: str, **kw: Any) -> Any:
+        raise AssertionError("the ontology was read")
+
+    monkeypatch.setattr(namespace_ontology, "load_snapshot", read)
+    with pass_context.ensure_pass("entity_extractor") as ctx:
+        await ee.run_pass()
+    assert ctx.count == 0 and len(ee_env["batches"][0]) == 6
 
 
 # ------------------------------------------------ memory_repo.apply_entities_batch

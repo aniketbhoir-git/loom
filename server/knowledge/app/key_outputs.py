@@ -14,9 +14,10 @@ profiles declare it (`declared_key_kinds`).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -96,6 +97,16 @@ def keys_author(actor: str) -> bool:
     """Whether a write whose stored row names `actor` as its author takes its item's key
     outputs: only one that keeps the sync as the author, whom the item's derive reads."""
     return actor == SYNC_WORKER_ACTOR
+
+
+@contextlib.contextmanager
+def profiles_kept() -> Iterator[None]:
+    """The block's `key_profile` reads keep each source's profile and each mirrored
+    source's registration in the bound memos, or in fresh ones when none is bound
+    (`source_profile.profiles_kept`, `item_links_write.registry_kept`): a bulk write
+    reads them once for all its entries of one source."""
+    with source_profile.profiles_kept(), item_links_write.registry_kept():
+        yield
 
 
 async def key_profile(

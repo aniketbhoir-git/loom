@@ -55,7 +55,7 @@ CLASSIFIED: dict[str, str] = {
     # Pin, unpin, touch and tombstones; memory.delete_version puts back a head whose own
     # writer stored its vector.
     "memory/app/handlers.py": CHANGES_NO_SEARCHABLE_ROW,
-    # A keyed write's tombstone of the key's version under the other name.
+    # memory.lock and memory.unlock: a version row that carries the head's text forward.
     "memory/app/lock.py": CHANGES_NO_SEARCHABLE_ROW,
     "memory/app/move.py": CHANGES_NO_SEARCHABLE_ROW,  # the source's redirect; memory.set writes the destination
     # The team's memory with its search document, whose vectors its commit stages under the
@@ -72,6 +72,8 @@ CLASSIFIED: dict[str, str] = {
     # namespace.restore and the instance import's created namespaces: every restored row
     # is embedded by the target's embedder, after the call.
     "memory/app/snapshot_rows.py": QUEUES_A_STUB,
+    # A person erasure's removal of the person's people tags from a kept decision's heads.
+    "memory/app/speaker_decisions.py": CHANGES_NO_SEARCHABLE_ROW,
     "memory/app/update.py": WRITES_THE_VECTOR,
     "memory/app/verify.py": CHANGES_NO_SEARCHABLE_ROW,
     "memory/app/write_fence.py": WRITES_THE_VECTOR,  # a lifted row's vectors are lifted with it

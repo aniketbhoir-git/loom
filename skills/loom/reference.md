@@ -60,7 +60,7 @@ merged rules from later sessions needs the Loom plugin or the CI workflow.
 ## History — what memory held at another time
 
 Two clocks. `known_as_of` is record time: what Loom had recorded by that
-instant. `as_of` is world time: what held on that date. `search.query`†,
+instant. `as_of` is world time: what held on that date. `search.query`,
 `memory.search`‡, `memory.get`, `memory.list` and `memory.ask` take both;
 `knowledge.get` takes `known_as_of` or `revision`, `knowledge.search`
 `known_as_of`. An answer for another time carries a `coverage` block
@@ -134,7 +134,7 @@ session brief or the task inbox.
 | `context.pack` | The token-budgeted bundle for a task: profile, working memory, relevant memories (every author), your own pinned and recently recalled rows (the memory stack), procedures, decisions, namespace health, mentor hints; optionally knowledge, conversations, recent runs. `mode`: `startup`, `task`, `debug`, `handoff`. |
 | `context.offload`† | Park a large blob (a log, a diff, a tool result) and get a pointer and summary. |
 | `context.fetch`† | Read back the parts of an offloaded blob that match a pattern. |
-| `search.query`† | One search over memory, profile, knowledge and conversations (`loom_search` over MCP). |
+| `search.query` | One search over memory, profile, knowledge and conversations (`loom_search` over MCP). |
 
 ## Profiles — always-loaded context about the user and the agent
 

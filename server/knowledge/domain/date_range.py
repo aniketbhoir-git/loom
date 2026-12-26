@@ -1,15 +1,19 @@
 """The date range a read filters by: `since` and `until`, both inclusive, compared with
 an item's date, a document's `dated_at` (its source date, else its write time) or a
-memory row's `valid_at` (else its `created_at`). Pure: no I/O.
+memory row's `valid_at` (else its `created_at`); and the date bounds a document search
+reads by (`date_filters`): the range on each document's date or on its creation, and the
+kinds an unset `date` compares by their creation (`created_kinds`). Pure: no I/O.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Protocol, TypedDict
 
 from server.core.datetimes import to_naive_utc, to_naive_utc_second
 from server.core.errors import DateRangeEmptyError
+from server.knowledge.domain.kinds import created_date_kinds
 
 # The first and last second a DateTime column holds. A bound outside them is moved to
 # the nearer one, which keeps the rows the bound keeps. An `until` before the first is
@@ -77,4 +81,56 @@ def date_range(since: datetime | None, until: datetime | None) -> DateRange | No
     )
 
 
-__all__ = ["DateRange", "date_range"]
+class DatedRequest(Protocol):
+    """The fields of a search request its date bounds come from."""
+
+    @property
+    def since(self) -> datetime | None: ...
+
+    @property
+    def until(self) -> datetime | None: ...
+
+    @property
+    def date(self) -> str | None: ...
+
+
+class DateFilters(TypedDict):
+    """A search's date bounds (`date_filters`), keyword arguments of its query
+    (`HybridSearchQuery`) and of a link filter's candidates (`CandidateFilter`)."""
+
+    dated: DateRange | None
+    created: DateRange | None
+    created_kinds: tuple[str, ...]
+
+
+def date_filters(request: DatedRequest) -> DateFilters:
+    """The date bounds a search of `request` reads by, as its query and a link filter's
+    candidates (`link_filters._candidates`) both take them, so the candidates stay a
+    superset of what the legs read: `since` and `until` on each document's date, or on
+    its creation under `date: "created"`, and the kinds an unset `date` compares by
+    their creation (`created_kinds`)."""
+    window = date_range(request.since, request.until)
+    created = request.date == "created"
+    return DateFilters(
+        dated=None if created else window,
+        created=window if created else None,
+        created_kinds=created_kinds(request),
+    )
+
+
+def created_kinds(request: DatedRequest) -> tuple[str, ...]:
+    """The kinds whose documents an unset `date` compares by their creation, when a bound
+    is set; () otherwise."""
+    if request.date is not None or (request.since is None and request.until is None):
+        return ()
+    return created_date_kinds()
+
+
+__all__ = [
+    "DateFilters",
+    "DateRange",
+    "DatedRequest",
+    "created_kinds",
+    "date_filters",
+    "date_range",
+]

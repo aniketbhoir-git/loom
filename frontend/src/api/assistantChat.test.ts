@@ -303,3 +303,18 @@ describe("an answer's charts", () => {
     expect(heard.map(([name]) => name)).toEqual(["citations"]);
   });
 });
+
+describe("completionOf", () => {
+  const RUN = `assistant-${"0".repeat(32)}`;
+
+  it("reads the run id and whether the run takes a label from the answer's completion", () => {
+    const done = { duration_ms: 5, run_id: RUN, feedback_recorded: true, feedback_note_chars: 2000 };
+    expect(completionOf(done)).toMatchObject({ runId: RUN, feedbackRecorded: true, feedbackNoteChars: 2000 });
+  });
+
+  // An answer with no run id offers no label: absent, never read as "".
+  it("leaves out a run id the completion does not carry, or carries in another shape", () => {
+    for (const runId of [undefined, "", 7])
+      expect(completionOf({ duration_ms: 5, run_id: runId, feedback_recorded: true })).not.toHaveProperty("runId");
+  });
+});

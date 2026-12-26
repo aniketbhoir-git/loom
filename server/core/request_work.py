@@ -194,6 +194,12 @@ class RequestWork:
     # wrote under the bot rule from the ledger.
     writer_rule: str = ""
     writer_kind: str = ""
+    # The outbound screen the request ran (`note_screen`): its verdict (`pass`, `redact`,
+    # `block` or `unavailable`), its spans as `<kind>:<count>` comma-joined, and the
+    # revision of the term list it ran under; '' when none ran. Never the text or a term.
+    screen_verdict: str = ""
+    screen_spans: str = ""
+    screen_revision: str = ""
     # The reply budget the call ran under, in characters, None for none; and its cut as
     # `<reason>:<dropped>:<clipped>`, followed by `:<live>:<true|false>` when it left out
     # live hits (`reply_budget.ledger_cut`), "" when the reply was not cut (`note_reply`).
@@ -288,6 +294,12 @@ class RequestWork:
         self.stage_ms[name] = round(float(self.stage_ms.get(name, 0.0)) + ms, 1)
         return ms
 
+    def provider_wait_ms_at(self, now: float) -> float:
+        """The time waited on model providers up to the `perf_counter()` reading `now`, a
+        wait still in flight included. Read without a lock: a torn read is one sample."""
+        in_flight = now - self.provider_since if self.provider_calls > 0 else 0.0
+        return self.provider_wait_ms + in_flight * 1000.0
+
     def partition(self) -> dict[str, float]:
         """The stages marked so far plus `total` (wall since the bag was
         bound); empty when nothing was marked."""
@@ -355,6 +367,12 @@ def restart_request_clock() -> None:
     so far. Outside an HTTP request there is nothing to restart."""
     if _request_began.get() is not None:
         _request_began.set(time.perf_counter())
+
+
+def http_owner_bag() -> RequestWork | None:
+    """The bag of the HTTP request this context runs in (`http_owner`), which a mark on any
+    of its logical calls marks too; None outside an HTTP request."""
+    return _http_owner.get()
 
 
 def http_mirror_marked(scope: Mapping[str, Any] | None = None) -> bool:
@@ -467,10 +485,7 @@ def provider_wait_ms() -> int:
     """The time this request has waited on model providers, a wait still in flight up to
     now included; 0 outside a request."""
     bag = _current.get()
-    if bag is None:
-        return 0
-    in_flight = time.perf_counter() - bag.provider_since if bag.provider_calls > 0 else 0.0
-    return int(bag.provider_wait_ms + in_flight * 1000.0)
+    return int(bag.provider_wait_ms_at(time.perf_counter())) if bag is not None else 0
 
 
 def admitted_scope() -> tuple[str, str] | None:
@@ -601,6 +616,13 @@ def note_served_unknown() -> None:
     served = _served.get()
     if served is not None:
         served.unknown = True
+
+
+def served_unknown() -> bool:
+    """Whether this request's handler served an item whose namespace could not be read
+    (`note_served_unknown`); False outside a request."""
+    bag = _current.get()
+    return bag is not None and bag.served is not None and bag.served.unknown
 
 
 def served_namespaces() -> list[str]:
@@ -792,6 +814,14 @@ def note_writer(rule: str, kind: str) -> None:
     bag = _current.get()
     if bag is not None:
         bag.writer_rule, bag.writer_kind = rule, kind
+
+
+def note_screen(verdict: str, spans: str, revision: str) -> None:
+    """Note the outbound screen the call ran, for its ledger row: its verdict, its span
+    kinds with their counts and its term list's revision; nothing outside a request."""
+    bag = _current.get()
+    if bag is not None:
+        bag.screen_verdict, bag.screen_spans, bag.screen_revision = verdict, spans, revision
 
 
 def note_idempotent_replay(outcome: str) -> None:
@@ -1344,6 +1374,7 @@ __all__ = [
     "note_pg_wait",
     "note_row_namespace",
     "note_schema_skipped",
+    "note_screen",
     "note_served_hits",
     "note_share_held",
     "note_share_wait",

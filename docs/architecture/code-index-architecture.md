@@ -646,7 +646,11 @@ each changed module. This can revisit an importer after a body-only edit. It can
 find an import that never resolved to a file.
 
 `server/code/app/index/dependent_pages.py` looks up the paths of live edges for up to 1,000
-targets at a time. A file that calls a target thousands of times takes one place on the
+targets at a time. The ambiguous targets, every definition of a name the commit adds that
+has more than one, come from the live name table, which a compiler tier keeps writing. A
+batch of them also ends at a target whose hash is a multiple of 512, so a definition added
+or removed changes its own batch, and the next only when it ended its batch or while batches
+end at 1,000 targets. A file that calls a target thousands of times takes one place on the
 page. When the closure pass fills its site limit, the same walk checks the remaining
 declined sites for the names it considered. The commit makes up to eight lookups on 5,000
 paths, with one path of lookahead per lookup. Each read has limits of 10 seconds, 2 million
@@ -681,13 +685,24 @@ the first index publishes `git_head`, each slice can drain two pages under a sha
 `LOOM_CODE_RECONCILE_HEAL_PER_PASS` budget with a minimum of one path.
 
 The cursor record has a 2 MiB limit including room for paths and retries. When only part of
-a commit fits, Loom saves the batches that fit and keeps the step owed. When not even the
-first batch fits, the commit waits for the drain to free room, which is why the drain has a
+a commit fits, Loom saves the lookups that fit and keeps the step owed. When not even the
+first lookup fits, the commit waits for the drain to free room, which is why the drain has a
 leg of its own: inside the walk, which the next pass starts at the entry the last one was
-cut in, one entry's drain could take the rest of every pass. After a drain, a retry with the
-same revision and targets resumes at the first batch that did not fit. `code.index_status`
-warns while repairs remain. The value of `dependents_scans` counts pending lookups and retry
-batches. Its `since` records when the backlog began in Unix seconds.
+cut in, one entry's drain could take the rest of every pass. A step that saves only part of
+its lookups leaves a checkpoint in the record: it names the step by the revision it runs at
+and the files it covers, and lists the lookups the step has saved and how many it listed. A
+retry lists the step's lookups again, from rows a drain or a compiler tier can rewrite and
+through reads a deadline or a ceiling cuts, so a lookup can come back with other targets or
+in another place. After a drain, the retry skips each lookup it saved wherever it now falls
+and saves the others while they fit, a changed lookup as a new one, and the checkpoint keeps
+only the lookups still listed. A step that completes by saving its last lookups clears the
+checkpoint. One whose retry reads every lookup leaves the record as it was, and settling its
+last owed path clears the checkpoint then. A retry of another step starts at its first
+lookup. The extractor re-chunk waits while a step is owed, since it would rewrite the
+symbols and name table the retry reads its lookups from, and `code.index_status` says it is
+paused, with how many of the step's lookups are saved. `code.index_status` warns while
+repairs remain. The value of `dependents_scans` counts pending lookups and retry batches.
+Its `since` records when the backlog began in Unix seconds.
 
 A graph read checks the counts in `dependents_owed`, `dependents_pending` and
 `dependents_scans` together. Any outstanding work makes caller and callee lists
@@ -1709,19 +1724,19 @@ The stamp is split two ways so a change re-derives as little as possible:
 
 Each pass compares the running stamps with those in `code_index_state`. A moved stage is
 re-derived for every file of that family in every indexed namespace, in paced batches
-(`LOOM_CODE_EXTRACTOR_RECHUNK_PER_PASS`, switch `LOOM_CODE_EXTRACTOR_RECHUNK_ENABLED`).
-The walk goes in path order, and each file's edges resolve against the name table as its
-batch finds it, so when the `symbol` stage moved, a caller that sorts before a definition
-the walk adds or removes resolves against the table from before that change. A walk that
-re-derived symbols is therefore followed by a second walk of the `edge` and `guard`
-stages over the same files, which re-resolves their call sites and declined sites,
-writing no chunks and embedding nothing for a file unchanged since its last ingest (one
-whose bytes at head differ runs every stage, as in any heal). A walk with no files in its
-families completes at once. The stamp and every stage key move only when the
-second walk completes, so a stamp that moves again re-plans from the stamps the namespace
-last converged on; during the second walk `code.impact` reads the symbols as current,
-because the walk's stages no longer name `symbol`. An empty recorded stamp is recorded,
-never acted on. So:
+(`LOOM_CODE_EXTRACTOR_RECHUNK_PER_PASS`, switch `LOOM_CODE_EXTRACTOR_RECHUNK_ENABLED`). It
+waits while a dependents step is owed ([symbols and edges](#symbols-and-edges)). The walk
+goes in path order, and each file's edges resolve against the name table as its batch finds
+it, so when the `symbol` stage moved, a caller that sorts before a definition the walk adds
+or removes resolves against the table from before that change. A walk that re-derived
+symbols is therefore followed by a second walk of the `edge` and `guard` stages over the
+same files, which re-resolves their call sites and declined sites, writing no chunks and
+embedding nothing for a file unchanged since its last ingest (one whose bytes at head differ
+runs every stage, as in any heal). A walk with no files in its families completes at once.
+The stamp and every stage key move only when the second walk completes, so a stamp that
+moves again re-plans from the stamps the namespace last converged on; during the second walk
+`code.impact` reads the symbols as current, because the walk's stages no longer name
+`symbol`. An empty recorded stamp is recorded, never acted on. So:
 
 - a code change to a module in `EXTRACTOR_MODULES` re-indexes every repository in the
   affected families, which takes hours on a large deployment; comments and docstrings

@@ -5,7 +5,8 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { act, cleanup, fireEvent, render, screen } from "../test/rtl";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConfirmViewport, confirmAction } from "./ConfirmDialog";
-import { ToastViewport, keepOpenOnToasts, toast } from "./Toast";
+import { ToastViewport, toast } from "./Toast";
+import { keepOpenOnToasts } from "./ui/Modal";
 
 afterEach(() => {
   cleanup();

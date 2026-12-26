@@ -36,7 +36,7 @@ from server.knowledge.app.search import (
     keys_search,
     lexical_search,
 )
-from server.knowledge.domain.date_range import DateRange, date_range
+from server.knowledge.domain.date_range import DateRange, created_kinds, date_range
 from server.knowledge.store import source_candidates
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, COPIED_CHUNKS, LocalCH, ddl
@@ -508,10 +508,10 @@ def test_an_unset_date_compares_a_meeting_by_its_start_and_the_rest_by_their_cha
     bound by parameter, and the change of every other document; `modified` keeps the
     change alone, and no kind name is in the statement's text."""
     base = {"org": "o", "namespace": "ns", "query": "deploy", "since": "2026-11-01T00:00:00Z"}
-    unset = knowledge_search._created_kinds(KnowledgeSearchInput(**base))
+    unset = created_kinds(KnowledgeSearchInput(**base))
     assert unset == ("recording",)
-    assert knowledge_search._created_kinds(KnowledgeSearchInput(**base, date="modified")) == ()
-    assert knowledge_search._created_kinds(KnowledgeSearchInput(**base | {"since": None})) == ()
+    assert created_kinds(KnowledgeSearchInput(**base, date="modified")) == ()
+    assert created_kinds(KnowledgeSearchInput(**base | {"since": None})) == ()
 
 
 async def test_the_search_and_a_search_at_a_past_time_pass_the_excluded_tags_to_their_legs(

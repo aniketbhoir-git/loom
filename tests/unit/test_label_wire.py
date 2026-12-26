@@ -73,6 +73,8 @@ def test_only_an_unread_record_is_retryable() -> None:
     lost = DerivationPendingError("m", run_incomplete=True)
     assert lost.headers() is None
     assert (lost.extra["retryable"], lost.extra["category"]) == (False, "configuration")
+    # The hint served beside the message gives the message's own advice.
+    assert labels.RUN_INCOMPLETE_TEXT.endswith(lost.to_detail()["next_step"])
     unread = RunLabelUnavailableError("m", cause="label_state")
     assert unread.headers() == {"Retry-After": "5"}
     assert (unread.extra["reason"], unread.extra["cause"]) == (

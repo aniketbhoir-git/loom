@@ -25,6 +25,8 @@ from server.memory.domain.provenance import cli_actor
 # One identity for every row the extractor writes: `loom.memory` keys rows by identity, so
 # a key written from another would be a second live row beside the first.
 EXTRACTOR_AGENT: Final = "loom-decisions"
+# The writer identity (agent, user_id, session_id) of every row the extractor writes.
+EXTRACTOR_WRITER: Final = (EXTRACTOR_AGENT, "-", "-")
 # The actor read-back of merged pull request descriptions writes as.
 PR_DECISIONS_ACTOR: Final = "worker:code-pr-decisions"
 # The actors whose versions never freeze a row (frozen rule 3): the sync worker, the

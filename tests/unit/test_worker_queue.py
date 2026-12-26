@@ -16,7 +16,7 @@ def test_a_second_loop_rebuilds_the_queue_and_the_worker() -> None:
     async def _handle(item: Any) -> None:
         seen.append(item)
 
-    lq = LoopBoundQueue(name="t", maxsize=10, handle=_handle)
+    lq = LoopBoundQueue(name="t", maxsize=10, handle=_handle, traced=False)
     assert lq.ensure() is None  # no running loop
 
     async def _one(item: Any) -> asyncio.Queue[Any]:
@@ -39,7 +39,7 @@ def test_a_dead_worker_restarts_and_a_failing_item_is_skipped() -> None:
             raise RuntimeError("boom")
         seen.append(item)
 
-    lq = LoopBoundQueue(name="t", maxsize=10, handle=_handle)
+    lq = LoopBoundQueue(name="t", maxsize=10, handle=_handle, traced=False)
 
     async def _go() -> None:
         q = lq.ensure()

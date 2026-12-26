@@ -52,6 +52,10 @@ COMPUTED_TARGETS = {
     ),
     ("server/core/ch.py", "_fenced_statement"): "ch.insert's own statement, rows stamped",
     ("server/core/chdb.py", "_with_tables"): "a statement's external data, a temporary table",
+    ("server/core/vectors/index/class_store.py", "fill_sql"): (
+        "a class index's fill into its graph table or its staging table, neither under "
+        "namespace retention"
+    ),
     ("server/core/chdb.py", "_fenced_insert"): "the embedded client under ch.insert",
     ("server/core/instances.py", "<module>"): "Postgres cell heartbeats",
     ("server/core/leases.py", "<module>"): "the lease table",

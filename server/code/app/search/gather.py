@@ -20,6 +20,28 @@ from server.code.store.index import CodeRepo
 from server.settings import settings
 
 
+def _configure_history(st: _SearchState, query: str) -> None:
+    # The history leg — merged-PR text scored lexically votes for the files each PR
+    # touched; the top voted files map to their chunk units and join the fusion as a
+    # third RRF list. Runs beside the other two legs (no embedding, three small reads),
+    # gated by shape or forced.
+    pr_mode = settings.code_search_pr_leg.lower()
+    st.use_history = pr_mode == "always" or (pr_mode == "issue" and st.shape == "issue")
+    st.history_cap = float(settings.code_search_pr_leg_cap)
+    st.history_stats = {"prs": 0, "files": 0, "n_prs": 0, "skipped": ""}
+
+    # A question ABOUT a change ("what fixed issue 117585", "PR #114783", "why was X
+    # changed") is answered from the PR plane as a `history` section; the PRs' files may
+    # anchor the ranking below through the rank-lift shape. Number mentions are three
+    # point reads; phrasings reuse the history leg's statement with a pool of N.
+    hist_mode = settings.code_search_history_route.lower()
+    intent = code_history.classify_history_intent(query) if hist_mode != "off" else None
+    if intent is not None and intent.kind == "phrase" and hist_mode != "on":
+        intent = None
+    st.intent = intent
+    st.history_section = {}
+
+
 async def _gather_legs(
     repo: CodeRepo,
     org: str,
@@ -38,6 +60,7 @@ async def _gather_legs(
     extra_terms: list[str] | None,
     pr_leg_before: Any,
     llm_legs: str | None,
+    location_mode: str = "",
 ) -> None:
     """Route 2's evidence: plan the query, configure every leg, and run
     them beside each other; the legs' rows land on `st`. `query` is the text the
@@ -55,29 +78,7 @@ async def _gather_legs(
     # one query embedding per embedder per call: _QueryVecMemo
     _query_vec = _QueryVecMemo(trim.embed_text, work)
 
-    # The two legs are independent reads — the lexical leg needs the corpus stats for
-    # its idf, the vector leg needs the query embedding — so they run together; the
-    # fusion reads both results.
-
-    # The history leg — merged-PR text scored lexically votes for the files each PR
-    # touched; the top voted files map to their chunk units and join the fusion as a
-    # third RRF list. Runs beside the other two legs (no embedding, three small reads),
-    # gated by shape or forced.
-    pr_mode = settings.code_search_pr_leg.lower()
-    use_history = st.use_history = pr_mode == "always" or (pr_mode == "issue" and shape == "issue")
-    st.history_cap = float(settings.code_search_pr_leg_cap)
-    history_stats = st.history_stats = {"prs": 0, "files": 0, "n_prs": 0, "skipped": ""}
-
-    # A question ABOUT a change ("what fixed issue 117585", "PR #114783", "why was X
-    # changed") is answered from the PR plane as a `history` section; the PRs' files may
-    # anchor the ranking below through the rank-lift shape. Number mentions are three
-    # point reads; phrasings reuse the history leg's statement with a pool of N.
-    hist_mode = settings.code_search_history_route.lower()
-    intent = code_history.classify_history_intent(query) if hist_mode != "off" else None
-    if intent is not None and intent.kind == "phrase" and hist_mode != "on":
-        intent = None
-    st.intent = intent
-    st.history_section = {}
+    _configure_history(st, query)
 
     # The card leg — the weekly file cards nearest the query vote for their files; the
     # files' skeleton chunks join the fusion as a capped RRF list (the history leg's
@@ -135,6 +136,9 @@ async def _gather_legs(
                     ns,
                     model,
                     run_lexical=run_lexical,
+                    # A preview can inspect a wrapper found by both legs.
+                    # Fusion takes the lexical row for every shared chunk.
+                    locations_only=location_mode == "paths",
                     tokens=tokens,
                     trim=trim,
                     work=work,
@@ -152,6 +156,7 @@ async def _gather_legs(
                     embedder=embedder,
                     vec_embedder=vec_embedder,
                     run_vector=run_vector,
+                    locations_only=location_mode in ("paths", "preview"),
                     shortlist_n=shortlist_n,
                     path_prefix=path_prefix,
                     scope=scope if constrained else None,
@@ -165,10 +170,10 @@ async def _gather_legs(
                     repo,
                     org,
                     ns,
-                    use_history=use_history,
+                    use_history=st.use_history,
                     tokens=tokens,
                     work=work,
-                    history_stats=history_stats,
+                    history_stats=st.history_stats,
                     pr_leg_before=pr_leg_before,
                     path_prefix=path_prefix,
                     embedder=embedder,

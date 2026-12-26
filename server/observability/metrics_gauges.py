@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
+from server.core.diagnostics import public_only
 from server.observability.metrics import _short_label
 from server.settings import settings as _settings
 
@@ -37,6 +38,13 @@ _worker_partial_failures: dict[str, int] = {}
 # When each worker's repair walk over loom.memory began (Unix seconds), set at every step
 # (`server/memory/workers/repair_walk.py`); a stalled walk shows as a growing age.
 _repair_walk_started: dict[str, float] = {}
+# The steps `after_write.schedule` queued on this process (not detached), most after a
+# request's answer, that have not ended, each by its task with its step's name and when it
+# was queued (monotonic seconds); a step that falls behind shows as a growing age.
+_steps_running: dict[object, tuple[str, float]] = {}
+# The names of the steps this process has queued: one with none running reads 0, since a
+# pushed series that stops keeps its last age.
+_steps_seen: set[str] = set()
 # The age of the oldest privacy removal not yet purged and when it was read (Unix
 # seconds), set at each pass of `knowledge_document_purge`
 # (`server/knowledge/workers/document_purge.py`).
@@ -1465,8 +1473,8 @@ def _register_code_plane_gauges(meter: Any, series: Callable[[str], Callable[[An
 
 
 def _register_worker_gauges(meter: Any) -> None:
-    """Supervised worker failures and walks, what the workers' passes last read, and the
-    Langfuse breaker; no store is touched."""
+    """Supervised worker failures and walks, the ages of after-write steps, what the
+    workers' passes last read, and the Langfuse breaker; no store is touched."""
 
     def _streaks(_options: Any) -> Any:
         from opentelemetry.metrics import Observation
@@ -1509,11 +1517,24 @@ def _register_worker_gauges(meter: Any) -> None:
         unit="s",
     )
 
-    _register_pass_reading_gauges(meter)
+    meter.create_observable_gauge(
+        name="loom.after_write.oldest_step_seconds",
+        callbacks=[_oldest_steps],
+        description="Age of this process's oldest unfinished step of each kind that "
+        "after_write.schedule queued (not detached), from its queueing; 0 for a step it "
+        "queued before with none running.",
+        unit="s",
+    )
+
     _register_governance_gauges(meter)
+    _register_document_purge_gauge(meter)
+    _register_transcription_gauge(meter)
+    _register_embed_repair_gauge(meter)
+    _register_quota_gauge(meter)
+    _register_source_governance_gauges(meter)
     _register_decision_cascade_gauges(meter)
     _register_erasure_gauges(meter)
-    _register_lease_holder_gauges(meter)
+    _register_live_and_credential_gauges(meter)
 
     # Breaker state needs no CH round-trip, so it gets its own callback.
     def _breaker(_options: Any) -> Any:
@@ -1537,10 +1558,9 @@ def _register_worker_gauges(meter: Any) -> None:
     )
 
 
-def _register_pass_reading_gauges(meter: Any) -> None:
-    """What the `label_upkeep`, `knowledge_document_purge`, `knowledge_transcribe`,
-    `conversation_embed_repair` and `org_usage_recount` passes last read, each reported by
-    that pass's process for a while after it."""
+def _register_governance_gauges(meter: Any) -> None:
+    """The labelled outputs waiting for review, as the `label_upkeep` pass last read them,
+    each reported for an hour after that pass by its process."""
 
     meter.create_observable_gauge(
         name="loom.governance.labelled_awaiting_review",
@@ -1560,6 +1580,10 @@ def _register_pass_reading_gauges(meter: Any) -> None:
         unit="s",
     )
 
+
+def _register_document_purge_gauge(meter: Any) -> None:
+    """The privacy purge's lag, as the `knowledge_document_purge` pass last read it."""
+
     meter.create_observable_gauge(
         name="loom.knowledge.purge.lag_s",
         callbacks=[_aged_lag(_purge_lag)],
@@ -1568,6 +1592,11 @@ def _register_pass_reading_gauges(meter: Any) -> None:
         "since. 0 with none. Reported for an hour after that pass, by its process.",
         unit="s",
     )
+
+
+def _register_transcription_gauge(meter: Any) -> None:
+    """The age of the transcription queue, as the `knowledge_transcribe` pass last read
+    it."""
 
     meter.create_observable_gauge(
         name="loom.knowledge.stt.queue_age_seconds",
@@ -1582,6 +1611,11 @@ def _register_pass_reading_gauges(meter: Any) -> None:
         unit="s",
     )
 
+
+def _register_embed_repair_gauge(meter: Any) -> None:
+    """The conversation embedding repair's lag, as the `conversation_embed_repair` pass
+    last left it."""
+
     meter.create_observable_gauge(
         name="loom.conversation.embed_repair_lag_seconds",
         callbacks=[_aged_lag(_conversation_embed_lag)],
@@ -1590,6 +1624,10 @@ def _register_pass_reading_gauges(meter: Any) -> None:
         "for an hour after that pass, by its process.",
         unit="s",
     )
+
+
+def _register_quota_gauge(meter: Any) -> None:
+    """The orgs near their limits, as the `org_usage_recount` pass last counted them."""
 
     meter.create_observable_gauge(
         name="loom.quota.orgs_near",
@@ -1601,7 +1639,7 @@ def _register_pass_reading_gauges(meter: Any) -> None:
     )
 
 
-def _register_governance_gauges(meter: Any) -> None:
+def _register_source_governance_gauges(meter: Any) -> None:
     """What the `knowledge_source_governance` pass last counted, each reported for an hour
     after that pass by its process."""
 
@@ -1715,7 +1753,7 @@ def _register_erasure_gauges(meter: Any) -> None:
     )
 
 
-def _register_lease_holder_gauges(meter: Any) -> None:
+def _register_live_and_credential_gauges(meter: Any) -> None:
     """What the `live_registration_check` and `credential_upkeep` passes in the
     workers-lease holder last counted."""
 
@@ -2549,6 +2587,28 @@ def set_repair_walk_started(worker: str, started: float) -> None:
         pass
 
 
+@public_only
+def note_step_queued(task: object, step: str) -> None:
+    """Publish that `after_write.schedule` just queued the step `task`, unless private work
+    queued it. Never raises."""
+    try:
+        with _worker_failure_lock:
+            name = _short_label(step)
+            _steps_running[task] = (name, time.monotonic())
+            _steps_seen.add(name)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def note_step_ended(task: object) -> None:
+    """Publish that `task` ended. Never raises."""
+    try:
+        with _worker_failure_lock:
+            _steps_running.pop(task, None)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def set_purge_lag(lag_s: float) -> None:
     """Publish the age of the oldest privacy removal still to purge. Never raises."""
     try:
@@ -2956,6 +3016,18 @@ def _live_probe_failing_reading(_options: Any) -> Any:
             return []
         failing = _live_probe_failing
     return [Observation(failing)]
+
+
+def _oldest_steps(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    now = time.monotonic()
+    with _worker_failure_lock:
+        running = list(_steps_running.values())
+        ages = dict.fromkeys(_steps_seen, 0.0)
+    for step, queued in running:
+        ages[step] = max(ages[step], now - queued)
+    return [Observation(age, attributes={"step": s}) for s, age in ages.items()]
 
 
 def _repair_walk_ages(_options: Any) -> Any:

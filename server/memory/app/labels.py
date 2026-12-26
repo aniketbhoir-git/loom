@@ -149,8 +149,9 @@ LABEL_STATE_TEXT: Final = (
     "The label state this write needs could not be read or stored, so nothing was stored. Retry."
 )
 RUN_INCOMPLETE_TEXT: Final = (
-    "This run lost reads while their record could not be stored, so this write's label is "
-    "unknown; nothing was stored. Begin a new run for this write."
+    "This run, a run it continues or the run the write cites lost reads while their record "
+    "could not be stored, so this write's label is unknown; nothing was stored. Write from "
+    "a new run that neither continues nor cites a run that lost reads."
 )
 LABEL_SHADOW_TEXT: Final = (
     "labels and derived_from name namespaces, not derived shadows: name the namespace "
@@ -207,6 +208,7 @@ ALONE_MAX_TEXT: Final = (
 # not a setting: one request's share of the write path, which the pool settings size
 ALONE_AT_ONCE: Final = 4
 # The namespaces of `derived_from` items read at once, each one's items in one read.
+# not a setting: one request's share of the read path, which the pool settings size
 _ITEM_READS: Final = 8
 # A refusal names at most as many namespaces as one label may, and counts the rest.
 _NAMES_LISTED: Final = LABELS_MAX
@@ -395,13 +397,14 @@ async def label_for_write(
     that declares nothing after reading nothing gets on every op, as does a personal
     agent's undeclared write into a namespace that labels people's writes; 503
     `derivation_pending` when a record, label state, grant or item it needs could not be
-    read, or a person's run lost reads there. Last, a label that names a namespace waits for
-    every live build to store labelled rows, and one that drops a namespace for every reader
-    of the target for every build to apply removals: 503 `rollout_incomplete` until then.
-    `replaced`: the label of the version the write revises, when that version is served to
-    the writer, which the answer keeps (`labels.union`), refused `label_too_wide` as a
-    computed label is where the union widens past the limit (`held_to_width`). The writer
-    rule and kind go on the call's ledger row."""
+    read, or when a person's run, a run it continues or the run it cites lost reads there.
+    Last, a label that names a namespace waits for every live build to store labelled rows,
+    and one that drops a namespace for every reader of the target for every build to apply
+    removals: 503 `rollout_incomplete` until then. `replaced`: the label of the version the
+    write revises, when that version is served to the writer, which the answer keeps
+    (`labels.union`), refused `label_too_wide` as a computed label is where the union
+    widens past the limit (`held_to_width`). The writer rule and kind go on the call's
+    ledger row."""
     label = await _computed(ctx, declared)
     if replaced is not None:
         label = revised(replaced, label)
@@ -586,7 +589,7 @@ async def person_user(ctx: WriteContext, label: LabelSet, requested: str) -> str
     person = label.person
     if not person:
         return ""
-    handle = await _handle(ctx, person)
+    handle = await _stored_handle(ctx, person)
     if requested in ("", "-", "*") or requested.lower() == handle.lower():
         return handle
     if "@" in requested and (await aliases.canonical_subject(ctx.org, requested)).lower() == (
@@ -596,7 +599,7 @@ async def person_user(ctx: WriteContext, label: LabelSet, requested: str) -> str
     raise ValidationError(PERSON_ENTRY_USER_TEXT, reason="person_entry_user")
 
 
-async def _handle(ctx: WriteContext, person: str) -> str:
+async def _stored_handle(ctx: WriteContext, person: str) -> str:
     """The login handle, as the directory stores it, of `person` (lower-cased, as a person
     entry names it): the write's audience's when it names the person, which the request's
     reach resolved already; else the account whose handle it is in any case, verified or
@@ -620,12 +623,15 @@ def _derivation_fields(op: Operation) -> str:
 
 def _refused(out: Refusal, limit: int) -> ValidationError:
     """The 422 a refusal of the label rules answers for a label that cannot be stored: a
-    mirror among what it names, or more namespaces than `limit` or more than one person."""
+    mirror among what it names, or more namespaces than `limit` or more than one person.
+    A derivation refusal is a write's to answer (`_derivation_refused`, or pending)."""
     named, names = _listed(out.namespaces)
     if out.reason == "derived_from_mirror":
         return DerivedFromMirrorError(
             DERIVED_FROM_MIRROR_TEXT.format(names=names), namespaces=named
         )
+    if out.reason != "label_too_wide":
+        raise AssertionError(f"a {out.reason} refusal is no label that cannot be stored")
     if out.cause == "persons":
         return LabelTooWideError(
             LABEL_PERSONS_TEXT.format(names=names),
@@ -821,11 +827,13 @@ async def _declared_reach(
 
 async def _declared_persons(ctx: WriteContext, names: Sequence[str] | None) -> list[str]:
     """The person entries `labels` declares, each naming its person as a reader is matched
-    (`_by_handle`)."""
-    return await gather_or_cancel(*(_by_handle(ctx, n) for n in names or () if is_person_entry(n)))
+    (`_reader_entry`)."""
+    return await gather_or_cancel(
+        *(_reader_entry(ctx, n) for n in names or () if is_person_entry(n))
+    )
 
 
-async def _by_handle(ctx: WriteContext, entry: str) -> str:
+async def _reader_entry(ctx: WriteContext, entry: str) -> str:
     """A declared person entry with its person by login handle, lower-cased, as a request
     reads as them (`label_scope.AdmitContext`): an address is read as the handle the
     directory ties it to, so the row it labels is served to that person. The bot part is
@@ -1510,10 +1518,10 @@ async def derivation_gated() -> bool:
     """Whether every live build carries a derived row's removals
     (`label_scope.DERIVED_LABEL_MIGRATION`); an unread fleet answers False. Read once per
     pass: before it, a row that carries removals feeds no derivation."""
-    return await derivation_gate() is True
+    return await derivation_fleet_state() is True
 
 
-async def derivation_gate() -> bool | None:
+async def derivation_fleet_state() -> bool | None:
     """`derivation_gated`, None for a fleet that cannot be read: for a caller that undoes
     what a derivation wrote while the gate is shut, which an unread fleet must not."""
     return await instances.fleet_state_cached(label_scope.DERIVED_LABEL_MIGRATION)

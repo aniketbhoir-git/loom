@@ -1,7 +1,7 @@
 """One root span per Loom call, with the caller metadata and outcome of that call.
 
-Each HTTP op and each MCP `tools/call` starts its own trace, because Langfuse
-erasure deletes whole traces and an MCP batch can mix namespaces. The span the
+Each HTTP op, each MCP `tools/call` and each chat answer starts its own trace, because
+Langfuse erasure deletes whole traces and an MCP batch can mix namespaces. The span the
 call runs under (the request span, or the batch entry span in a batch) gets the
 same identity, so ClickStack's per-span erasure finds it.
 """
@@ -12,12 +12,20 @@ import asyncio
 import contextlib
 import contextvars
 from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass
 from typing import Any, Final, Literal, NamedTuple, cast
+
+from opentelemetry import context, trace
+from opentelemetry.trace import StatusCode
+from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+from starlette.requests import ClientDisconnect
 
 from server.core.diagnostics import codes_only
 from server.core.errors import TIMEOUT_CODES, LoomServerError, error_class
 from server.core.naming import declared_id, org_or_sentinel
 from server.core.recall_labels import cause_text, trigger_word
+from server.observability import inflight
+from server.observability.roots import ROOT_ATTR, Origin
 from server.operations.toolsets import named_toolset
 
 Transport = Literal["", "http", "mcp"]
@@ -72,6 +80,8 @@ _CALLERS = {"plugin", SDK_CALLER, "cli", "agent"}
 # Requests Loom declined; a deployment that cannot serve (`configuration`) is an error.
 _REFUSALS = {"input", "auth", "capacity"}
 _TOOL_OBSERVATION = {"langfuse.observation.type": "tool"}
+# The span attributes one call root may start with.
+_Attributes = Mapping[str, str | int | bool]
 
 
 def parse(value: Any) -> dict[str, str]:
@@ -145,12 +155,16 @@ def enclosing_span() -> Any:
     return _active.get().enclosing
 
 
+def trace_tags(org: str, namespace: str) -> list[str]:
+    """A call's Langfuse trace tags: erasure (`server/erasure/app/backends.py`) finds a
+    tenant's traces by these two `key:value` shapes."""
+    return [f"org:{org}", f"namespace:{namespace}"]
+
+
 def mark_batch_request(auth: Any) -> None:
     """Mark the current span as an MCP batch's request span: Langfuse drops it,
     and it carries the token's org and subject. Its calls may name different
     namespaces, so it names none."""
-    from opentelemetry import trace
-
     span = trace.get_current_span()
     if not span.is_recording():
         return
@@ -175,8 +189,6 @@ def classify(code: Any, status: Any, category: Any = None) -> str:
 def record_outcome(span: Any, value: str) -> None:
     if span is None:
         return
-    from opentelemetry.trace import StatusCode
-
     span.set_attribute("loom.call.outcome", value)
     span.set_attribute("langfuse.observation.metadata.loom_outcome", value)
     # A refusal is a request Loom declined, not a failure to serve it.
@@ -186,27 +198,126 @@ def record_outcome(span: Any, value: str) -> None:
 
 @contextlib.contextmanager
 def mcp_call(
-    params: Mapping[str, Any], headers: Mapping[str, str], operation: str, *, toolset: str
+    params: Mapping[str, Any],
+    headers: Mapping[str, str],
+    operation: str,
+    *,
+    toolset: str,
+    request_id: Any = None,
+    tool: str = "",
 ) -> Iterator[Any]:
-    """A `tools/call`'s span. ``toolset`` is the connection's listing, which names the
-    call over any header or `_meta` value: the URL decides what the client lists."""
+    """The root of one `tools/call`, with the MCP attributes of the GenAI conventions:
+    `tool` is the tool the client called, which the caller names only when a tool of that
+    name exists. The session and the JSON-RPC id are kept only as declared ids: either
+    could carry text. ``toolset`` is the connection's listing, which names the call over
+    any header or `_meta` value: the URL decides what the client lists."""
     meta = params.get("_meta")
     meta = meta if isinstance(meta, dict) else {}
     values = _header_values(headers)
     supplied = meta.get("loom")
     if isinstance(supplied, dict):
         values.update(supplied)
+    attributes: dict[str, str | int | bool] = {
+        ROOT_ATTR: "mcp",
+        **_TOOL_OBSERVATION,
+        "mcp.method.name": "tools/call",
+        "gen_ai.operation.name": "execute_tool",
+    }
+    if tool:
+        attributes["gen_ai.tool.name"] = tool
+    if session := declared_id(headers.get("mcp-session-id")):
+        attributes["mcp.session.id"] = session
+    # The convention types the id as a string; a bool is no id.
+    if isinstance(request_id, int) and not isinstance(request_id, bool):
+        attributes["jsonrpc.request.id"] = str(request_id)
+    elif rid := declared_id(request_id):
+        attributes["jsonrpc.request.id"] = rid
     with bind({**parse(values), "transport": "mcp", "toolset": toolset}):
         carrier = _trace_context(headers, meta)
-        with _call_span("mcp.tool", carrier, operation, _TOOL_OBSERVATION) as span:
+        with _call_span("mcp.tool", carrier, operation, attributes) as span:
             yield span
 
 
 @contextlib.contextmanager
 def http_call(headers: Mapping[str, str], operation: str) -> Iterator[Any]:
     with bind({**from_headers(headers), "transport": "http"}):
-        with _call_span("loom.http", _trace_context(headers), operation) as span:
+        carrier = _trace_context(headers)
+        with _call_span("loom.http", carrier, operation, {ROOT_ATTR: "http"}) as span:
             yield span
+
+
+@dataclass(slots=True, eq=False)
+class OpenCall:
+    """A call root whose span outlives the block that opened it: a streamed answer ends in
+    the response task. `current()` makes it current wherever the call runs; `end()` ends
+    it once."""
+
+    span: Any  # None under private work, or when the start failed
+    outer: Any  # the request span it runs under, or None
+    values: dict[str, str]  # what `bind` declares for the call, its transport included
+    ended: bool = False
+
+    @contextlib.contextmanager
+    def current(self) -> Iterator[Any]:
+        """The call bound and its span current for the block, which never ends it."""
+        with bind(self.values):
+            active = _active.set(_Active(self.span, self.outer))
+            try:
+                if self.span is None:
+                    yield None
+                else:
+                    token = context.attach(trace.set_span_in_context(self.span))
+                    try:
+                        yield self.span
+                    finally:
+                        context.detach(token)
+            finally:
+                _active.reset(active)
+
+    def admitted(self, org: str, namespace: str) -> None:
+        """Name the namespace the call was admitted to on its span and the span it runs
+        under, as the transports do once their gate admits a call: until then both name
+        `-` (`otel.stamp_token_identity`). The identity published for the call stays."""
+        for span in (self.span, self.outer):
+            if span is not None and span.is_recording():
+                span.set_attribute("loom.namespace", namespace)
+                span.set_attribute("langfuse.trace.tags", trace_tags(org, namespace))
+
+    def end(self, error: BaseException | None) -> None:
+        """End the span with the call's outcome; a client that left has none to count."""
+        if self.ended:
+            return
+        self.ended = True
+        if self.span is None:
+            return
+        try:
+            if error is None:
+                record_outcome(self.span, "success")
+            elif not isinstance(error, asyncio.CancelledError | ClientDisconnect):
+                record_outcome(self.span, _error_outcome(error))
+            self.span.end()
+        except Exception:  # noqa: BLE001 — closing telemetry must not fail an answer
+            pass
+
+
+def open_call(
+    name: str,
+    headers: Mapping[str, str],
+    operation: str,
+    *,
+    origin: Origin,
+    transport: Transport,
+) -> OpenCall:
+    """Start the root of a call that `OpenCall.end` ends, linked as `http_call`'s is."""
+    values = {**from_headers(headers), "transport": transport}
+    if codes_only():
+        return OpenCall(None, None, values)
+    with bind(values):
+        span, outer = _start(name, _trace_context(headers), {ROOT_ATTR: origin})
+        if span is not None:
+            stamp(span)
+            _name(span, operation)
+    return OpenCall(span, outer, values)
 
 
 def _error_outcome(error: BaseException) -> str:
@@ -221,10 +332,7 @@ def _error_outcome(error: BaseException) -> str:
 
 @contextlib.contextmanager
 def _call_span(
-    name: str,
-    carrier: Mapping[str, str],
-    operation: str,
-    attributes: Mapping[str, str] | None = None,
+    name: str, carrier: Mapping[str, str], operation: str, attributes: _Attributes
 ) -> Iterator[Any]:
     from server.observability import genai  # genai imports this module
 
@@ -232,10 +340,11 @@ def _call_span(
         if codes_only():
             yield None
             return
-        span, outer = _start(name, carrier, attributes or {})
+        span, outer = _start(name, carrier, attributes)
         active = _active.set(_Active(span, outer))
         try:
-            with _as_current(span):
+            # Tracked with tracing off too: the gauges are metrics.
+            with inflight.track("request", call_transport()), _as_current(span):
                 if span is not None:
                     stamp(span)
                 name_call(operation)
@@ -251,11 +360,17 @@ def _call_span(
 
 
 def name_call(operation: str) -> None:
-    """Name the current call's span after the operation it resolved to."""
+    """Name the current call's span after the operation it resolved to, and hold its
+    in-flight entry to the largest budget of that op (`inflight.set_budget`)."""
     span = _active.get().call
     if span is not None:
-        span.set_attribute("loom.operation", operation)
-        span.set_attribute("langfuse.trace.name", operation)
+        _name(span, operation)
+    inflight.set_budget(operation)
+
+
+def _name(span: Any, operation: str) -> None:
+    span.set_attribute("loom.operation", operation)
+    span.set_attribute("langfuse.trace.name", operation)
 
 
 def _trace_context(*sources: Mapping[str, Any]) -> dict[str, str]:
@@ -271,18 +386,16 @@ def _trace_context(*sources: Mapping[str, Any]) -> dict[str, str]:
     return {}
 
 
-def _start(name: str, carrier: Mapping[str, str], attributes: Mapping[str, str]) -> tuple[Any, Any]:
+def _start(name: str, carrier: Mapping[str, str], attributes: _Attributes) -> tuple[Any, Any]:
     """Start a new root span linked to the caller's span and the span the call
-    runs under. Returns the span and the span it runs under; both None when
-    tracing is unavailable."""
+    runs under. `attributes` carry its origin (`loom.root`), which the orphan-root
+    census reads when the span starts. Returns the span and the span it runs under;
+    both None when tracing is unavailable."""
     try:
-        from opentelemetry import context, trace
-        from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
-
         remote = TraceContextTextMapPropagator().extract(carrier)
         upstream = trace.get_current_span(remote).get_span_context()
         outer = trace.get_current_span()
-        span_attributes: dict[str, str | bool] = {"loom.call.root": True, **attributes}
+        span_attributes: dict[str, str | int | bool] = {"loom.call.root": True, **attributes}
         if upstream.is_valid:
             span_attributes["langfuse.trace.metadata.loom_parent_trace_id"] = (
                 f"{upstream.trace_id:032x}"
@@ -311,8 +424,6 @@ def _as_current(span: Any) -> Iterator[None]:
     if span is None:
         yield
         return
-    from opentelemetry import context, trace
-
     token = context.attach(trace.set_span_in_context(span))
     try:
         yield

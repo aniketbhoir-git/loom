@@ -111,6 +111,37 @@ _MEMORY_VECTORS_USER = (
     (("OTHER", "INSERT"), *_MEMORY_DROP, ("OTHER", "INSERT")),
 )
 _MEMORY_VECTORS_NS = ("memory_vectors.drop", (*_MEMORY_DROP, (L, "loom.memory_vector_state")))
+
+
+# The same for a vector class's graph table and its state, where a user erasure also
+# deletes the `build` row, whose cursor and recall sample are keys of base rows.
+def _class_drop(cls: str) -> tuple[tuple[str, str], ...]:
+    return (
+        ("DROP PARTITION", f"loom.{cls}_hnsw_staging"),
+        ("DROP PARTITION", f"loom.{cls}_hnsw"),
+    )
+
+
+def _class_vectors_user(cls: str) -> tuple[str, tuple[tuple[str, str], ...]]:
+    return (
+        f"class_vectors.drop_{cls}",
+        (
+            ("OTHER", "INSERT"),
+            *_class_drop(cls),
+            (L, f"loom.{cls}_vector_state"),
+            ("OTHER", "INSERT"),
+        ),
+    )
+
+
+_CLASS_VECTORS_NS = (
+    "class_vectors.drop",
+    tuple(
+        step
+        for cls in ("code", "conversations", "entities", "tracker", "other")
+        for step in (*_class_drop(cls), (L, f"loom.{cls}_vector_state"))
+    ),
+)
 # The spelling counts: once a refresh pass that may have read the erased rows has ended,
 # deleted with the other aggregates in a namespace erasure, rebuilt from the live rows of
 # the user's namespaces in a user erasure's `memory.retire`.
@@ -545,6 +576,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom._migration_lock"),  # and released
         ),
     ),
+    _CLASS_VECTORS_NS,
     ("authority_copy.forget", ()),
     ("knowledge_composites.delete", ((D, "loom.knowledge_composites"),)),
     ("knowledge_source_listings.delete", ((D, "loom.knowledge_source_listings"),)),
@@ -665,6 +697,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("session_outcomes.delete", ((D, "loom.session_outcomes_by_user"),)),
+    _class_vectors_user("entities"),
     (
         "memory.retire",
         (
@@ -804,6 +837,8 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ),
     ("namespaces.forget_optout_adder", ()),
     ("subject_last_seen.delete", ((D, "loom.subject_last_seen"),)),
+    # The conversation index's reset request, while the turns still name its namespaces.
+    ("class_vectors.mark_conversations", (("OTHER", "INSERT"),)),
     ("tasks.delete", (("OTHER", "INSERT"), (D, "loom.task_events"), (D, "loom._migration_lock"))),
     (
         "conversations.tombstone",
@@ -903,6 +938,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.instance_transfer_orgs"),
         ),
     ),
+    _class_vectors_user("conversations"),
     # The label sets that hold the user's person entry.
     ("label_state.delete", ((D, "loom.label_sets"),)),
 ]

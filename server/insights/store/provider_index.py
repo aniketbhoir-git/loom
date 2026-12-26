@@ -4,10 +4,11 @@ The catalogue has no fixed-width index. Emptying it removes the refresh markers
 along with the old vectors, so the next governance pass rebuilds it from the cards.
 
 `loom.chunk_vectors` and `loom.memory_vectors` hold copies of `loom.chunks` and
-`loom.memory_embeddings` vectors under a vector index of one width, and so do the
-staging tables a build fills before it moves the parts into them, so they get no
-rebuild twin. At publication their rows, which are the old model's, are removed, and
-each index is declared for the new width (`server/core/schema/vector_index_ddl.py`):
+`loom.memory_embeddings` vectors under a vector index of one width, each vector class's
+`loom.<class>_hnsw` holds copies of its base tables' vectors, and so do the staging
+tables a build fills before it moves the parts into them, so they get no rebuild twin.
+At publication their rows, which are the old model's, are removed, and each index is
+declared for the new width (`server/core/schema/vector_index_ddl.py`):
 ClickHouse refuses every insert of another width.
 
 Each statement is decided by what the table holds and declares, so a publication

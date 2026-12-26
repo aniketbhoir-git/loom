@@ -75,7 +75,8 @@ def test_the_offered_tools_do_not_change_after_a_result_names_others(
     class Replay:
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
             offered.append(sorted(d["function"]["name"] for d in descriptors))
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage = Usage(100, 1)
             if len(offered) == 1:
                 turn.stop = "tool_calls"
@@ -107,7 +108,8 @@ def test_a_call_a_result_names_is_refused_before_dispatch(
 ) -> None:
     class Replay:
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage, turn.stop = Usage(100, 1), "tool_calls"
             turn.calls = [model.ToolCall("lured", name, json.dumps(arguments))]
             if False:

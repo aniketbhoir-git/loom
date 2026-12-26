@@ -30,6 +30,12 @@ REGISTER_TTL_S: Final = 30.0
 # not a setting: long enough for a register of usual speed to end; one that meets a slower
 # register retries
 REGISTER_WAIT_S: Final = 5.0
+# not a setting: an apply reads the scope's rows, checks every term it writes and inserts
+# them in one block, in time linear in the terms: 5,000 terms take under 2 s and 20,000
+# about 6 s, so a namespace at the 100,000-term ceiling ends well under the TTL
+APPLY_TTL_S: Final = 120.0
+# not a setting: an apply queues behind a register or another apply rather than refuse
+APPLY_WAIT_S: Final = 10.0
 
 
 def lease_name(org: str, namespace: str) -> str:
@@ -39,21 +45,21 @@ def lease_name(org: str, namespace: str) -> str:
 
 
 @asynccontextmanager
-async def scope_lease(org: str, namespace: str) -> AsyncIterator[None]:
-    """Hold the scope's claim for the block. OverloadedError when another write of the
-    scope keeps it past the wait; LeaseUnavailable when the lease store cannot answer.
-    ClaimExpired when the block runs past its share of the TTL: a cut before the insert
-    writes nothing, and one at the insert answers `outcome_unknown`, as does the
-    LeaseUnavailable of an insert still unanswered when the block ends: the row may have
-    landed, so read the term before sending the save again. `settle_writes`: an insert
-    the server has not answered keeps the claim until it can no longer land, so the next
-    holder's read never misses a row an earlier holder sent. The wait is recorded either
-    way (`loom.ontology.lease_wait`)."""
+async def scope_lease(org: str, namespace: str, *, apply: bool = False) -> AsyncIterator[None]:
+    """Hold the scope's claim for the block, an apply's (`apply`) for longer.
+    OverloadedError when another write of the scope keeps it past the wait;
+    LeaseUnavailable when the lease store cannot answer. ClaimExpired when the block runs
+    past its share of the TTL: a cut before the insert writes nothing, and one at the
+    insert answers `outcome_unknown`, as does the LeaseUnavailable of an insert still
+    unanswered when the block ends: the row may have landed, so read the term before
+    sending the save again. `settle_writes`: an insert the server has not answered keeps
+    the claim until it can no longer land, so the next holder's read never misses a row an
+    earlier holder sent. The wait is recorded either way (`loom.ontology.lease_wait`)."""
     started = time.monotonic()
     async with leases.holding(
         lease_name(org, namespace),
-        ttl_s=REGISTER_TTL_S,
-        wait_s=REGISTER_WAIT_S,
+        ttl_s=APPLY_TTL_S if apply else REGISTER_TTL_S,
+        wait_s=APPLY_WAIT_S if apply else REGISTER_WAIT_S,
         settle_writes=True,
     ) as held:
         metrics.record_ontology_lease_wait(time.monotonic() - started, held=held)

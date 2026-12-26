@@ -231,6 +231,59 @@ every 15 minutes with the counts. A shared bucket table that cannot be opened or
 `ratelimit_on_error` back to `refuse` (`/v1/admin/settings.set`, applied on the next error)
 to stop admitting unmetered calls while it is fixed.
 
+## LoomAfterWriteStepBehind
+
+A process has a task of the alert's `step` that `after_write.schedule` queued more than five
+minutes ago and that has not ended, for 10 minutes (`loom.after_write.oldest_step_seconds`).
+A request queues most such steps to run after its answer, and a background pass queues some
+of the same beside its own work (a publication lane's `loom-bm25-late-rows`, the expiry
+sweep's `loom-graph-settle-held`). A step's caller does not wait for it; what it writes is
+late. For a write, that is its vectors, its search document, its conflict verdict or its
+entity graph rows, and a search may not find or rank the write until it lands; for a read,
+its trace or its bookkeeping (`memory.search.trace_log`, `memory.served`, `memory.ask.*`). A
+detached task, which drains a queue such as the read batch's, is not counted, nor is a step
+queued under [private work](../architecture/live-broker.md#private-work) or later in a
+[marked request](../architecture/live-broker.md#marked-requests). The steps run in the
+process that queued them, beside its requests or its passes, and wait on what their
+statements and model calls wait on: the process's ClickHouse pool, the service's inserts, a
+provider and, under the Postgres memory authority, the process's Postgres pool, whose
+connection a step waits for up to `LOOM_PG_STATEMENT_TIMEOUT_MS`, as background work does
+([connection budget](postgres.md#connection-budget)).
+
+First step: `memory.ask.deferred_consistency` waits on the consistency judge's model call,
+each attempt bounded by `LOOM_LLM_REQUEST_TIMEOUT_S`: look at the model provider.
+`loom-conversation-embed` waits on the embedding provider, one call for each 10 turns its
+thread queued, and on the thread's lock: look at the embedding provider. A turn it has not
+stored after five minutes is stored by [the conversation embedding
+repair](#loomconversationembedrepairbehind). For any step, read the statements it still runs
+on every replica (`clusterAllReplicas` over `LOOM_CH_CLUSTER`) and those it ran in
+`system.query_log` the same way: each carries its caller's `log_comment`, a request's or a
+pass's, with the step's name after it.
+
+```sql
+SELECT elapsed, Settings['log_comment'] AS tag, query
+FROM clusterAllReplicas('<cluster>', system.processes)
+WHERE has(splitByChar(' ', Settings['log_comment']), {step:String})
+ORDER BY elapsed DESC
+```
+
+A write request's step also has one row in `loom.write_trace` once it ends (a pass's has
+none), so a stuck one has none yet, but the steps that ended around it show where the time
+went: a `provider_ms` near `latency_ms` points at the model provider, and `span_ms` names
+the span that grew ([where a write's time
+went](../guides/debugging.md#where-a-writes-time-went)). Then the process's ClickHouse pool
+([LoomClickHousePoolSaturated](#loomclickhousepoolsaturated)) and, under the Postgres memory
+authority, its Postgres pool ([LoomPostgresPoolSaturated](#loompostgrespoolsaturated)).
+
+```sql
+SELECT toStartOfFiveMinutes(ts) AS t, count() AS steps,
+       quantile(0.99)(lag_ms) AS lag_p99_ms, quantile(0.99)(latency_ms) AS run_p99_ms,
+       quantile(0.99)(provider_ms) AS provider_p99_ms
+FROM loom.write_trace
+WHERE step = {step:String} AND ts > now() - INTERVAL 1 HOUR
+GROUP BY t ORDER BY t
+```
+
 ## LoomLatencyBudgetFastBurn
 
 Over the last hour and the last 5 minutes, more than 14.4% of one SLO class's `ok` requests
@@ -503,6 +556,80 @@ pass, its status and its error ([worker status](monitoring.md#worker-status)). A
 that fails also raises [LoomWorkerFailing](#loomworkerfailing); one whose passes stopped,
 or never end, raises only this alert: look for a pass held at its deadline or a process
 that stopped running it.
+
+## LoomTraceOrphans
+
+A process exported trace roots in the last hour that no request, worker pass or registered
+origin opened, for 15 minutes. Each entry point opens one root span and names its origin in
+`loom.root` (an HTTP op, an MCP tool call, a chat answer, a worker pass, a live leg, a CLI
+command or one unit of background work); any other root is an orphan, whose spans show
+apart from the work that caused them. The count is per process: each process counts the
+roots it exported and the rule fires per `instance`. A server process shows the same count
+as `trace_orphans` on its `/v1/health`. Workers in a child process
+(`LOOM_WORKERS_PROCESS=child`, the default) answer no `/v1/health`: their count shows only
+as that process's `loom.health.problems` and `loom.trace.orphan_roots` series. Work that
+can touch private sources runs untraced and is never counted.
+
+First step: in the backend the configured trace exporter sends to, filter the last hour's
+spans on `loom.trace.orphan = true` and group them by span name and instrumentation scope.
+With the ClickHouse traces table, for example:
+
+```sql
+SELECT SpanName, ScopeName, count()
+FROM default.otel_traces
+WHERE SpanAttributes['loom.trace.orphan'] = 'true' AND Timestamp > now() - INTERVAL 1 HOUR
+GROUP BY 1, 2
+ORDER BY 3 DESC
+```
+
+The fix is in code: the span name and scope name what opened the orphan, which needs a root
+of its own or to run untraced. File an issue naming the span. Raise
+`alerts.prometheusRule.traceOrphansThreshold` to silence a known orphan while its fix
+waits; the alert clears an hour after the last one.
+
+## LoomStuckWork
+
+The oldest work of one kind in a process has run `stuckWorkBudgetFactor` (2) times its
+budget, for `stuckWorkFor` (10 minutes). The alert's `kind` label names which:
+
+- a `request` is an HTTP op or an MCP tool call, aged by its Loom time (its wall time less
+  its waits on model providers, live upstreams and gates) against the largest budget its op
+  holds a call of its consumer to, its base budget or a shape's;
+- an `answer` is an assistant answer, from admission until its slot is given back, against
+  `LOOM_ASSISTANT_ANSWER_TTL_S`;
+- a `live_leg` is one leg of a live read, against the deadline of the read that runs it.
+
+Each process exports the `loom.inflight.*` gauges for its own work, so this query, with the
+alert's `kind`, names the process and the transport whose ratio fired:
+
+```promql
+max by (instance, loom_transport) (loom_inflight_oldest_budget_ratio{kind="request"})
+```
+
+The work is still running, so no ledger row names it yet. The first metrics export that
+reads an entry at twice its budget logs one warning, `work in flight at N times its budget`,
+with `kind`, `op` (`-` for an answer or a leg), `request` (the request id), `age_s` and
+`budget_s` (in seconds), and no tenant, argument or content; a process that exports no
+metrics logs none. At the chart's defaults the alert fires about ten minutes after that
+line.
+
+First step, by kind:
+
+- `answer`: the answer runs past the time-to-live that ends its model run, so its response
+  or its close has not ended. It holds one of its namespace's answer slots in that process,
+  and askers there read `OVERLOADED` once every slot is held
+  ([failures](../architecture/assistant.md#failures-and-next-steps)). The warning's request
+  id is the answer's, and its `assistant.ask` ledger row appears once the slot is given
+  back.
+- `request`: the warning names the op and the request id while the call runs, and the
+  ledger row of that request id appears when it ends. A request that never ends is a hang:
+  report it in an issue with the warning and a stack dump of the process taken before it
+  restarts. A restart ends it.
+- `live_leg`: the read that ran the leg returned it as `cut_off: deadline` and cancelled
+  it, but the leg has not ended: its engine's runner does not stop when cancelled. The
+  `live.leg` audit rows of the warning's request id name the registration and its engine;
+  report it in an issue with the warning. An upstream that answers with errors is
+  [`LoomLiveLegFailing`](#loomlivelegfailing).
 
 ## LoomAuditVerifyBehind
 
@@ -1303,12 +1430,15 @@ of the newest round, with the answer's status and refusal code or why it did not
   and its lookup refused it.
 - `secret_document`: a document holding a secret was stored and served with the secret.
   Each round writes the document again, so the check reads the screen as it is now.
+- `outbound_screen`: the outbound screen let a synthetic address through to `everyone`:
+  its email detector did not find it, or `content.screen` was refused another way.
 - A check that did not run names why: `unreachable` (`public_base_url` sends nowhere from
   the server), `auth_off`, `public_base_url_unset`, `namespace_taken:<name>` (a canary
   namespace name holds another principal's data or namespace; set
   `security_canary_namespaces`), `principal_in_other_org`, `principal_taken`, `no_roles`,
   `token_roles_unread` (`namespace.list_mine` could not read the probe token's roles, so
-  `canary_reach` had none to judge), `request_cap`, `timeout`, `seed_pending` (the memory
+  `canary_reach` had none to judge), `rollout_pending` (a live replica does not serve
+  `content.screen` yet), `request_cap`, `timeout`, `seed_pending` (the memory
   or document the round wrote could not be read yet; the next round writes it again),
   `error` (the round stopped on a failure of its own, such as a store read; the server log
   names it), a 5xx status, a 408 or 429 status (the request timed out or was rate limited

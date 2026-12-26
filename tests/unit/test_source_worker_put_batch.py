@@ -961,15 +961,19 @@ def test_the_texts_a_call_holds_are_bounded_however_far_they_inflate(
     assert lane.copies(src.source_id) == _uris(src, "page-1", "page-2")
 
 
-@pytest.mark.parametrize("answered", ["unchanged", "too_large"])
+@pytest.mark.parametrize("answered", ["unchanged", "too_large", "extracted"])
 def test_the_texts_a_call_inflates_count_against_the_bound_when_none_is_written(
-    world: ops._World, lane: ops._Library, monkeypatch: pytest.MonkeyPatch, answered: str
+    world: ops._World,
+    lane: ops._Library,
+    extractor: _Extractor,
+    monkeypatch: pytest.MonkeyPatch,
+    answered: str,
 ) -> None:
-    """Fails when a text the call inflates for an entry it answers without a write, one
-    the exclusion list names or one past the live bound, is not counted against the
-    bound: inflating it costs the call as much as a text it writes, so a body of small
-    gzip payloads answered so would inflate without limit. The entry whose text passes
-    the bound must answer BATCH_SPLIT, and the entries after it not_attempted."""
+    """Fails when a text the call inflates or extracts for an entry it answers without a
+    write, one the exclusion list names or one past the live bound, is not counted
+    against the bound: reading it costs the call as much as a text it writes, so a body
+    of small gzip payloads answered so would inflate without limit. The entry whose text
+    passes the bound must answer BATCH_SPLIT, and the entries after it not_attempted."""
     src = world.assign()
     claim = ops._claim().claim
     monkeypatch.setattr(ingest_lane, "BATCH_TEXT_BYTES_MAX", 2_500)
@@ -985,14 +989,21 @@ def test_the_texts_a_call_inflates_count_against_the_bound_when_none_is_written(
             return names
 
         monkeypatch.setattr(turns, "excluded_addresses", excluded_addresses)
-    else:
+    elif answered == "too_large":
         # Each text is past the live bound, and is inflated up to it.
         for module in (turns, ingest_lane):
             monkeypatch.setattr(module, "MAX_LIVE_TEXT_BYTES", 1_000)
+    else:
+        # Each extracted text is past the live bound, and counts up to it.
+        monkeypatch.setattr(ingest_lane, "MAX_LIVE_TEXT_BYTES", 20)
+        monkeypatch.setattr(ingest_lane, "BATCH_TEXT_BYTES_MAX", 50)
+        entries = [_document(f"file-{n}") for n in range(1, 5)]
     answer = _batch(claim, *entries)
-    assert _statuses(answer) == [answered, answered, "failed", "not_attempted"]
+    status = "too_large" if answered == "extracted" else answered
+    assert _statuses(answer) == [status, status, "failed", "not_attempted"]
     assert answer.results[2].error_code == "BATCH_SPLIT"
     assert lane.copies(src.source_id) == []
+    assert len(extractor.calls) == (3 if answered == "extracted" else 0)
 
 
 def test_a_wait_at_the_write_refuses_the_call_until_an_earlier_entry_is_answered(

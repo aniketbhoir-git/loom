@@ -121,7 +121,9 @@ Every match carries a trust `status`:
 | `quarantined` | Its last `strike_limit` runs all failed; dropped unless `include_quarantined=true`. The next success lifts it.            |
 
 `templates_only=true` returns templates alone. `for_agent` shows the calling agent's own
-runs; `run_stats_by_agent` breaks them down per agent.
+runs; `run_stats_by_agent` breaks them down per agent, and holds the calling agent's
+entry alone on a match of a copied procedure
+([provenance](../provenance.md#copied-text-reaching-a-model)).
 
 ### Localised guidance
 

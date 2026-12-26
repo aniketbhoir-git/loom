@@ -38,7 +38,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from server.core import backup_points, patch_parts, replicas
-from server.core.backup_groups import group_of
+from server.core.backup_groups import groups_holding
 from server.core.ch import get_client, statement_timeout
 from server.core.ch_errors import error_code
 from server.core.datetimes import naive_utc_now
@@ -337,9 +337,10 @@ async def _run_lightweight(
 ) -> dict[str, int]:
     """Send each statement as lightweight UPDATEs under the patch guard. The run stops at
     a statement the guard cannot take, and the entries it did not finish go on once the
-    fold worker has folded the table. No statement is sent while a backup of the table's
-    group runs: one that starts mid-run stops it before the next statement, since a patch
-    written during the backup makes it take the group again. A statement that writes into
+    fold worker has folded the table. No statement is sent while a backup of a group that
+    holds the table runs (`backup_groups.groups_holding`): one that starts mid-run stops it
+    before the next statement, since a patch written during the backup makes it take the
+    group again. A statement that writes into
     a held partition is left for a later pass, and the run goes on with the next one."""
     used, rows = await store.patch_bytes(table, ch=ch)
     patches = _Patches(
@@ -350,7 +351,7 @@ async def _run_lightweight(
     if not patches.fits(0):
         return {"waiting_for_fold": 1}
     cluster = await replicas.cluster(ch)
-    group = group_of(table)
+    groups = groups_holding(table)
     sent = held = 0
     stopped: dict[str, int] = {}
     started = time.monotonic()
@@ -359,7 +360,7 @@ async def _run_lightweight(
         if time.monotonic() - started > _SEND_BUDGET_S:
             stopped = {"left_for_next_pass": len(statements) - sent}
             break
-        if await backup_points.backup_running(group, ch=ch):
+        if any([await backup_points.backup_running(g, ch=ch) for g in groups]):
             stopped = {"paused_for_backup": 1}
             break
         if time.monotonic() - held_read >= _HELD_READ_S:

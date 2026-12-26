@@ -624,7 +624,7 @@ def mask_entity(
     if not hidden:
         return
     unknown = columns is None and catalogue_of(entity.origin) is not None
-    first = min(hidden.values()) if unknown else ""
+    first = min(hidden.values())
 
     def class_of(*names: str) -> str | None:
         """The class of the first of `names` hidden: `first` when the columns are unknown."""

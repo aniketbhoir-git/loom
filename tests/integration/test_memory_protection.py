@@ -347,6 +347,7 @@ def _pinned_entry(value: str) -> dict[str, Any]:
 
 
 def _entry(value: str, **more: Any) -> dict[str, Any]:
+    more = {"labels": [], **more}  # as `_Team.post` declares for a bot's single write
     return {k: v for k, v in _note(value, **more).items() if k != "agent"}
 
 

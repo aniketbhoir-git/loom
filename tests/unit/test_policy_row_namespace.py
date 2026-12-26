@@ -1002,7 +1002,9 @@ def _asked(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
     """Stand in the gate: each (op, identity) it is asked with."""
     asked: list[tuple[str, dict[str, Any]]] = []
 
-    async def _gate(op: Any, identity: dict[str, Any], _raw: Any, *, request_id: str) -> None:
+    async def _gate(
+        op: Any, identity: dict[str, Any], _raw: Any, *, request_id: str, **_: Any
+    ) -> None:
         asked.append((op.name, dict(identity)))
 
     monkeypatch.setattr(policy_gate, "gate", _gate)

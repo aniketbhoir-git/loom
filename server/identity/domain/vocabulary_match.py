@@ -195,7 +195,10 @@ class Matcher:
         first token probes the index. The longest key that fits a span wins it whatever
         happens to it then: an entry matched before, or a guard that refuses the span,
         leaves it to no shorter key and to no key starting inside it."""
-        ws = words(text)
+        return self.scan_words(words(text), limit=limit)
+
+    def scan_words(self, ws: Sequence[Word], *, limit: int | None = None) -> Scan:
+        """`scan` over the `words` of a text, so several matchers read one fold of it."""
         tokens = tuple(t for w in ws for t in w.tokens)
         last = [False] * len(tokens)  # whether the token ends its word
         word_of: list[int] = []

@@ -126,8 +126,10 @@ async def declared_key_kinds(
 ) -> list[tuple[str, str, str, list[str]]]:
     """(namespace, name, source_id, key kinds) of each source of the org whose live
     profile row declares a key kind (`key_kinds`), with the source id that wrote the row:
-    one statement over the org's prefix of the table's key, which reads one row per such
-    source, at most `_FLEET_READ`."""
+    one statement over the org's range of the table's `(org, namespace, source_name,
+    rule_id)` key under FINAL, which reads every rule row of the org's sources (exclusion,
+    trust and extractor rows among them) and returns one row per source that declares a
+    key kind, at most `_FLEET_READ`."""
     rows = await (ch or _default_client()).query_all(
         "SELECT namespace, source_name, toString(source_id) AS source_id, "
         "JSONExtract(value, 'key_kinds', 'Array(String)') AS key_kinds "

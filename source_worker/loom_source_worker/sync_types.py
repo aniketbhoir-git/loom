@@ -64,13 +64,13 @@ ONE_DOCUMENT: Final[frozenset[ReaderCode]] = frozenset(
 class ReaderError(Exception):
     """Only a fixed code leaves a reader: no upstream text, id or argument. With
     `rate_limited`, the upstream's answer may come too, as its status and its rate-limit
-    headers alone (`budget.observation`), which the turn reports to the server. `detail`
-    is text the approved mapping itself holds, never the upstream's: with
-    `upstream_disabled`, what an upstream admin does to turn the API on again. With
-    `api_version_changed` it is the version the upstream reported, at most 64 visible
-    ASCII characters. `follow_up` says a fetch failed in a call after its first, one that
-    reads more of the document: the document is counted under that reason, and the
-    failure says nothing of whether the document is there or readable."""
+    headers alone (`budget.observation`), which the turn reports to the server. With
+    `upstream_disabled`, `detail` is text the approved mapping holds, never the
+    upstream's: what an upstream admin does to turn the API on again; with
+    `api_version_changed`, the version the upstream reported, at most 64 visible ASCII
+    characters. `follow_up` says a fetch failed in a call after its first, one that reads
+    more of the document: the document is counted under that reason, and the failure says
+    nothing of whether the document is there or readable."""
 
     def __init__(
         self, code: ReaderCode, *, observation: Observation | None = None, detail: str = ""

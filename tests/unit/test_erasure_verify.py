@@ -155,11 +155,13 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
     # the label sets and removal entries of the namespace and its derived shadow, the items
     # of per-item labels in its mirrors, the consents that let a bot read the namespace as a
     # person, the centroids of its clustered copies, the runs' reads of the namespace, the
-    # staging rows of its vector index builds, and the records and labels of the assistant
-    # answers asked in or reading the namespace
+    # staging rows of its vector index builds, the records and labels of the assistant
+    # answers asked in or reading the namespace, and each vector class's graph and staging
+    # tables
     assert {"loom.chunk_vectors_staging", "loom.memory_vectors_staging"} <= set(out)
     assert "loom.answer_feedback" in out
-    assert len(out) == 184 and sum(out.values()) == 0
+    assert {"loom.code_hnsw", "loom.other_hnsw_staging"} <= set(out)
+    assert len(out) == 195 and sum(out.values()) == 0
     # A tombstoned row is residue too: no count reads FINAL or a live predicate.
     for sql, _ in ch.query_one_calls:
         assert " FINAL" not in sql and "tombstoned_at" not in sql, sql
@@ -314,11 +316,14 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
     assert "loom.knowledge_group_members" in out
     # the rows person erasures left outside their reach whose key names the user
     assert "loom.speaker_outside_rows" in out
-    # the staging rows of the vector index builds that copied the user's vectors
+    # the staging rows of the vector index builds that copied the user's vectors, and the
+    # conversation and entity graphs, whose rows carry a user; the code graph's do not
     assert {"loom.chunk_vectors_staging", "loom.memory_vectors_staging"} <= set(out)
     # the answers the user asked or whose audience is the user alone, and the user's labels
     assert "loom.answer_feedback" in out
-    assert len(out) == 128
+    assert {"loom.conversations_hnsw", "loom.entities_hnsw_staging"} <= set(out)
+    assert "loom.code_hnsw" not in out
+    assert len(out) == 133
     assert "loom.shared" in out  # the copies promoted from the user or a summary of them
     assert "loom.blob_uploads" in out  # who uploaded what: the user's go
     # the user's supporter rows, and any bot-rule candidate left with no supporter

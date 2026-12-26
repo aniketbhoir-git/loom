@@ -197,13 +197,13 @@ async def _passes_failing(
         row = {"memory_type": "semantic", "version": 1, "content_sha256": ""}
         return [{**k, **row, "value": k["memory_key"]} for k in keys]
 
-    async def extract(value: str) -> list[str] | None:
+    async def extract(value: str) -> w.Named | None:
         attempts[value] = attempts.get(value, 0) + 1
         if fails(value, attempts[value]):
             if unparseable:
                 return None
             raise RuntimeError("provider unavailable")
-        return ["entity"]
+        return w.Named(["entity"], {})
 
     async def apply(items: Any, **kw: Any) -> dict[str, int]:
         return {}

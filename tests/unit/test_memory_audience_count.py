@@ -471,6 +471,118 @@ def test_the_memory_leg_reads_searched_only_when_its_fan_out_was_counted(
     assert "2" not in cov.summary and "audience" not in cov.summary
 
 
+def test_memory_search_reports_the_cut_of_the_label_scope_its_hits_are_labelled_from(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when memory.search labels its hits outside the count its coverage reads: a
+    label scope whose sets name a namespace the audience cut costs rows no read counts, so
+    the memory leg of a first page over the fan-out reads partly searched for the
+    audience."""
+    from server.auth import audience_label, reach
+    from server.core import label_scope
+    from server.memory.api.models_search import _MemorySearchHit
+    from server.memory.app.search.request import _settle_scope
+
+    asked = MemorySearchInput(org="acme", namespace="team", query="q", namespace_scope="all_mine")
+    hit = _MemorySearchHit(
+        memory_key="k1", memory_type="semantic", content_excerpt="k1", distance=0.1, similarity=0.9
+    )
+    hit._row_identity = ("writer", "-", "-")
+
+    async def search(input: MemorySearchInput) -> MemorySearchOutput:
+        out = MemorySearchOutput(results=[hit], embedding_model="m")
+        out._settled_input = _settle_scope(asked)
+        return out
+
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        # As `request_scope` notes a scope whose label sets name a namespace the audience cut.
+        reach.note_uncounted()
+        return label_scope.LabelScope(targets=tuple(sorted(targets)))
+
+    async def labels(org: str, namespaces: Any) -> dict[str, str]:
+        return dict.fromkeys(namespaces, "internal")
+
+    async def not_ended(*args: Any, **kwargs: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(handler, "_memory_search", search)
+    monkeypatch.setattr(handler.scan_ceiling, "refuse_search", lambda *_a: None)
+    monkeypatch.setattr(handler.serve_line, "mark_ended", not_ended)
+    monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr(audience_label, "audience_labels", labels)
+    served = asyncio.run(handler.handle_memory_search_op(asked))
+    assert hit.audience_label == "internal"
+    assert served.coverage is not None
+    [leg] = served.coverage.legs
+    assert (leg.state, leg.reason) == ("partial", "audience")
+
+
+@pytest.mark.parametrize(
+    ("noted", "lost"), [("search", True), ("labels", True), ("another_leg", False)]
+)
+def test_a_loom_search_memory_leg_reads_partial_only_for_what_its_own_reads_cost(
+    monkeypatch: pytest.MonkeyPatch, noted: str, lost: bool
+) -> None:
+    """Fails when the labelled rows the audience cut mark every leg of the request: the
+    memory section counts its own reads, so a cut its search's label scope noted, or the
+    scope its hits are labelled from, makes it partial and leaves the count around it
+    unmarked, and one another leg's read noted while it ran does not."""
+    from server.auth import audience_label, reach
+    from server.core import label_scope
+    from server.memory.api.models_search import _MemorySearchHit
+    from server.memory.app.loom_search import fanout
+
+    hit = _MemorySearchHit(
+        memory_key="k1", memory_type="semantic", content_excerpt="k1", distance=0.1, similarity=0.9
+    )
+    hit._row_identity = ("writer", "-", "-")
+
+    async def memory(input: MemorySearchInput, *, repo_namespace: str) -> MemorySearchOutput:
+        if noted == "search":
+            reach.note_uncounted()
+        return MemorySearchOutput(results=[hit], embedding_model="m")
+
+    async def kept(*args: Any) -> None:
+        return None
+
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        # As `request_scope` notes a scope whose label sets name a namespace the audience cut.
+        if noted == "labels":
+            reach.note_uncounted()
+        return label_scope.LabelScope(targets=tuple(sorted(targets)))
+
+    async def labels(org: str, namespaces: Any) -> dict[str, str]:
+        return dict.fromkeys(namespaces, "internal")
+
+    monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory)
+    monkeypatch.setattr(fanout, "drop_off_line_search_hits", kept)
+    monkeypatch.setattr(fanout, "_memory_input", lambda plan: None)
+    monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr(audience_label, "audience_labels", labels)
+    plan = SimpleNamespace(
+        org="acme",
+        namespace="team",
+        named=None,
+        namespaces=("team", "s"),
+        namespace_scope="all_mine",
+        instants=None,
+        repo_namespace="",
+        namespaces_skipped=[],
+        input=SimpleNamespace(page="", include_scoped=False),
+    )
+
+    async def answer() -> tuple[coverage_tally.Tally, Any]:
+        with coverage_tally.collect() as outer:
+            if noted == "another_leg":
+                reach.note_uncounted()
+            return outer, await fanout._MemorySection().run(plan)  # type: ignore[arg-type]
+
+    outer, result = asyncio.run(answer())
+    assert hit.audience_label == "internal"
+    assert result.audience_lost is lost
+    assert outer.audience_uncounted is not lost
+
+
 # The store's read itself: every test of the search reads it through a fake.
 _holds_user_rows = embeddings.holds_user_rows
 SERVED = ("active", "conflicted")

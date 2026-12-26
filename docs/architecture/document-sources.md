@@ -1341,17 +1341,17 @@ generation, profile digest, selection, items, whether to list everything (`full`
 on the source's [exclusion list](#a-sources-exclusion-list), at most 1,000, which the
 turn skips, and the source's `access` with, for a mirrored source, its
 `permission_lag_bound_s`. The claim also carries `page_size_floor` and `page_retries`,
-the `knowledge_page_size_floor` and `knowledge_page_retries` settings at the claim, which
-a mapped listing steps a failing page down with ([page size](source-mapping.md#page-size)).
-It also answers `proven`, the capability words the stored
-[qualification](source-contract.md#qualification) proved for the spec the turn binds,
-its `profile_digest`, empty for none, and `cursor_hold_left`, the turns that may still
-keep the checkpoint on a page whose document failed with `upstream_unavailable` or
-`timeout`: 3, less the turns that kept it since a commit last moved it. Each commit
-carries a `seq` that rises by one, an opaque `checkpoint` of at most 4,096 bytes, the
-turn's counts so far and, once a document failed, `failed_reasons`: the failed
-documents by reason, each one of a closed set, at most 16, with any other reason
-refused 422. A commit whose `seq` the state already holds answers
+the `knowledge_page_size_floor` and `knowledge_page_retries` settings at the claim,
+which a mapped listing steps a failing page down with
+([page size](source-mapping.md#page-size)). It also answers `proven`, the capability
+words the stored [qualification](source-contract.md#qualification) proved for the spec
+the turn binds, its `profile_digest`, empty for none, and `cursor_hold_left`, the turns
+that may still keep the checkpoint on a page whose document failed with
+`upstream_unavailable` or `timeout`: 3, less the turns that kept it since a commit last
+moved it. Each commit carries a `seq` that rises by one, an opaque `checkpoint` of at
+most 4,096 bytes, the turn's counts so far and, once a document failed,
+`failed_reasons`: the failed documents by reason, each one of a closed set, at most 16,
+with any other reason refused 422. A commit whose `seq` the state already holds answers
 `ok` and writes nothing, so a retried commit is safe, the last one included. The last
 commit says `done` with `listing: complete` or `partial`, `held` when the turn kept its
 checkpoint for such a document ([a held cursor](source-mapping.md#the-engines-turn)),
@@ -3408,8 +3408,16 @@ the public fallback. No reranking provider receives the provisional pools.
     host that sets `LOOM_SESSION_PROTECTION` decides instead: `v1` declares, with output
     piped too, and any other non-empty value does not, at a terminal too. Without the
     variable, piped or redirected output does not declare, whatever standard error and
-    standard input are. `ingest-transcript`, `memory-search`, `import-recall`, `export` and
-    `import` send no declaration.
+    standard input are. `ingest-transcript` and `import-recall` send no declaration: a
+    transcript on a disk can be of a session that was flagged, which automatic capture
+    leaves out. `reextract`, which replays stored turns, sends none either and is refused
+    wherever mirrored sources are on; `import-brain` sends none, and its ops carry no
+    session content. `import` follows the rule: it sends the bundle its caller named and,
+    with `--prune`, the keys and versions of the copies and links it removes; its reads
+    serve no mirrored text. A bundle from a Loom that took a flagged session's transcript
+    can hold its text, which is its exporter's choice to pass on. `memory-search` and
+    `export` follow the rule too: the first prints its answer and ends, and the reads of
+    the second serve no mirrored text.
   - The dashboard declares on every request. A browser profile that has shown a flagged
     answer sends no `ui.vitals`, in any tab and for anyone who signs in, until its site
     data is cleared.

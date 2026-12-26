@@ -978,9 +978,9 @@ def test_the_entity_extractor_names_each_rows_org(metered, monkeypatch, caplog) 
     async def under_cap(pairs: Any) -> dict[Any, bool]:
         return dict.fromkeys(pairs, False)
 
-    async def extract(value: str) -> list[str]:
+    async def extract(value: str) -> ee.Named:
         await _model_call(seen)
-        return ["alice"]
+        return ee.Named(["alice"], {})
 
     monkeypatch.setattr(ee, "namespaces_over_cap", under_cap)
     monkeypatch.setattr(ee, "emit_split_cost_events", lambda *a, **kw: None)

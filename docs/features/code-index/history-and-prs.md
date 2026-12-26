@@ -145,28 +145,28 @@ wrote, rows a backfill or an erasure rewrote, and a removed PR, whose links it r
 The ledger keeps the first 2,000 characters of a description; when that excerpt was cut,
 the pass reads the full description again, at most 50 per entry and within the pass's
 time, and the rest wait for the next pass while the other PRs are derived: from the forge
-with the entry's token, in one request for the pull request that reads none of its
-files, or for an entry read from its mirror's history, from the merge commit's message in
-the mirror on the host that runs the pass. A forge answers 404 for a repository the
-token cannot see as it does for a pull request it no longer holds, so the pass reads the
-forge again only when the entry's sync in the same pass answered. A PR the forge then
-answers 404 or 410 for, or no longer reports merged, is derived from its stored text; any
-other forge or mirror failure stops the reads, and the rest wait. A pass that cannot read
-a description again (a forge entry without a token, a sync the forge refused, or a mirror
-on another host) derives a PR whose links are missing or behind its row from the stored
-text and records that the text was cut, so a later pass that can read the description
-derives the PR again; until then, a rewritten PR whose stored text was cut loses any link
-found past the cut. A cut text is read without the word it ends on, which may run on past
-the cut: `Closes #12` cut from `Closes #12345` closes nothing. When only the rule changed,
-such a pass derives a PR whose stored text is whole again and keeps the links of one whose
-stored text was cut. The pass tells a cut text by its size, 2,000 bytes or more: where no
-description can be read again, a whole text of many-byte characters keeps its links as a
-cut one does, and where one can, its stored row shows it whole and it takes none of the 50
-reads. Until an entry's catch-up completes, an older PR may be missing from closure. A
-pass after which the ledger is unchanged costs one aggregate read of it, and one whose new
-rows the sync already derived under the current rule costs a second, over the PRs'
-derivation records; otherwise, as for an entry that keeps cut PRs derived under an earlier
-rule, the pass reads every PR's version and record. Nothing reads the ledger's
+with the entry's token, in one request for the pull request that reads none of its files,
+or for an entry read from its mirror's history, from the merge commit's message in the
+mirror on the host that runs the pass. A forge answers 404 for a repository the token
+cannot see as it does for a pull request it no longer holds, so the pass reads the forge
+again only when the entry's sync in the same pass answered. A PR the forge then answers
+404 or 410 for, or no longer reports merged, is derived from its stored text; any other
+forge or mirror failure stops the reads, and the rest wait. A pass that cannot read a
+description again (a forge entry without a token, a sync the forge refused, or a mirror on
+another host) derives a PR whose links are missing or behind its row from the stored text
+and records that the text was cut, so a later pass that can read the description derives
+the PR again; until then, a rewritten PR whose stored text was cut loses any link found
+past the cut. When only the rule changed, such a pass derives a PR whose stored text is
+whole again and keeps the links of one whose stored text was cut. A cut text is read
+without the word it ends on, which may run on past the cut: `Closes #12` cut from
+`Closes #12345` closes nothing. The pass tells a cut text by its size, 2,000 bytes or
+more: where no description can be read again, a whole text of many-byte characters keeps
+its links as a cut one does, and where one can, its stored row shows it whole and it takes
+none of the 50 reads. Until an entry's catch-up completes, an older PR may be missing from
+closure. A pass after which the ledger is unchanged costs one aggregate read of it, and
+one whose new rows the sync already derived under the current rule costs a second, over
+the PRs' derivation records; otherwise, as for an entry that keeps cut PRs derived under
+an earlier rule, the pass reads every PR's version and record. Nothing reads the ledger's
 `linked_issues` column, and a row the worker writes leaves it empty.
 
 ### History stays inside the indexed head

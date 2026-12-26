@@ -84,7 +84,7 @@ def _stub(
         return NS(results=[NS(namespace="ns", memory_key=k, similarity=sims[k]) for k in order])
 
     async def _rows(_ident: Any, keys: list[str], **_k: Any) -> list[Any]:
-        return [NS(memory_key=k, value=rows[k]) for k in keys if k in rows]
+        return [NS(memory_key=k, value=rows[k], source_class="asserted") for k in keys if k in rows]
 
     monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search)
     monkeypatch.setattr("server.memory.store.get_many_by_keys", _rows)

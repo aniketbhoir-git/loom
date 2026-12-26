@@ -79,7 +79,7 @@ def test_a_batch_entry_span_carries_none_of_the_previous_entrys_identity(
     # Langfuse drops batch entries, so keep every span to see what was stamped on it.
     keep_all = SimpleNamespace(keep=lambda span: True)
     provider.add_span_processor(
-        otel_langfuse._langfuse_processor_class()(SimpleSpanProcessor(exporter), keep_all)
+        otel_langfuse._LangfuseSpanProcessor(SimpleSpanProcessor(exporter), keep_all)
     )
     monkeypatch.setattr(trace, "get_tracer", lambda name, *a, **k: provider.get_tracer(name))
 

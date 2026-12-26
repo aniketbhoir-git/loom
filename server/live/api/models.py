@@ -67,7 +67,7 @@ HANDLE_ID_PATTERN: Final = r"^lh_([0-9a-z]{1,10})_[0-9a-f]{32}$"
 _HandleId = Annotated[str, StringConstraints(pattern=HANDLE_ID_PATTERN)]
 # The fields only a read of a handle takes, those only a run of calls takes, and those a
 # reduction of a handle leaves out: it reads every row.
-_PAGE_FIELDS: Final = ("offset", "limit", "format", "reduce")
+PAGE_FIELDS: Final = ("offset", "limit", "format", "reduce")
 _CALL_FIELDS: Final = ("handle_ttl_s", "deadline_ms", "max_age_s")
 _WINDOW_FIELDS: Final = ("offset", "limit")
 # not a setting: the groups a reduction answers when its plan sends no limit
@@ -223,7 +223,7 @@ class LiveQueryInput(ReplyChars, PerItemInput, AudienceInput):
         if (self.calls is None) == (self.handle is None):
             raise ValueError("send exactly one of calls and handle")
         sent = self.model_fields_set
-        wrong = _CALL_FIELDS if self.handle is not None else _PAGE_FIELDS
+        wrong = _CALL_FIELDS if self.handle is not None else PAGE_FIELDS
         if extra := [f for f in wrong if f in sent]:
             kind = "calls" if self.handle is not None else "handle"
             raise ValueError(f"{', '.join(extra)} goes only with {kind}")

@@ -192,8 +192,9 @@ _KNOWN: TtlCache[tuple[str, str, str, str], int] = TtlCache(
     300, name="knowledge.extractors.known", maxsize=4096
 )
 
-# Each source's stored profile by (org, registration namespace, name).
-type ProfileMemo = dict[tuple[str, str, str], StoredProfile]
+# Each source's stored profile by (org, registration namespace, name), with the source id
+# whose rows it was read from.
+type ProfileMemo = dict[tuple[str, str, str], tuple[str, StoredProfile]]
 # The profiles read once a sync pass or a worker's turn (`pass_profiles`).
 _PASS: ContextVar[ProfileMemo | None] = ContextVar("source_profiles", default=None)
 
@@ -208,6 +209,17 @@ def pass_profiles(memo: ProfileMemo) -> Iterator[None]:
         yield
     finally:
         _PASS.reset(token)
+
+
+@contextlib.contextmanager
+def profiles_kept() -> Iterator[None]:
+    """The block's profile reads kept in the bound memo (`pass_profiles`), or in a fresh
+    one when none is bound."""
+    if _PASS.get() is not None:
+        yield
+        return
+    with pass_profiles({}):
+        yield
 
 
 # ---- reading ----
@@ -261,14 +273,18 @@ async def for_sources(
     of the source's own id (`_of`). That id is the one `ids` gives, else the one the name
     is registered under now, read for the keys that hold rows alone. One statement per
     namespace, memoised in the bound memo (`pass_profiles`); a key with no rows of its id
-    reads the defaults. ProfileUnreadable for a row that does not decode, so nothing is
-    derived under it; a failed read raises as the store raised it, so a retry may pass."""
+    reads the defaults. A memoised profile serves a key whose id `ids` does not give or
+    gives as the one it was read for. ProfileUnreadable for a row that does not decode,
+    so nothing is derived under it; a failed read raises as the store raised it, so a
+    retry may pass."""
     memo = _PASS.get()
+    given = ids or {}
     found: dict[tuple[str, str], StoredProfile] = {}
     missing: dict[str, list[str]] = {}
     for ns, name in sorted(set(keys)):
-        if memo is not None and (org, ns, name) in memo:
-            found[(ns, name)] = memo[(org, ns, name)]
+        held_id, stored = (memo or {}).get((org, ns, name), ("", None))
+        if stored is not None and given.get((ns, name), held_id) == held_id:
+            found[(ns, name)] = stored
         else:
             missing.setdefault(ns, []).append(name)
     if not missing:
@@ -282,9 +298,10 @@ async def for_sources(
         if unknown := [k for k, rows in held.items() if rows and k not in owners]:
             owners.update(await _registered(org, unknown))
     for k, rows in held.items():
-        found[k] = profiles.decode(_of(rows, owners.get(k, "")))
+        owner = owners.get(k, "")
+        found[k] = profiles.decode(_of(rows, owner))
         if memo is not None:
-            memo[(org, *k)] = found[k]
+            memo[(org, *k)] = (owner, found[k])
     return found
 
 
@@ -405,18 +422,20 @@ async def _stored(src: KnowledgeSource) -> tuple[list[dict[str, Any]], StoredPro
     try:
         return rows, profiles.decode(_of(rows, src.source_id))
     except profiles.ProfileUnreadable as e:
-        raise unreadable_refusal(e) from e
+        raise unreadable_refusal(e.row) from e
 
 
-def unreadable_refusal(e: profiles.ProfileUnreadable) -> PreconditionFailedError:
+def unreadable_refusal(row: str) -> PreconditionFailedError:
     """The 409 `profile_unreadable`, naming the row, of a change to a source whose stored
     profile row this build cannot decode: a later release wrote it, and only a server of
-    that release reads it."""
+    that release reads it. `row` is `ProfileUnreadable.row`, a rule id or the `trust`
+    kind, never the row's value or the decode error's text, so the refusal is given the
+    id alone and not the exception."""
     return PreconditionFailedError(
-        f"this server cannot read the stored profile row {e.row}; change the source "
+        f"this server cannot read the stored profile row {row}; change the source "
         "from a server of the release that wrote it",
         reason="profile_unreadable",
-        row=e.row,
+        row=row,
     )
 
 
@@ -1158,7 +1177,9 @@ def compiled_extractors(p: SourceProfile, *, keys: bool = False) -> Loaded:
     comes from `reference_rules.compiled_json`, the one cache of compiled rules, so its
     bound holds every rule a replica keeps compiled: nothing here outlives the derive or
     preview that asked, and a profile shares each rule with every other that runs it,
-    whatever their trust policies. A rule that cache no longer holds compiles again, so
+    whatever their trust policies. The container rule comes from
+    `extraction.container_of`, whose own cache keeps 64 programs at `PATTERN_MEM_MAX`
+    each beside it. A rule either cache no longer holds compiles again, so
     the derive, the preview and a write call this in a worker thread (both caches are
     thread-safe) and pass the result to the matcher (`DeriveInput.extractors`,
     `.container`). A stored rule this build cannot compile (a later build's, or one an
@@ -1685,10 +1706,8 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
             else {}
         )
         ext = item_links_write.Extracting(
-            extractors,
+            loaded,
             known,
-            loaded.unloaded_ids,
-            loaded.container,
             await compiled_facets(
                 after.applied, org=src.org, namespace=src.namespace, name=src.name
             ),

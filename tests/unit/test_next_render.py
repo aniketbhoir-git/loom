@@ -14,6 +14,7 @@ import pytest
 from pydantic import BaseModel, ValidationError
 
 from server.core.read_envelope import NextCall
+from server.erasure.api.erasure import ErasureExportOutput, ErasureExportSection
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import _MCP_HIDDEN_OPS, MCP_TOOLSETS
 from server.transport import mcp_op, next_render
@@ -104,8 +105,9 @@ def test_continuations_sit_where_the_output_models_declare_them() -> None:
     and `next_live`, a document page's cut, a catalogue page's `next`, a live call's cut,
     a source page's `next`, each item's cut of a read of several documents, a links
     graph's cut and each of its nodes' cuts, a page of read receipts' `next`, a live
-    card operation's example call) is not rendered there, or when an answer that declares
-    none (a task's, a write's) is walked at all."""
+    card operation's example call, a synthesis calculation's cut, an export section's `next`,
+    a person preview's added and carried pages) is not rendered there, or when an answer
+    that declares none (a task's, a write's) is walked at all."""
     cut = {"cut": {"next": {}, "next_live": {}}}
     graph = {"cut": {"next": {}}, "nodes": {"cut": {"next": {}}}}
     assert continuation_places("knowledge.get") == {**cut, "items": cut, "graph": graph}
@@ -120,8 +122,28 @@ def test_continuations_sit_where_the_output_models_declare_them() -> None:
     assert continuation_places("live.query") == {**cut, "calls": cut}
     assert continuation_places("knowledge.source.list_org") == {**cut, "next": {}}
     # Their outputs type no continuation beyond the envelope's cut.
-    assert continuation_places("entity.suggestions") == cut
-    assert continuation_places("knowledge.composite.list") == cut
+    for name in (
+        "delegation.list",
+        "entity.suggestions",
+        "identity.members_in",
+        "insights.catalog",
+        "insights.query",
+        "knowledge.composite.list",
+        "knowledge.query",
+        "stewardship.get",
+    ):
+        assert continuation_places(name) == cut, name
+    # Each calculation is a `knowledge.query` answer.
+    assert continuation_places("knowledge.synthesize") == {"calculations": cut}
+    # Each section of an export and each list of a person's preview pages on.
+    sections = [
+        name
+        for name, f in ErasureExportOutput.model_fields.items()
+        if f.annotation == ErasureExportSection | None
+    ]
+    assert sections
+    assert continuation_places("erasure.export") == {name: {"next": {}} for name in sections}
+    assert continuation_places("erasure.speaker_preview") == {"added_next": {}, "carried_next": {}}
     assert continuation_places("task.pull") == continuation_places("memory.set") == {}
 
 
@@ -130,11 +152,12 @@ def test_search_continuations_sit_on_each_hit_and_its_linked_items() -> None:
     the hit's `linked_cut`) are not rendered, when `loom_search`'s knowledge section, whose
     answer is a `knowledge.search` answer, is not, when its memory hits' typed dict is not
     walked to a decision quote's `next` and a linked item's cut, when a catalogue hit's
-    `next` is not, or when the memory section's cut is not."""
+    `next` is not, or when the memory section's cut or the answer's own cut is not."""
     linked = {"linked": {"node": {"cut": {"next": {}}}}, "linked_cut": {"next": {}}}
     hit = {"results": {"next": {}, **linked}}
     assert continuation_places("knowledge.search") == hit
     assert continuation_places("search.query") == {
+        "cut": {"next": {}, "next_live": {}},
         "memory": {
             "results": {"quote": {"next": {}}, **linked},
             "cut": {"next": {}, "next_live": {}},
@@ -152,14 +175,23 @@ def test_every_ops_output_is_walked_and_only_these_hold_continuations() -> None:
     held = {name for name, at in places.items() if at}
     assert held == {
         "audit.reads",
+        "delegation.list",
         "entity.suggestions",
+        "erasure.export",
+        "erasure.speaker_preview",
+        "identity.members_in",
+        "insights.catalog",
+        "insights.query",
         "knowledge.catalog",
         "knowledge.composite.list",
         "knowledge.get",
+        "knowledge.query",
         "knowledge.search",
         "knowledge.source.list_org",
+        "knowledge.synthesize",
         "live.query",
         "search.query",
+        "stewardship.get",
     }
 
 

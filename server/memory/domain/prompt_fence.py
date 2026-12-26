@@ -236,30 +236,52 @@ UNTRUSTED_ANY_CLASS_FIELDS: Final = frozenset({"via_path", "entity_via", "facet_
 # decision a document's mark names (`DecisionPartOut`, under a mark part's `decision`)
 # or a document rests on (`RestsOnOut`, under `rests_on`), and of its successor, which is
 # read from the decisions' records, whose rows' class the read keeps no trace of, and any
-# of which may be copied; and what a mined decision's quotes show of the meeting, chat or
-# document it was mined from (its words, speaker and title, the turns around it, the
-# item's title and topic: `QuoteOut`, `QueueQuote`, `DecisionQuoteHit`, `QueueItem`),
-# which that document's upstream wrote, while the decision row names its own class (a
-# mined row is `derived`), not the document's; and an outline's hub entities and
-# community labels (`_OutlineHub.entity`, `_OutlineCommunity.label`), and
-# `namespace.taxonomy`'s community labels, community members and most frequent entities
-# (`_TaxonomyCommunity.label`, `.top_entities`, `_TaxonomyEntry.value` under `entities`),
-# and the entities `namespace.summary` ranks by graph degree (`_NamespaceTopEntity.entity`
-# under `top_entities`, a record there, where the taxonomy's are names): names the entity
-# graph and the rows hold as their memories wrote them, with no class, as `entity_via` is;
-# and the names and identity attributes of the entity record a fetch serves
-# (`EntityOut.names`, `.attributes` under `entity_record`, a key no other answer holds,
-# where an ontology entry's `entity` spec lists field names a register takes back), which
-# its catalogue or identity stream read from an upstream, whatever class the answer
-# names.
+# of which may be copied; the decision an assistant's citation names (`CitationDecision`,
+# under a citation's `decision`): its decision maker and owner, read off the decision's
+# row, whose class the citation keeps no trace of, its source's title and its quote's
+# speaker, which the quoted document's upstream wrote whatever the row's class, and the
+# line built from all four; what the citation itself copies of the item its read served
+# (`AssistantCitation` under `citations`, `citation_fields.display_fields`): its title, for
+# a decision its source's title, the start of its text, for a decision the statement its
+# row holds (`decision_statement.memory_value`), a discussion's topic, its tags and its
+# locator (`origin`), the citation naming no class of the item (no other answer holds those
+# fields, nor the decision fields above, on a record under `citations` or `decision`:
+# `ANY_CLASS_UNDER_HELD_BY` in `tests/unit/test_untrusted_fence.py`); and what a mined
+# decision's quotes show of the meeting, chat or document it was mined from (its words,
+# speaker and title, the turns around it, the item's title and topic: `QuoteOut`,
+# `QueueQuote`, `DecisionQuoteHit`, `QueueItem`), which that document's upstream wrote,
+# while the decision row names its own class (a mined row is `derived`), not the
+# document's; and an outline's hub entities and community labels (`_OutlineHub.entity`,
+# `_OutlineCommunity.label`), and `namespace.taxonomy`'s community labels, community
+# members and most frequent entities (`_TaxonomyCommunity.label`, `.top_entities`,
+# `_TaxonomyEntry.value` under `entities`), and the entities `namespace.summary` ranks by
+# graph degree (`_NamespaceTopEntity.entity` under `top_entities`, a record there, where
+# the taxonomy's are names): names the entity graph and the rows hold as their memories
+# wrote them, with no class, as `entity_via` is; and the names and identity attributes of
+# the entity record a fetch serves (`EntityOut.names`, `.attributes` under `entity_record`,
+# a key no other answer holds, where an ontology entry's `entity` spec lists field names a
+# register takes back), which its catalogue or identity stream read from an upstream,
+# whatever class the answer names.
 # Not every `display_name`: a person's or a source's is Loom's.
 UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "identity": frozenset({"display_name", "members_used"}),
     "check_flags": frozenset({"suggestion", "text"}),
     "edges": frozenset({"attributes", "projected"}),
     "edge": frozenset({"attributes", "projected"}),
-    "decision": frozenset({"scenario", "outcome", "successor_scenario"}),
+    "decision": frozenset(
+        {
+            "scenario",
+            "outcome",
+            "successor_scenario",
+            "decision_maker",
+            "owner",
+            "source_title",
+            "speaker",
+            "line",
+        }
+    ),
     "rests_on": frozenset({"scenario", "successor_scenario"}),
+    "citations": frozenset({"title", "snippet", "topic", "tags", "origin"}),
     "quote": frozenset({"text", "speaker", "source_title", "turn_before", "turn_after"}),
     "more_quotes": frozenset({"text", "speaker"}),
     "item": frozenset({"title", "topic"}),
@@ -354,7 +376,25 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "names_replaced": frozenset({"name", "about"}),
     "replaced": frozenset({"name", "about"}),
     "lessons": frozenset({"excerpt", "suggestion"}),
-    "matches": frozenset({"before", "after"}),
+    # beside the text around a preview's match, a copied procedure's text on its match
+    # (`_ProcedureMatch`): its name, its situation, its steps, the steps its runs fail on
+    # and every string value of its graph, its quarantine mark and the revisions its gate
+    # rejected, which a match serves in Loom's own shape (the graph through its model, of
+    # the other two the fields Loom writes there), so their keys are Loom's and left as
+    # they are; its tags and metadata are of `UNTRUSTED_TEXT_FIELDS`
+    "matches": frozenset(
+        {
+            "before",
+            "after",
+            "name",
+            "situation",
+            "steps",
+            "fail_prone_steps",
+            "graph",
+            "quarantined",
+            "rejected_revisions",
+        }
+    ),
     "stripped": frozenset({"excerpt"}),
     "blocks": frozenset({"author"}),
     "decisions": _DECISION_TEXT,
@@ -403,16 +443,28 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     # (`DefinitionEntry`, `LostName`), by the class of that source
     "definitions": frozenset({"term", "aliases"}),
     "lost": frozenset({"name"}),
-    # an answer built from many records, which names the strictest class of them
-    # (`MemoryAskOutput`, `MemoryBriefOutput`): its answer, the notes of its consistency and
-    # premise checks and the entity names it followed, held by no key; and a copied
-    # decision's maker and owner a read of its row serves (`DecisionPeopleOptional`)
+    # an answer that names its class, held by no key: one built from many records, which
+    # names the strictest class of them (`MemoryAskOutput`, `MemoryBriefOutput`), its
+    # answer, the notes of its consistency and premise checks and the entity names it
+    # followed; one that serves a procedure's text beside the class of its row, its
+    # name (`ProcedureLocateOutput.name`, `ProcedureForkOutput.name`), the text of where
+    # the agent stands (`ProcedureLocateOutput.rendered`), the step list
+    # (`ProcedureReviseOutput.steps`, `ProcedureForkOutput.steps`), the steps no run took
+    # or its runs fail on and the transitions its runs fail on, each written with the ids
+    # of its two nodes (`ProcedureEvolveOutput`); and a copied decision's maker and owner
+    # a read of its row serves (`DecisionPeopleOptional`)
     "": frozenset(
         {
             "answer",
             "consistency_note",
             "premise_note",
             "entity_followed",
+            "name",
+            "rendered",
+            "steps",
+            "dead_end_steps",
+            "fail_prone_steps",
+            "fail_prone_transitions",
             "decision_maker",
             "owner",
         }
@@ -440,6 +492,18 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "older": frozenset({"excerpt"}),
     # a session digest's first sentence on an outline (`_OutlineSession`)
     "sessions": frozenset({"headline"}),
+    # a listed procedure's name and situation (`_ProcedureSummary`); its tags are of
+    # `UNTRUSTED_TEXT_FIELDS`
+    "procedures": frozenset({"name", "situation"}),
+    # a transition ahead of the node a `procedure.locate` answer stands at
+    # (`LocalTransition`): the next node's text and the transition's condition, guidance
+    # and pitfalls. The ids and the tool name that name a node are left as they are: a
+    # call sends them back (`at`, `procedure.record_run`'s `path`). The node itself
+    # (`active`) holds its text under `text`
+    "hops": frozenset({"dst_text", "condition", "guidance", "pitfalls"}),
+    # the note of a failed run on a transition ahead, which `procedure.locate` serves
+    # inside the answer that names the procedure's class
+    "failure_notes": frozenset({"note"}),
 }
 # The fields of `UNTRUSTED_TEXT_FIELDS` left as they are on a record held under one key.
 UNFENCED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {

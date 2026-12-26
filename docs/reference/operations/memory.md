@@ -3155,6 +3155,13 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `derived_from` | `list[str] \| None` | `None` | Items this write was derived from, as memory:&lt;namespace>/&lt;key> or knowledge:&lt;namespace>/&lt;source_uri>; each one the writer reads joins the label. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
+The options each MCP listing of this op leaves out; a call that sends one is served under that option's own rules ([toolsets](../mcp.md#toolsets)):
+
+| MCP toolset | Tool | Options not listed |
+| --- | --- | --- |
+| `core`, `atomic`, `all`, `core+context` | `loom_memory_set` | `agent`, `audience`, `char_limit`, `classify`, `derived_from`, `derived_from_complete`, `derived_from_run`, `entity_types`, `evidence_class`, `include_per_item`, `org`, `relations`, `session_id`, `source_class`, `source_trace`, `user_id`, `wait_for_verdict` |
+| `coding`, `coding+context` | `loom_memory_set` | `agent`, `audience`, `char_limit`, `classify`, `derived_from`, `derived_from_complete`, `derived_from_run`, `entity_types`, `evidence_class`, `include_per_item`, `labels`, `org`, `relations`, `session_id`, `source_class`, `source_trace`, `user_id`, `wait_for_verdict` |
+
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |

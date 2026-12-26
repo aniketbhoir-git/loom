@@ -132,6 +132,13 @@ READS = {
         "call memory.get_by_id memory_id=REF",
         "; its names_replaced says what was replaced",
     ),
+    # The close takes the run and the labeler; the list reads the run's labels and notes.
+    "answer_report": (
+        "call assistant.feedback.list run_id=RUN include_notes:=true --namespace team",
+        "RUN: a row's target key, listed with `--kind answer_report`; it lists the run's"
+        " labels with their notes, and `assistant.feedback.close` takes the run and the"
+        " labeler, the row's first cell",
+    ),
 }
 # The kinds whose header names the server CLI's command that settles one row, in place of
 # `loom call` on the settling op: the command's words, and what the header adds about its
@@ -779,8 +786,8 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
         " row's first cell, listed with `--kind extractor_audit_due`; label its samples on"
         " Review queue → Link audits in the dashboard)"
     )
-    # Eighteen kinds have a command that reads one row, each a kind the server declares.
-    assert len(READS) == 18
+    # Nineteen kinds have a command that reads one row, each a kind the server declares.
+    assert len(READS) == 19
     assert set(cli_worklist.READ_COMMANDS) == set(READS) <= set(BY_NAME)
     # A settle command is the server CLI's, for a kind no command reads.
     assert set(cli_worklist.SETTLE_COMMANDS) == set(SETTLES) <= set(BY_NAME) - set(READS)

@@ -81,35 +81,35 @@ export function useAbortableEffect(
   }, deps);
 }
 
-/** A poll that sleeps while the tab is hidden. Ticks every `ms` while `document.hidden`
- *  is false; a tick that falls while the tab is in the background is skipped, and the
- *  first `visibilitychange` back to visible fires `fn` once so the view catches up
- *  immediately instead of waiting out the interval. `fn` is read through a ref, so the
- *  latest closure runs without re-arming the timer. `enabled=false` arms nothing. */
+/** Skip ticks while the tab is hidden. On return, catch up once if a tick was missed. */
+export function pollWhileVisible(fn: () => void, ms: number): () => void {
+  let missed = false;
+  const tick = (): void => {
+    if (document.hidden) {
+      missed = true;
+      return;
+    }
+    fn();
+  };
+  const onVisible = (): void => {
+    if (document.hidden || !missed) return;
+    missed = false;
+    fn();
+  };
+  const id = window.setInterval(tick, ms);
+  document.addEventListener("visibilitychange", onVisible);
+  return () => {
+    window.clearInterval(id);
+    document.removeEventListener("visibilitychange", onVisible);
+  };
+}
+
+/** Keep the timer running across renders and call the latest callback on each tick. */
 export function useVisiblePoll(fn: () => void, ms: number, enabled: boolean = true): void {
   const fnRef = useRef(fn);
   fnRef.current = fn;
   useEffect(() => {
-    if (!enabled) return;
-    let missed = false;
-    const tick = (): void => {
-      if (document.hidden) {
-        missed = true;
-        return;
-      }
-      fnRef.current();
-    };
-    const onVisible = (): void => {
-      if (document.hidden || !missed) return;
-      missed = false;
-      fnRef.current();
-    };
-    const id = window.setInterval(tick, ms);
-    document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      window.clearInterval(id);
-      document.removeEventListener("visibilitychange", onVisible);
-    };
+    if (enabled) return pollWhileVisible(() => fnRef.current(), ms);
   }, [ms, enabled]);
 }
 

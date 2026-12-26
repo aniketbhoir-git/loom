@@ -214,5 +214,6 @@ def test_search_gates_on_every_query_token_and_times_the_leg() -> None:
     res = asyncio.run(run())
     tokens, idfs = seen["args"][3], seen["args"][4]
     assert tokens and len(idfs) == len(tokens)
-    assert set(seen["kw"]) == {"path_prefix", "pool", "scope"}
+    assert set(seen["kw"]) == {"path_prefix", "pool", "scope", "locations_only"}
+    assert seen["kw"]["locations_only"] is False
     assert "lexical_leg_ms" in res.retrieval_work

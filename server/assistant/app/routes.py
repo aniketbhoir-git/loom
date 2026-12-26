@@ -68,7 +68,7 @@ from server.identity.app.caller_home import default_namespace
 from server.identity.app.restricted_access import note_restricted_access
 from server.identity.app.traffic_class_registry import classify, classify_cached
 from server.identity.domain.read_scope import pinned_user
-from server.observability import budget, cost_accumulator, genai, sli
+from server.observability import budget, cost_accumulator, genai, invocation, otel, sli
 from server.observability.budgets import ledger_budget_ms
 from server.observability.ledger import acting_party, emit_agent_event
 from server.observability.metrics import record_auth_refusal
@@ -175,10 +175,18 @@ async def _identified(request: Request) -> tuple[AuthInfo, str]:
 
 
 class _Row:
-    """The answer's one ledger row, written once, when it ends however it ends."""
+    """The answer's one ledger row, written once, when it ends however it ends; writing it
+    ends the answer's call root (`call`) with the same outcome."""
 
-    def __init__(self, auth: AuthInfo, org: str, namespace: str, request_id: str) -> None:
-        self.auth, self.org = auth, org
+    def __init__(
+        self,
+        auth: AuthInfo,
+        org: str,
+        namespace: str,
+        request_id: str,
+        call: invocation.OpenCall,
+    ) -> None:
+        self.auth, self.org, self.call = auth, org, call
         # `sent` is the header as it arrived. The row is filed under it only within the
         # bound a call may send, so the row of no refusal holds a name past it.
         self.sent = namespace
@@ -259,6 +267,8 @@ class _Row:
                 request_tail.fail_required()
                 raise request_tail.RequiredTailError() from None
             log.debug("assistant answer: ledger row not written: %s", e)
+        finally:
+            self.call.end(error)
 
 
 def _classed(auth: AuthInfo) -> AuthInfo | None:
@@ -348,17 +358,20 @@ class _AnswerStream(StreamingResponse):
             await self._serve(scope, receive, send)
 
     async def _serve(self, scope: Any, receive: Any, send: Any) -> None:
-        error: BaseException | None = None
-        try:
-            await super().__call__(scope, receive, send)
-        except BaseException as e:  # a disconnect cancels the response, or ends it
-            error = e
-            raise
-        finally:
-            if self.held.ticket.mirrored:
-                await shielded.to_its_end(self._close(error), name="assistant.stream.close")
-            else:
-                await self._close(error)
+        # The body's task and the shielded close copy this context: the answer's spans,
+        # and the row an answer that ends without `[DONE]` writes, are its root's.
+        with self.held.row.call.current():
+            error: BaseException | None = None
+            try:
+                await super().__call__(scope, receive, send)
+            except BaseException as e:  # a disconnect cancels the response, or ends it
+                error = e
+                raise
+            finally:
+                if self.held.ticket.mirrored:
+                    await shielded.to_its_end(self._close(error), name="assistant.stream.close")
+                else:
+                    await self._close(error)
 
     async def _close(self, error: BaseException | None) -> None:
         try:
@@ -528,6 +541,8 @@ def _effective_caller(request: Request, bearer: AuthInfo, row: _Row) -> AuthInfo
     set_current_auth(auth)
     bind_claimed_class(auth)  # a refusal's row carries the token's class claim
     row.auth = auth
+    # The root carries the caller's identity, which erasure of the trace store reads.
+    otel.stamp_token_identity(auth, runtime.ASSISTANT_OP, row.request_id)
     runtime.refuse_org_wide(auth)  # before anything reads under the org
     # The upstream person a trusted caller acting as itself answers, who has no Loom
     # account, is the row's user on every later exit, so a user erasure of the id finds
@@ -547,7 +562,23 @@ async def chat_completions(request: Request) -> Any:
     bearer, request_id = await _identified(request)
     # An org-wide token's `*` is no org a row can name, as the op transport keeps it out.
     org_seen = "-" if bearer.org == "*" else bearer.org
-    row = _Row(bearer, org_seen, request.headers.get("X-Loom-Namespace") or "", request_id)
+    # The answer's one trace root, ended with its row however the answer ends.
+    call = invocation.open_call(
+        "assistant.chat",
+        request.headers,
+        runtime.ASSISTANT_OP,
+        origin="chat",
+        transport="http",
+    )
+    row = _Row(bearer, org_seen, request.headers.get("X-Loom-Namespace") or "", request_id, call)
+    with call.current():
+        return await _answer(request, row)
+
+
+async def _answer(request: Request, row: _Row) -> Any:
+    """`chat_completions` once its call root is current: refused, or answered whole or
+    streamed."""
+    bearer = row.auth
     slots = contextlib.ExitStack()
     try:
         auth = _effective_caller(request, bearer, row)
@@ -566,6 +597,7 @@ async def chat_completions(request: Request) -> Any:
         header = request.headers.get(reach.AUDIENCE_HEADER) or ""
         ticket = await _opened(row, namespace, payload, options, audience, header, charge, slots)
         charge.kept = True  # the answer opened: the early charge is spent
+        row.call.admitted(org, namespace)  # the root named `-` until the gate admitted it
     except (LoomServerError, HTTPException, PermissionError) as e:
         slots.close()
         refused = _refusal(e)
@@ -644,7 +676,7 @@ async def _whole(chunks: AsyncIterator[bytes], held: _Held) -> JSONResponse:
     done = answer.completion
     assert done is not None, "an answer that ended passed its checks"
     # Built through the route's pinned answer, which leaves out `mirrored`, `audience`,
-    # `live` and `ignored_args` unless set.
+    # `live`, `screen_withheld` and `ignored_args` unless set.
     whole = ChatCompletionAnswer(
         mirrored=answer.mirrored,
         id=answer.run_id,
@@ -675,6 +707,7 @@ async def _whole(chunks: AsyncIterator[bytes], held: _Held) -> JSONResponse:
             total_tokens=answer.prompt_tokens + answer.completion_tokens,
         ),
         completion=done,
+        screen_withheld=answer.screen_withheld,
         ignored_args=answer.ignored_args,
     )
     return JSONResponse(

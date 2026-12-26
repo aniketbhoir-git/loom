@@ -30,7 +30,8 @@ from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import mcp_call
 from server.transport.reply_budget import HTTP_MEASURE, fit_reply, shape_of
-from tests.unit._assistant_script import tool_call, unlabelled
+from tests.unit import _decision_reads as decision_reads
+from tests.unit._assistant_script import ScriptedModel, Turn, run_answer, tool_call, unlabelled
 
 # The set of an answer that reads the namespace `ns` alone.
 ALONE = AnswerSet("ns", ("ns",))
@@ -88,7 +89,8 @@ def test_host_context_precedes_the_first_model_request(
             assert [m["role"] for m in messages][-4:] == ["assistant", "tool", "assistant", "tool"]
             assert "answer-token" not in json.dumps(messages)
             assert len(descriptors) < len(tools.Tools("org", "ns", "t", "r").operations)
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage, turn.stop = Usage(100, 10), "stop"
             turn.text = "Nothing stored in Loom answers this."
             yield turn.text
@@ -124,7 +126,8 @@ def test_a_question_that_names_a_symbol_reads_it_before_the_first_model_request(
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
             # A plan the tool bound refuses fails the answer before this request.
             assert offline == [_planned_symbol_request()]
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage, turn.stop = Usage(100, 10), "stop"
             turn.text = "Nothing stored in Loom answers this."
             yield turn.text
@@ -199,7 +202,8 @@ def _first_request(monkeypatch: pytest.MonkeyPatch, history: list[dict[str, str]
     class Replay:
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
             sent.append(list(messages))
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage, turn.stop = Usage(100, 10), "stop"
             turn.text = "Nothing stored in Loom answers this."
             yield turn.text
@@ -408,7 +412,8 @@ def test_the_roster_is_the_same_whatever_the_question(
     class Replay:
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
             sent.append(descriptors)
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage, turn.stop = Usage(100, 10), "stop"
             turn.text = "Nothing stored in Loom answers this."
             yield turn.text
@@ -832,7 +837,8 @@ def test_model_followup_is_adaptive_and_bounded(
     class Replay:
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
             turns.append(1)
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage = Usage(100, 10)
             if len(turns) == 1:
                 turn.stop = "tool_calls"
@@ -886,7 +892,8 @@ def test_the_model_reads_a_long_document_on_by_its_cut_next(
 
     class Replay:
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage, turn.stop = Usage(100, 10), "tool_calls"
             if not pages:
                 turn.calls = [model.ToolCall("a", "loom_fetch", '{"source_uri":"doc/handbook"}')]
@@ -937,7 +944,8 @@ def test_the_model_reads_the_rest_of_a_cut_document_search_by_its_cut_next(
 
     class Replay:
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage, turn.stop = Usage(100, 10), "tool_calls"
             # The page is read from `cut.next` alone: the model is never offered it.
             offered = {t["function"]["name"]: t["function"] for t in descriptors}
@@ -993,7 +1001,8 @@ def test_the_model_reads_the_rest_of_any_cut_reply_by_its_position(
 
     class Replay:
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage, turn.stop = Usage(100, 10), "tool_calls"
             offered = {t["function"]["name"]: t["function"] for t in descriptors}
             properties = offered["loom_help_search"]["parameters"]["properties"]
@@ -1070,7 +1079,8 @@ def test_the_model_reads_the_rest_of_a_cut_code_read_by_its_position(
 
     class Replay:
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage, turn.stop = Usage(100, 10), "tool_calls"
             if not asked:
                 call = '{"name":"authorize_request"}'
@@ -1139,7 +1149,8 @@ def test_model_cannot_expand_the_tool_roster(
 ) -> None:
     class Replay:
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage, turn.stop = Usage(100, 1), "tool_calls"
             turn.calls = [model.ToolCall("attack", name, "{}")]
             if False:
@@ -1195,7 +1206,7 @@ def test_cancellation_closes_the_model_and_accounts_once(
 
     class Slow:
         async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
-            turn.sent = True
+            turn.mark_sent()
             try:
                 yield "provisional"
                 await asyncio.Event().wait()
@@ -1235,7 +1246,8 @@ def test_cancellation_closes_the_model_and_accounts_once(
 def test_zero_input_usage_retains_the_reservation(offline, monkeypatch):
     class Replay:
         async def stream(self, messages, descriptors, maximum, turn):
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage = Usage(0, 0)
             turn.stop, turn.text = "stop", "provisional"
             yield turn.text
@@ -1755,7 +1767,8 @@ def test_reported_usage_is_charged_once_even_when_the_provider_cuts_the_answer(
 ):
     class Cut:
         async def stream(self, messages, descriptors, maximum, turn):
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage, turn.stop = Usage(100, 10, 20, 5, 2), "length"
             turn.text = "partial"
             yield turn.text
@@ -1819,7 +1832,8 @@ def _whole_answer(
 
     class Writes:
         async def stream(self, messages, descriptors, maximum, turn):
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage, turn.stop = Usage(100, 10), "stop"
             turn.text = text
             yield turn.text
@@ -2104,7 +2118,8 @@ def test_text_only_in_history_is_never_a_verified_citation_or_counted_as_support
             self.cited = cited
 
         async def stream(self, messages, descriptors, maximum, turn):
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage, turn.stop = Usage(100, 10), "stop"
             [history] = [m["content"] for m in messages if "speaker: assistant\n" in m["content"]]
             earlier = history.split("speaker: assistant\n", 1)[1].split("\n<</history ", 1)[0]
@@ -2165,7 +2180,8 @@ def test_model_step_limit_refuses_a_followup_before_dispatch(offline, monkeypatc
 
     class Followup:
         async def stream(self, messages, descriptors, maximum, turn):
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage, turn.stop = Usage(100, 10), "tool_calls"
             turn.calls = [model.ToolCall("next", "loom_memory_search", '{"query":"another"}')]
             yield ""
@@ -2191,7 +2207,8 @@ def test_reported_output_above_the_token_cap_refuses(offline, monkeypatch):
     class Oversized:
         async def stream(self, messages, descriptors, maximum, turn):
             assert maximum == 64
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage, turn.stop = Usage(100, 65), "stop"
             turn.text = "answer"
             yield turn.text
@@ -2206,7 +2223,8 @@ def test_provisional_text_above_the_character_cap_withholds_done(offline, monkey
 
     class Oversized:
         async def stream(self, messages, descriptors, maximum, turn):
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage, turn.stop = Usage(100, 10), "stop"
             turn.text = "x" * 1001
             yield turn.text
@@ -2314,7 +2332,8 @@ def test_tool_failure_records_no_receipt_and_withholds_done(offline, monkeypatch
     class Followup:
         async def stream(self, messages, descriptors, maximum, turn):
             turns.append(1)
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage, turn.stop = Usage(100, 1), "tool_calls"
             turn.calls = [model.ToolCall("next", "loom_memory_get", '{"memory_key":"policy"}')]
             if False:
@@ -2443,7 +2462,8 @@ def test_prior_value_question_reads_and_cites_authoritative_history(offline, mon
     class Replay:
         async def stream(self, messages, descriptors, maximum, turn):
             turns.append(1)
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage = Usage(100, 10)
             if len(turns) == 1:
                 retrieved = [
@@ -2651,7 +2671,8 @@ def test_writer_population_question_reads_authoritative_inventory(offline, monke
     class Replay:
         async def stream(self, messages, descriptors, maximum, turn):
             turns.append(1)
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage = Usage(100, 10)
             if len(turns) == 1:
                 turn.stop = "tool_calls"
@@ -2850,7 +2871,8 @@ def test_a_worklist_answer_completes_when_it_names_its_rows_in_plain_words(
                 else f"{row['memory_key']} (version {row['version']}, {row['served_count']} reads)"
                 for row in result["items"]
             ]
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage, turn.stop = Usage(100, 10), "stop"
             turn.text = (
                 f"{conflicts['total']} conflicts wait for an {conflicts['settle_role']}: "
@@ -2889,3 +2911,122 @@ def test_a_worklist_answer_completes_when_it_names_its_rows_in_plain_words(
     assert [(s["op"], s["origin"], s["phase"], s["label"]) for s in checked[0]["steps"]] == [
         ("namespace.worklist", "host_context", "reading", "Reading the worklist")
     ]
+
+
+DECISION_KEY = "decision:0a1b2c"
+RECORDING = "https://media.example.com/r/planning"
+SAID = "2026-03-04T10:12:34+00:00"
+
+
+def _cited_decision(
+    monkeypatch: pytest.MonkeyPatch,
+    row: dict[str, Any],
+    searched: dict[str, Any] | None = None,
+    *,
+    question: str = "When does the rollout ship?",
+    answer: str = "It ships on Monday",
+) -> tuple[dict[str, Any], str]:
+    """The one checked citation of an answer to `question` that reads the decision `row`
+    with loom_memory_get and cites its version 7 after `answer`, as the stream's citations
+    event sends it, and the system block the model was sent. The planned
+    loom_memory_search before it answers `searched`, else no results."""
+
+    def tools_answer(name: str, _arguments: dict[str, Any]) -> dict[str, Any]:
+        if name == "loom_memory_get":
+            return row
+        return searched if name == "loom_memory_search" and searched else {"results": []}
+
+    played = ScriptedModel(
+        [
+            Turn(calls=[("loom_memory_get", {"memory_key": DECISION_KEY})]),
+            Turn(f"{answer} [memory:{DECISION_KEY}@v7]."),
+        ]
+    )
+    _, events = run_answer(
+        monkeypatch, question, agent_model=played, tools_answer=tools_answer, progress=True
+    )
+    (cited,) = next(
+        e for e in events if isinstance(e, dict) and e.get("object") == "loom.citations"
+    )["citations"]
+    assert cited["verified"]
+    return cited, played.requests[0][0]["content"]
+
+
+def test_a_decision_citation_carries_its_quote_and_opens_the_recording_there(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The citation of the decision row read carries the quote's speaker, said time and
+    offset, and its link opens the recording there, though the planned search found the
+    decision first and served no quote."""
+    quote = decision_reads.quote(
+        text="We ship the rollout on Monday.",
+        speaker="Ana Diaz",
+        said_at=SAID,
+        offset_start_ms=754_000,
+        link=RECORDING,
+        link_kind="recording",
+        time_precision="turn",
+    )
+    row = decision_reads.got(
+        version=7, value="Ship the rollout on Monday.", origin="meeting", quote=quote
+    )
+    hit = decision_reads.search_hit(
+        memory_key=DECISION_KEY, version=7, origin="meeting", valid_at="2026-03-09T08:00:00Z"
+    )
+    for searched in (None, {"results": [hit]}):
+        cited, _ = _cited_decision(monkeypatch, row, searched)
+        decision = cited["decision"]
+        assert (cited["link"], cited["date"]) == (f"{RECORDING}#t=754", SAID)
+        assert {k: decision[k] for k in ("origin", "speaker", "said_at", "offset_ms")} == {
+            "origin": "meeting",
+            "speaker": "Ana Diaz",
+            "said_at": SAID,
+            "offset_ms": 754_000,
+        }
+        assert decision["line"] == (
+            'Decision, meeting, said by "Ana Diaz" on 4 Mar 2026 (at 12:34)'
+        )
+
+
+def test_a_decision_whose_quote_the_read_left_out_still_cites_with_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    row = decision_reads.got(
+        version=7, value="Ship the rollout on Monday.", origin="meeting", quote=None
+    )
+    cited, _ = _cited_decision(monkeypatch, row)
+    assert (cited["decision"]["speaker"], cited["link"]) == ("", "")
+    assert cited["decision"]["line"] == "Decision, meeting"
+
+
+def test_who_owns_a_decision_is_cited_with_the_owner_and_basis_its_row_gives(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The instructions say to name an owner as the row gives it; the citation of the row
+    carries the row's owner and basis, and its line marks an owner a source's own field
+    named unconfirmed."""
+    quote = decision_reads.quote(text="Bo takes the rollout.", speaker="Ana Diaz", said_at=SAID)
+    row = decision_reads.got(
+        version=7,
+        value="Bo Chen owns the rollout.",
+        origin="meeting",
+        quote=quote,
+        owner="Bo Chen",
+        owner_basis="field",
+    )
+    cited, system = _cited_decision(
+        monkeypatch,
+        row,
+        question="Who owns the rollout?",
+        answer='Bo Chen owns it (unconfirmed): "Bo takes the rollout."',
+    )
+    assert "Name a decision maker or owner only as a loom_memory_get row gives them" in " ".join(
+        system.split()
+    )
+    decision = cited["decision"]
+    assert (decision["owner"], decision["owner_basis"], decision["owner_resolved"]) == (
+        "Bo Chen",
+        "field",
+        False,
+    )
+    assert decision["line"].endswith('; owner "Bo Chen" (unconfirmed)')

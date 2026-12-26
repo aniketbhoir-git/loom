@@ -105,10 +105,12 @@ def test_the_lists_are_disjoint_and_name_tables_a_migration_created() -> None:
 
 
 def test_a_table_joins_a_group_when_it_lands_and_never_moves() -> None:
-    """A restore takes each group's tables from the lists of the build that runs it. A
-    table that left the group an older backup holds it under would be named in the RESTORE
-    of a group whose backup lacks it, which fails (`Table ... not found in backup`), and
-    the backup of its old group would restore it nowhere."""
+    """A restore takes each group's tables from the lists of the build that runs it, at the
+    layout each path names. A table that left the group an older backup holds it under
+    would be named in the RESTORE of a group whose backup lacks it, which fails
+    (`Table ... not found in backup`), and the backup of its old group would restore it
+    nowhere. A table that joins a second group is a declared move: its first group's
+    backups hold it at every layout, the second group's from the move's layout on."""
     (created,) = MIGRATIONS_DIR.glob("*_backup_points.sql")
     first = migration_number(created.name)
     assert first is not None
@@ -123,11 +125,25 @@ def test_a_table_joins_a_group_when_it_lands_and_never_moves() -> None:
         assert left == [], f"{left} left {group}: no restore of an older {group} backup holds them"
     joined = (bg.GOVERNANCE_TABLES | bg.MEMORY_TABLES) - FIRST_GOVERNANCE - FIRST_MEMORY
     moved = sorted(joined & at_first)
-    assert moved == [], (
+    assert moved == sorted(m.table for m in bg.MOVES if m.table in at_first), (
         f"{moved} were content tables when native backups began: a restore of an older backup "
         "would name them in a group whose backup lacks them. A table joins a group in the "
-        "change that creates it"
+        "change that creates it, or another one as a declared move (MOVES)"
     )
+    assert len({m.table for m in bg.MOVES}) == len(bg.MOVES), "a table moves once"
+    assert sorted({m.layout for m in bg.MOVES}) == list(range(1, bg.LAYOUT + 1))
+    layouts = range(bg.LAYOUT + 1)
+    for move in bg.MOVES:
+        if move.table in at_first:
+            assert move.first == "content", "a table leaves no list it was in (FIRST_*)"
+        assert move.to == bg.group_of(move.table) != move.first
+        assert [bg.holds(move.first, move.table, n) for n in layouts] == [True for _ in layouts]
+        assert [bg.holds(move.to, move.table, n) for n in layouts] == [
+            n >= move.layout for n in layouts
+        ]
+        assert bg.groups_holding(move.table) == tuple(
+            g for g in bg.GROUPS if g in (move.first, move.to)
+        )
 
 
 def test_every_governed_table_is_backed_up_every_30_minutes() -> None:
@@ -197,8 +213,8 @@ def test_every_table_a_migration_creates_is_backed_up_but_coordination_state() -
 @pytest.mark.parametrize(
     ("setting", "dest"),
     [
-        ("s3:backups_nc", "S3(backups_nc, 'memory/20260503T120000000Z-m340/')"),
-        ("disk:backups", "Disk('backups', 'memory/20260503T120000000Z-m340/')"),
+        ("s3:backups_nc", "S3(backups_nc, 'memory/20260503T120000000Z-m340-g1/')"),
+        ("disk:backups", "Disk('backups', 'memory/20260503T120000000Z-m340-g1/')"),
     ],
 )
 def test_a_destination_is_built_from_the_setting_and_a_path(setting: str, dest: str) -> None:
@@ -248,21 +264,106 @@ def test_the_statements_name_each_table_and_the_id() -> None:
     )
 
 
-def test_a_path_round_trips_its_point_head_in_flight_start_and_retake() -> None:
+def test_a_path_round_trips_its_point_head_layout_in_flight_start_and_retake() -> None:
     since = datetime(2026, 4, 30, 23, 59, 58, 125000)
     point = datetime(2026, 5, 3, 12, 0, 1, 7000)
     path = bg.backup_path("governance", point, 212, since, retake=True)
-    assert path == "governance/20260503T120001007Z-m212-i20260430T235958125Z-r1"
+    assert path == "governance/20260503T120001007Z-m212-g1-i20260430T235958125Z-r1"
     parsed = bg.parse_path(path)
-    assert (parsed.group, parsed.point, parsed.head, parsed.in_flight_since) == (
+    assert (parsed.group, parsed.point, parsed.head, parsed.layout, parsed.in_flight_since) == (
         "governance",
         point,
         212,
+        bg.LAYOUT,
         since,
     )
     assert parsed.retake and parsed.path == path and parsed.replay_from == since
     plain = bg.parse_path(bg.backup_path("content", point, 212, None, retake=False))
     assert not plain.retake and plain.replay_from == point and not plain.path.endswith("-r1")
+    # A path a build before the first move wrote names no layout: layout 0.
+    untagged = "governance/20260503T120001007Z-m212-i20260430T235958125Z-r1"
+    assert bg.parse_path(untagged).layout == 0 and bg.parse_path(untagged).path == untagged
+
+
+# The path pattern of a build before the first move.
+_BEFORE_LAYOUTS = re.compile(
+    r"^(?P<group>governance|memory|content)/(?P<point>\d{8}T\d{9})Z-m(?P<head>\d+)"
+    r"(?:-i(?P<in_flight>\d{8}T\d{9})Z)?(?P<retake>-r1)?$"
+)
+
+
+@pytest.mark.parametrize("since", [None, datetime(2026, 4, 30, 23, 59, 58, 125000)])
+@pytest.mark.parametrize("retake", [False, True])
+def test_a_build_before_the_first_move_refuses_a_path_that_names_a_layout(
+    since: datetime | None, retake: bool
+) -> None:
+    """Such a build reads each group's tables from its own lists, which lack the moves: its
+    pattern does not match a path that names a layout, so its `loom backup restore` refuses
+    the path before any statement (`parse_path`), and its run takes no such backup as a
+    base. A path without one, which it may write on a newer build's schema during a rolling
+    upgrade, it reads as it always did."""
+    point = datetime(2026, 5, 3, 12, 0, 1, 7000)
+    tagged = bg.backup_path("governance", point, 212, since, retake=retake)
+    assert _BEFORE_LAYOUTS.fullmatch(tagged) is None
+    untagged = bg.backup_path("governance", point, 212, since, retake=retake, layout=0)
+    assert _BEFORE_LAYOUTS.fullmatch(untagged) is not None
+    assert bg.parse_path(untagged).layout == 0
+
+
+LABELS = "loom.namespace_label_settings"
+_EXISTING = [LABELS, "loom.namespace_grants", "loom.memory", "loom.chunks"]
+
+
+@pytest.mark.parametrize(
+    ("layouts", "source"),
+    [
+        # Paths a build before the move wrote: the content backup holds the label settings.
+        ({"governance": 0, "memory": 0, "content": 0}, "content"),
+        # Paths of this build: both hold them, and they come from the governance backup.
+        ({"governance": 1, "memory": 1, "content": 1}, "governance"),
+        # Paths of one head that builds on either side of the move wrote, as during a
+        # rolling upgrade: whichever path holds them, the newer where both do.
+        ({"governance": 1, "memory": 0, "content": 0}, "governance"),
+        ({"governance": 0, "memory": 1, "content": 1}, "content"),
+        ({"governance": 1}, "governance"),
+        ({"content": 0}, "content"),
+        ({"content": 1}, "content"),
+    ],
+)
+def test_a_restore_takes_a_moved_table_from_one_path_by_the_layouts_they_name(
+    layouts: dict[bg.Group, int], source: bg.Group
+) -> None:
+    restore = bg.Restore(layouts)
+    taken = {g: restore.tables(g, _EXISTING) for g in layouts}
+    assert restore.source(LABELS) == source
+    assert [g for g, tables in taken.items() if LABELS in tables] == [source]
+    others = {
+        "loom.namespace_grants": "governance",
+        "loom.memory": "memory",
+        "loom.chunks": "content",
+    }
+    for table, group in others.items():
+        assert [g for g, tables in taken.items() if table in tables] == (
+            [group] if group in layouts else []
+        )
+    assert (LABELS in restore.listed("governance")) == (source == "governance")
+
+
+def test_a_restore_whose_paths_lack_a_moved_table_leaves_it_as_the_migrate_wrote_it() -> None:
+    """A governance path written before the move, with no content path: the label settings
+    are in no path, as before the move, and their ledger entries are cut at the point of the
+    group with no path, the oldest."""
+    restore = bg.Restore({"governance": 0, "memory": 0})
+    assert restore.tables("governance", _EXISTING) == ["loom.namespace_grants"]
+    assert restore.source(LABELS) == "content"
+    assert LABELS not in restore.listed("governance") + restore.listed("memory")
+
+
+def test_this_builds_backups_hold_a_moved_table_in_both_groups() -> None:
+    assert bg.tables_of("governance", _EXISTING) == ["loom.namespace_grants", LABELS]
+    assert bg.tables_of("content", _EXISTING) == ["loom.chunks", LABELS]
+    assert bg.tables_of("governance", _EXISTING, 0) == ["loom.namespace_grants"]
+    assert bg.tables_of("content", _EXISTING, 0) == ["loom.chunks", LABELS]
 
 
 @pytest.mark.parametrize(
@@ -273,6 +374,10 @@ def test_a_path_round_trips_its_point_head_in_flight_start_and_retake() -> None:
         "drill/20260503T120001007Z-m212",
         "memory/20260503T120001007Z-m212-r2",
         "../memory/20260503T120001007Z-m212",
+        # Layout 0 is a path with no tag, and the tag stands before the other two.
+        "memory/20260503T120001007Z-m212-g0",
+        "memory/20260503T120001007Z-m212-g01",
+        "memory/20260503T120001007Z-m212-r1-g1",
     ],
 )
 def test_parse_path_refuses_any_other_text(path: str) -> None:

@@ -356,9 +356,11 @@ operation.
   while `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is off.
 - `collection.settings_set` ([reference](../reference/operations/collection.md#collectionsettings_set)):
   in the dashboard, Library → a collection's menu → Settings…, on the General (archive) and
-  Governance (attribution opt-out) tabs; `loom call collection.settings_set`; over MCP,
-  through `loom_op`. It sets a collection's archive ([archived sources](#archived-sources))
-  and its [attribution opt-out](namespaces-and-sharing.md#attribution-opt-out).
+  Governance (attribution opt-out, decision categories) tabs;
+  `loom call collection.settings_set`; over MCP, through `loom_op`. It sets a collection's
+  archive ([archived sources](#archived-sources)), its
+  [attribution opt-out](namespaces-and-sharing.md#attribution-opt-out) and its
+  [decision categories](#a-conversations-decisions).
 - `person.alias_add` ([reference](../reference/operations/person.md#personalias_add)):
   in the dashboard, Users → a person → Aliases, where an org admin enters an alias;
   `loom call person.alias_add` ([a person's email aliases](#a-persons-email-aliases)).
@@ -3141,8 +3143,8 @@ release that adds them.
   `knowledge.get` of a card's address from its start leaves a `catalog_card` read receipt
   under the card's type and name, and a later page of the read leaves none. A request
   whose receipts would not tell it from another caller's, as the catalogue cards section
-  lists, leaves none either: a person's own token and a bot reading for a person by
-  delegation or acting for them leave one.
+  lists, leaves none either. A person's own token, and a bot reading for a person by
+  delegation or acting for them, leave one.
 - The lines and their vectors are refreshed at once, after any refresh of the namespace
   the governance worker is running, by `knowledge.source.add`, `knowledge.source.remove`
   and a `knowledge.source.update` of a field a line holds (`description`,
@@ -4369,28 +4371,27 @@ traversal's state.
 
 Every turn first handles again the pages a failure put off (below), then reads what
 changed since its own stamp: the search's pages edited after it, newest first. A
-data-source row is a page, so the search lists an edited row too. A
-listed page whose stored copy has the listed edit is not read, and a row of an excluded
-data source is not read at all. When the pass's budget runs out first, the next turn
-resumes where this one stopped, and the stamp moves once the whole list is read, unless
-the search answered a page of it incomplete: the next turn then lists the same edits
-again. The turn then goes on with the current generation, one reading of the whole
-workspace that spans as many turns as the pass's budget needs: the search's every page
-and every data source, then the pages, child databases and data sources found on the
-way. Each page is looked up once a generation (a data source's row arrives whole); one
-whose stored copy has its revision has no block read again, and the child pages and data
-sources it held when last read are visited in its place. A data source's rows are
-queried by creation time, a result page at a time, and a query the store answers
-incomplete is split in two until it answers whole. Each page is handled once a
-generation. A turn that stops on the budget, a rate limit or a refused token keeps what
-is left in the sync state, and the next one resumes from it; one the budget stops reports
-its `cut_reason` and leaves `last_complete_at` as it was. A page whose read or write
-fails on what may pass is read again by the next turn: one whose blocks or write keep
-failing until its wait gives up, one whose lookup keeps failing until it answers. A query
-that fails is sent again by a later turn, three times in all. A generation starts when
-the last one is done and the full interval has passed, or on a full sync request (once a
-request); a retry request gives the pages it re-queues one more try in the current
-generation.
+data-source row is a page, so the search lists an edited row too. A listed page whose
+stored copy has the listed edit is not read, and a row of an excluded data source is not
+read at all. When the pass's budget runs out first, the next turn resumes where this one
+stopped, and the stamp moves once the whole list is read, unless the search answered a
+page of it incomplete: the next turn then lists the same edits again. The turn then goes
+on with the current generation, one reading of the whole workspace that spans as many
+turns as the pass's budget needs: the search's every page and every data source, then the
+pages, child databases and data sources found on the way. Each page is looked up once a
+generation (a data source's row arrives whole); one whose stored copy has its revision
+has no block read again, and the child pages and data sources it held when last read are
+visited in its place. A data source's rows are queried by creation time, a result page at
+a time, and a query the store answers incomplete is split in two until it answers whole.
+Each page is handled once a generation. A turn that stops on the budget, a rate limit or
+a refused token keeps what is left in the sync state, and the next one resumes from it;
+one the budget stops reports its `cut_reason` and leaves `last_complete_at` as it was. A
+page whose read or write fails on what may pass is read again by the next turn: one whose
+blocks or write keep failing until its wait gives up, one whose lookup keeps failing
+until it answers. A query that fails is sent again by a later turn, three times in all. A
+generation starts when the last one is done and the full interval has passed, or on a
+full sync request (once a request); a retry request gives the pages it re-queues one more
+try in the current generation.
 
 A page an exclusion keeps out is not written. One whose place cannot be told (a refused or
 failed lookup on the way up, or more than 32 parents to look up) is kept as it is, not
@@ -4896,6 +4897,110 @@ terms of its text and quotes, and the words close in spelling to a glossary term
 person to check against the recording. The pass reads the namespace's glossary and entity
 types once per document for them, and calls no model
 ([check flags](tasks-and-decisions.md#check-flags)).
+
+#### A conversation's decisions
+
+A meeting transcript, a Slack thread or channel day, an issue thread and an email thread
+are mined as a conversation; a pull request's description is mined as its own kind, and
+any other document as a design document. Each decision mined from a conversation takes
+one of the namespace's decision categories: the list its `decision_categories` holds,
+else the defaults `product`, `engineering`, `operations`, `commercial`, `people` and
+`policy`. A category the model names that is not on the list reads `other`, unless the
+decision restates one already recorded from the conversation, which keeps its category
+and so its key. A change to the list applies to decisions mined from then on; those
+already mined keep theirs.
+
+An admin sets the list on a namespace with `namespace.register` and on a collection with
+`collection.settings_set`: at most 24 categories, each up to 40 lower-case letters,
+digits, spaces, `_` and `-`, stored each once with runs of spaces collapsed. An empty
+list stores none, so the defaults apply again. `namespace.get` and `collection.list` read
+it back, and the settings dialog's Governance tab edits it as **Decision categories**
+([dashboard](dashboard.md)). A write that sets it is refused with 503
+`rollout_incomplete` until every live server runs the build that keeps it.
+
+```bash
+loom call collection.settings_set org=acme namespace=col-plans decision_categories:='["billing", "data platform", "hiring"]'
+```
+
+A decision mined from a conversation names a person only where a quote says so. The
+model proposes a decision maker, an owner and a due date, each with the quote that states
+it; Loom stores one only when that quote is found in the conversation's text within one
+turn, that turn names a speaker and a person wrote it (a bot's, an integration's or an
+agent's turn states no one), and a verb the quote holds says it of the person the model
+proposed, `I` reading as the speaker. Each verb is read in the whole sentence that
+holds it, so a condition or a question the quote leaves out still counts: quoting "I'll
+ship it Friday" from "If the load test passes, I'll ship it Friday." commits no one. A
+sentence ends at a closing mark, a blank line, a list item's line or the dot after a
+lettered option ("plan B."); one line break continues it, as a wrapped line does, and the
+dot of an initial or a common abbreviation ("J. Smith", "etc.", "Dr.") ends none. A list
+item is also read with the sentence that introduces its list, the last one before its
+first item unless that one asks a question: under "If staging is green:" or "If staging
+is green, here is the plan.", the item "- I'll run the migration" commits no one. People
+joined as a group ("Dana and Sam decided", "Dana and I will", "assigned to Dana, Sam and
+Lee") name no one person:
+
+- **Decision maker**: "P decided", "P made the call", "P signed off", "P approved", "we
+  agreed with P's call", or "I decided" said by P. Whoever announced, summarised or
+  proposed the decision is not its maker. A questioned sentence names no one, nor does
+  one hedged, conditional or negated before its verb ("Maybe P decided", "I think P
+  approved it", "we did not agree with P's call", "Nobody agreed with P's call", "I
+  don't think P approved it"), while a "nobody" of another clause does not ("Nobody
+  objected, so we went with P's call" names P). What was decided may itself be hedged or
+  negated: "P decided we should not ship" names P.
+- **Owner**: "I will" or "I'll" said by P, "P will", "P owns" or "assigned to P". A
+  hedged, negated, conditional or questioned sentence ("maybe", "should", "I'd", "I
+  guess", "someone", "assuming", "as long as", "in case", "I will not", "is not assigned
+  to P", "P will no longer own it", "Will Dana take it?") commits no one, nor does a
+  group ("we", "the team"). The whole sentence counts, each of its clauses: "If the load
+  test passes, I'll ship it" commits no one.
+- **Due date**: the date the owner committed to, so only beside an owner a quote states,
+  only from a quote said in the same turn as the owner's (a date another speaker asks for
+  is no one's commitment), and only in a sentence that ties it to the owner's commitment:
+  the commitment nearest before the date in its sentence, else the first after it, must
+  be the owner's. Said by Quinn, "Sam will review it and I'll ship it Friday" gives Sam
+  no due date, and "I'll update the form. Legal needs it by Friday." gives Quinn none.
+  That sentence must state the commitment plainly ("If the load test passes, I'll ship it
+  Friday" and "I'll ship it by Friday?" set none), and the whole date wording the turn
+  holds around its words, less a leading "by" or "on" and "the" or "this", must be one
+  of: an ISO date, a day name (the next such day after the day the quote was said),
+  `today`, `tomorrow`, `end of week` (its Friday), `next week` (its Monday) or
+  `end of month`, read on the day the quote was said in `LOOM_DEPLOYMENT_TIME_ZONE`
+  (default UTC). A turn that keeps no time of its own, as on a meeting page, is read on
+  the day the meeting was held, never the day the page was last edited, and with neither
+  a relative date sets none. Other wording ("by the end of next week", "Friday after
+  next", "next Friday", "on Fridays", "Friday the 13th", "Friday, March 20") sets no due
+  date, even where the quote holds only its "next week" or "Friday", while words after
+  the date that place it against no other day leave it as it is ("by Friday, before the
+  freeze" is Friday); the turn's words for the date are kept in `due_text`.
+
+Each is stored with basis `stated`, the person by the name the quote gives, less any
+capitalised words before the name the model proposed ("Ultimately Dana decided" stores
+Dana) ([who decided, who owns it](tasks-and-decisions.md#who-decided-who-owns-it)), and
+with the person keys of the conversation's participant the quote names, which the
+conversation's writer identified: the speaker for `I` or the speaker's own name, else
+the one participant of that name, else the one whose name holds it ("Dana" of "Dana
+Smith"). A name no participant answers to, or several do, is stored with no keys, and a
+name is never looked up anywhere else. A keyed person gets the decision's
+`decision:maker:` or `decision:owner:` tags, which the owner and maker filters and person
+erasure read. An issue thread whose head names one assignee (`Assignee: <name>`, which
+a Linear issue's document holds) and no quoted owner gives that person as its decisions'
+owner with basis `field`: a lead, unconfirmed until a person confirms or corrects it,
+keyed as the thread's participant with that display name, or by name alone when the
+assignee never wrote in the thread. A line that lists people ("Dana, Sam", "Dana and
+Sam") or holds a placeholder for no one ("Unassigned", "none") gives no lead; a writer
+leaves the line out, or empty, for an issue no one is assigned. A mined decision with no
+attribution stores no decision maker: the mining agent is only its writer. Until every
+live server keeps the people fields, a mined decision stores none of them.
+
+Each run of a conversation sets the people of the decisions it restates as well as the
+new ones: a decision mined before every server kept people, or restated in a thread that
+has since named its owner, gains them, while the rest of its row stays as it is. A stated
+decision maker, or a stated owner and the due date it committed to, that a later run's
+reply leaves out is kept while that run restates the decision as stored; a run that
+finds the decision changed records only the people its own quotes state of it. An
+assignee lead is read from the issue's head as it is on each run. A decision whose
+outcome is recorded keeps the people it has, since recording it again would lose the
+outcome.
 
 A decision mined only from documents that have all left every read (deleted, moved to
 another namespace, retired by a sync or a source's removal, expired) is retired by the
@@ -5523,26 +5628,26 @@ every scope:
   `recordings`. A summary is machine-authored (`author_kind` `bot`), of class `derived`,
   and `derived_from` its transcript at the revision it was read after, and it is sent
   again once the transcript has another revision (a cloud transcript that replaces a
-  meeting transcript, for instance); it is never mined for decisions, and it retires
-  with its transcript: a privacy removal, a rule or retention takes both, and a summary
-  whose transcript is gone, such as one a person deleted, is retired by the next full
-  turn of a source that holds a summary, or within an hour by another turn of a source
-  with summaries on. A new summary takes room under the source's document bound and the
-  org's documents limit as a new transcript does, and waits unread past either.
-  Judging a meeting's summary costs one document of the sync pass's bound: a stored
-  transcript's summary waits for a later turn once the pass is spent. A meeting whose
-  summary the store does not have, or that is withheld (below), is judged once in each
-  full listing, and again when its transcript or the summaries listing's change time
-  for it moves. The credential needs `meeting:read:summary:admin`, and a source read by
-  scope also `meeting:read:list_summaries:admin` (or the scopes without `:admin`);
-  without them no summary is asked for. With them a scope's walk lists each person's
-  summaries beside their recordings, one more request for each person's window, and a
-  meeting only the summaries name is read from its meeting transcript when `transcripts`
-  is `all` and the credential holds its scope; a person's recordings listing that names
-  the same meeting later in the turn reads it again from its cloud transcript. A
-  summaries listing the store refuses leaves the turn incomplete and keeps the person's
-  recordings. Turning summaries on for a source read by scope needs a new notice.
-  `false` (the default) asks the store for no summary.
+  meeting transcript, for instance); it is never mined for decisions, and it retires with
+  its transcript: a privacy removal, a rule or retention takes both, and a summary whose
+  transcript is gone, such as one a person deleted, is retired by the next full turn of a
+  source that holds a summary, or within an hour by another turn of a source with
+  summaries on. A new summary takes room under the source's document bound and the org's
+  documents limit as a new transcript does, and waits unread past either. Judging a
+  meeting's summary costs one document of the sync pass's bound: a stored transcript's
+  summary waits for a later turn once the pass is spent. A meeting whose summary the
+  store does not have or the secret policy refuses, or that is withheld (below), is
+  judged once in each full listing, and again when its transcript or the summaries
+  listing's change time for it moves. The credential needs `meeting:read:summary:admin`,
+  and a source read by scope also `meeting:read:list_summaries:admin` (or the scopes
+  without `:admin`); without them no summary is asked for. With them a scope's walk lists
+  each person's summaries beside their recordings, one more request for each person's
+  window, and a meeting only the summaries name is read from its meeting transcript when
+  `transcripts` is `all` and the credential holds its scope; a person's recordings
+  listing that names the same meeting later in the turn reads it again from its cloud
+  transcript. A summaries listing the store refuses leaves the turn incomplete and keeps
+  the person's recordings. Turning summaries on for a source read by scope needs a new
+  notice. `false` (the default) asks the store for no summary.
 - `transcribe`: `true` transcribes a meeting that has no transcript two days after it
   from its cloud recording's audio (an `M4A` file, else the `MP4`), by the deployment's
   speech-to-text service, and writes the transcript as the meeting's copy; `false` (the
@@ -5666,58 +5771,62 @@ machine copy while Zoom still holds the recording's audio, video or transcript f
   `knowledge.source.check` of a source that transcribes answer `transcription`: the hours
   of audio and video one window transcribes (`audio_hours_per_window` over `window_days`,
   a Drive source's rolling window and 30 days for a recording source), the namespace's
-  daily quota in hours and whether it keeps up (`fits`), the hours of the first
-  sync of a Drive source or of a recording source's first backfill over its
-  `backfill_days` (`backfill_hours`), the days that takes at the quota
-  (`backfill_days_at_quota`, null at a quota of 0), and on a priced remote route their
-  cost at `LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD`. `route` says where the media goes:
-  `local`, `remote`, `unpriced` (a remote route with no price, whose jobs end
-  `stt_unpriced`), `none` (no route takes it, or not every Loom process transcribes a
-  source's media yet) or `unread` (the route's capabilities, or the deployment's processes,
-  could not be read). The count runs within what is left of the probe's time bound and
-  starts from what the probe read. A Drive file counts its video length, else its size at
-  128 kbit/s (`estimated`); a file the source's retention or an exclusion rule keeps out
-  of its turns counts nothing (a dry run of the add judges by the retention and rules it
-  sets), and so does a file or meeting larger than `LOOM_KNOWLEDGE_STT_MAX_MEDIA_BYTES` or
-  longer than `LOOM_KNOWLEDGE_STT_MAX_MEDIA_SECONDS`, which no job transcribes. A recording
-  source read by scope counts each meeting without a finished transcript in the newest
-  month of up to 20 people of its scope, the first of them as the probe listed it, and
-  scales their hours to every person it reads; one with an id list counts each instance
-  its probe listed, read one at a time. A rolling Drive source transcribes each file each
-  time its copy is derived again: `LOOM_KNOWLEDGE_SOURCE_ROLLING_MARGIN_HOURS` before the
-  window ends, and never before half of the window less 24 hours. A 28-day window at the
-  default 48 hours counts each file 28/26 times; a 2-day window, transcribed every 12
-  hours, 4 times. A job the quota holds waits until the copy is its window less 24 hours
-  old, so `fits` is true when the quota transcribes every file within that span; the
-  window then transcribes no more than the quota does in it, which bounds its
-  `audio_hours_per_window` and cost. A recording source keeping the store's own meeting
-  transcripts (`transcripts: all`, with the credential's scope for them) answers
-  `meeting_transcripts: true`: a counted meeting the store has a meeting transcript for is
-  written from that transcript and not transcribed, so its hours are at most the figure
-  ("at most").
-  A count stopped at 2,000 files or meetings, by the time bound or a rate limit, by a
-  search or listing the store did not finish, or at a recursive folder's subfolders, which
-  it does not walk, answers `cut: true`, its hours a floor ("at least"); so does a file or
-  meeting the store gives neither a length nor a size for, which counts as none, and a
-  recording scope none of whose people were read. A recording scope's hours scaled from
-  the people read answer `estimated: true` and never `cut`, whatever stopped the listings:
-  the people not read may hold more or less than those read. Like lengths estimated from
-  file size, they are an estimate ("about"), not a floor, and a recording source keeping
-  the store's meeting transcripts whose hours are estimated says "about" too. A recording
-  source's window and backfill are projected from the newest window read, and "at least",
-  "about" and "at most" qualify that projection. A Drive source whose copies are not
-  derived again (strict mode, or a source that is not rolling) transcribes each file once,
-  as it is new or changed: its `audio_hours_per_window` and `window_days` are null, `fits`
-  is true, and only the first sync is projected. A read that fails otherwise answers no
+  daily quota in hours and whether it keeps up (`fits`), the hours of the first sync of a
+  Drive source or of a recording source's first backfill over its `backfill_days`
+  (`backfill_hours`), the days that takes at the quota (`backfill_days_at_quota`, null at
+  a quota of 0), and on a priced remote route their cost at
+  `LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD`. `route` says where the media goes: `local`,
+  `remote`, `unpriced` (a remote route with no price, whose jobs end `stt_unpriced`),
+  `none` (no route takes it, or not every Loom process transcribes a source's media yet)
+  or `unread` (the route's capabilities, or the deployment's processes, could not be
+  read). The count runs within what is left of the probe's time bound and starts from
+  what the probe read. A Drive file counts its video length, else its size at 128 kbit/s
+  (`estimated`); a file the source's retention or an exclusion rule keeps out of its
+  turns counts nothing (a dry run of the add judges by the retention and rules it sets),
+  and so does a file or meeting larger than `LOOM_KNOWLEDGE_STT_MAX_MEDIA_BYTES` or
+  longer than the lower of `LOOM_KNOWLEDGE_STT_MAX_MEDIA_SECONDS` and its route's
+  `max_media_seconds` (the setting alone when the route was not read), which no job
+  transcribes. A recording source read by scope counts each meeting without a finished
+  transcript in the newest month of up to 20 people of its scope, the first of them as
+  the probe listed it, and scales their hours to every person it reads; one with an id
+  list counts each instance its probe listed, read one at a time. A rolling Drive source
+  transcribes each file each time its copy is derived again:
+  `LOOM_KNOWLEDGE_SOURCE_ROLLING_MARGIN_HOURS` before the window ends, and never before
+  half of the window less 24 hours. A 28-day window at the default 48 hours counts each
+  file 28/26 times; a 2-day window, transcribed every 12 hours, 4 times. A job the quota
+  holds waits until the copy is its window less 24 hours old, so `fits` is true when the
+  quota transcribes every file within that span; the window then transcribes no more than
+  the quota does in it, which bounds its `audio_hours_per_window` and cost. A recording
+  source keeping the store's own meeting transcripts (`transcripts: all`, with the
+  credential's scope for them) answers `meeting_transcripts: true`: a counted meeting the
+  store has a meeting transcript for is written from that transcript and not transcribed,
+  so its hours are at most the figure ("at most"). A count stopped at 2,000 files or
+  meetings, by the time bound or a rate limit, by a search or listing the store did not
+  finish, or at a recursive folder's subfolders, which it does not walk, answers
+  `cut: true`, its hours a floor ("at least"); so does a file or meeting the store gives
+  neither a length nor a size for, which counts as none, and a recording scope none of
+  whose people were read. A recording scope's hours scaled from the people read answer
+  `estimated: true` and never `cut`, whatever stopped the listings: the people not read
+  may hold more or less than those read. Like lengths estimated from file size, they are
+  an estimate ("about"), not a floor, and a recording source keeping the store's meeting
+  transcripts whose hours are estimated says "about" too. A recording source's window and
+  backfill are projected from the newest window read, and "at least", "about" and "at
+  most" qualify that projection. A Drive source whose copies are not derived again
+  (strict mode, or a source that is not rolling) transcribes each file once, as it is new
+  or changed: its `audio_hours_per_window` and `window_days` are null, `fits` is true,
+  and only the first sync is projected. A read that fails otherwise answers no
   `transcription` and `transcription_unread: true`; the dry run or check answers as it
   would without it. A connected source answers none.
-  `loom knowledge source add --dry-run` prints it as sentences on standard error after the
-  answer, `loom knowledge source check` after its text, and the dashboard under the
+  `loom knowledge source add --dry-run` prints it as sentences on standard error after
+  the answer, `loom knowledge source check` after its text, and the dashboard under the
   check's result, a quota the window passes as a warning.
 
 `knowledge.get` answers a transcript's `discussion`: its precision, participants and
-recording files, and with `include_turns: true` a page of 200 turns and a
-`next_turns_cursor` to read the next. In the Python SDK it is
+recording files, and with `include_turns: true` a page of at most 200 turns and a
+`next_turns_cursor` to read the next. Each turn's `char_start` and `char_end` count the
+whole text the read serves (the answer's `content` when the reply budget does not cut
+it), so the slice between them is the turn's text as served, without the
+[hidden passages](#hidden-text) the read leaves out. In the Python SDK it is
 `agent.knowledge.get(uri, include_turns=True)`; `loom docs cat --turns <address>`
 prints each turn's speaker, offset, UTC time and text; the Documents page's preview lists the
 turns above the extracted text.
@@ -6553,7 +6662,7 @@ an exact-key leg, and fuses them by weighted reciprocal rank
 | `since_seconds`      | unset       | Only chunks whose text was written in the window, whatever the source's date.                                                                                                                                                                    |
 | `since`, `until`     | unset       | Only chunks of documents dated inside the range, both bounds inclusive ([filtering by date](#filtering-by-date)).                                                                                                                                |
 | `date`               | `modified`  | The date `since` and `until` compare: `created` reads when the item was created at its source ([filtering by date](#filtering-by-date)).                                                                                                         |
-| `sources`, `kinds`   | `[]`        | Only chunks of documents of these sources, by name, or of sources of these kinds ([filtering by source](#filtering-by-source)).                                                                                                                  |
+| `sources`, `kinds`   | `[]`        | Only chunks of documents of these sources, by name, or of sources of these kinds or key kinds ([filtering by source](#filtering-by-source), [key kinds](#searching-by-key-kind)).                                                                |
 | `formats`            | `[]`        | Only chunks of documents in these formats: an ingested file's `format` (`sql`, `toml`, `markdown`, ...), or `""` for every other document, a synced one included whatever `knowledge.inspect` names it (`knowledge.get` returns null for those). |
 | `block_types`        | `[]`        | Only chunks of these block types (`sql_statement`, `toml_key`, `paragraph`, `mixed`, ...).                                                                                                                                                       |
 | `collapse_sections`  | `true`      | One hit per (document, section); the survivor reports `siblings_folded`.                                                                                                                                                                         |
@@ -6676,8 +6785,10 @@ Drive) or the time of the chat's last message, and it is the date the date filte
 
 `knowledge.synthesize`'s `cited_chunks` and `knowledge.citations.check`'s `found`
 answers carry the same field (with `include_turns` on both); their ranges count the
-document's text. `context.pack` lists it per line in `discussion`, and agent text prints
-it in each line's bracket after `date=`:
+document's stored text, the `content` of a `knowledge.get` that leaves no hidden passage
+out before them, and a quote check places no quote in a document with one left out.
+`context.pack` lists it per line in `discussion`, and agent text prints it in each
+line's bracket after `date=`:
 
 ```text
 - [knowledge:team/https://api.zoom.us/v2/meetings/abc/recordings#00:00–05:12 source=knowledge date=2026-11-03 speaker=Ben,Ana at=14:12Z offset=12:34 link=https://zoom.us/rec/share/xyz] Ben: Drop the Redis session cache…
@@ -8336,10 +8447,11 @@ answer still says what it is: `found: false`, `replaced_by` for a renamed addres
 text sends no `links`. A read with `known_as_of` or `revision` and a catalogue card read
 no links and name `links` in `ignored_args`, and a read of several documents names
 `links.derived` there. A server a release behind that reads no links, or that reads
-links at depth 1 alone and is sent `items`, names `links` in `ignored_args`, and the
-SDKs raise their not-applied error
-([rolling upgrade](../architecture/links.md#rolling-upgrade)). A deleted document answers
-no `graph`.
+links at depth 1 alone and is sent `items`, names `links` in `ignored_args` too
+([rolling upgrade](../architecture/links.md#rolling-upgrade)). The SDKs raise their
+not-applied error whenever an answer names `links` there, this server's answers
+included, and the error holds none of the answer: an SDK caller leaves `links` out of a
+read at a past time and of a catalogue card. A deleted document answers no `graph`.
 
 #### Derived links
 
@@ -8485,11 +8597,13 @@ loom call knowledge.search query="rotate the signing key" expand.links.relations
 `expand.links` takes `relations` and `authority` as `links` does, and `limit`, the
 linked items per hit, 1 to 100. `knowledge_links_expand_max` (10 by default) serves an
 unset `limit` and caps a larger one, which `applied` names; the setting at 0 turns
-expansion off. Each hit reads as `knowledge.get` on it does, in the namespace the hit
-is shown in: that namespace's relations resolve `relations`, and a hit whose namespace
-does not register one of them carries no linked item. A name that neither the
-addressed namespace nor any namespace the search may read registers is refused before
-the search runs (422, `relation_unknown`), whichever hits rank. Those are the
+expansion off. Each hit's relations resolve as `knowledge.get` on it resolves them, in
+the namespace the hit is shown in: that namespace's relations resolve `relations`, and a
+hit whose namespace does not register one of them carries no linked item. A name that
+neither the addressed namespace nor any namespace the search may read registers is
+refused before the search runs (422, `relation_unknown`), whichever hits rank, and a
+later page of a listing by date checks it again, so a page whose caller no longer reads
+the namespace that registers it refuses the same way. Those are the
 `namespaces` you name, a collection and the collections inside it, or your fan-out,
 for `knowledge.search` with those past its namespace limit, where `sources` may read a
 selected source; and the repository a `search.query` code scope adds. When those
@@ -8499,10 +8613,15 @@ refused and the leg is `cut_off` (`deadline`). A `search.query` whose knowledge 
 does not run (`sections` without `knowledge`, `reviewed_only`, or a `namespaces` list
 you read none of) checks no name, names no clamp and has no such leg. Each entry of
 `linked` holds an `edge` and a `node`, in the order `knowledge.get` with the same
-`relations` and `authority` serves them: strong first, then newest first. For a
-document with at most `knowledge_links_hub_degree` links, each is exactly as that fetch
-serves it. `fields` keeps `linked` and `linked_cut` whichever fields it names, and
-`format: "table"` sends each as one cell of the hit's row.
+`relations` and `authority` serves them: strong first, then newest first. The links of
+a page's hits are read in one scope: the one `knowledge.get` addressed to the search's
+namespace reads, with the namespace of every hit it expands. A hit can so carry a link
+that an item of another such namespace asserts, which `knowledge.get` addressed to the
+hit's own namespace does not read (an end user's reads that namespace alone, and
+anyone's leaves out a namespace outside their fan-out), and `linked_cut.remaining`
+counts it. Otherwise, for a document with at most `knowledge_links_hub_degree` links,
+each is as that fetch serves it. `fields` keeps `linked` and `linked_cut` whichever
+fields it names, and `format: "table"` sends each as one cell of the hit's row.
 
 A hit with more links than `limit` carries `linked_cut`: reason `limit`, the links not
 yet served in `remaining`, and in `next` the `knowledge.get` that reads every link of
@@ -8518,7 +8637,12 @@ expansion runs within what is left of the search's latency budget; past it the l
 `cut_off` (`deadline`) and no hit is expanded. When the expansion fails, the hits come
 as ranked, unexpanded, and the leg is `unavailable`. A search with `known_as_of`
 (`search.query`: with `as_of` or `known_as_of`) refuses `expand`: links are read as
-they stand now. A server a release behind names `expand` in `ignored_args`.
+they stand now. A server a release behind names `expand` in `ignored_args`. A later
+page of a `search.query` listing by date expands the documents it lists past its
+cursor as the first page does, with a `links_expand` leg of its own; the parked hits it
+serves again carry no linked item. The page's `next` carries the first call's `expand`,
+so the `knowledge.get` a reply budget names for a hit's shed linked items reads the same
+relations at the same authority.
 
 Under a reply budget (`reply_chars`, or `mcp_reply_max_chars` over MCP), the linked
 items are the first thing a cut gives up: before any hit is dropped or clipped, hits
@@ -8544,7 +8668,9 @@ they say. Agents never read a marked passage:
 - `knowledge.get` serves the text without it, as if the paragraphs around it were
   written next to each other, and says so: `hidden_omitted` counts the passages left out
   and `hidden_note` is the sentence to show. A whole-text write built on that read
-  removes them. `lines` and `knowledge.grep` number the lines of that text.
+  removes them. `lines` and `knowledge.grep` number the lines of that text, and a
+  meeting's or chat's turn ranges (`include_turns`) count it: a turn the passage holds
+  whole is not listed.
 - `knowledge.outline` and `knowledge.synthesize` leave its chunks out and count them in
   `hidden_omitted`; a quote check compares against the text without it, and a list
   preview stops before it.
@@ -8985,8 +9111,9 @@ loom docs cat docs/runbook.md knowledge:support/faq.md
   `reason: "source_uri_required"`. An item's range, and `include_superseded` or
   `include_hidden` beside an item that addresses a [catalogue card](#catalogue-hits) the
   reader is shown, are refused as a read of one document refuses them, before any read.
-  `links` is not refused: the items are served without their links, and `ignored_args`
-  names `links`.
+  `links` is not refused: one graph walks from every item
+  ([links](#reading-an-items-links)), and a `links.derived` sent is named in
+  `ignored_args`.
 - **Read receipts** name the documents an answer served, never a deferred one.
 
 `loom docs cat` with several addresses reads them in one call and prints each document
@@ -11534,6 +11661,13 @@ report, and `loom reports take`, `release`, `ask-evidence`, `resolve`, `dismiss`
 version they read; `ask-evidence`, `dismiss` and `reopen` need `--reason`.
 `loom reports evidence <report_id> --namespace <ns> --run <run_id>` adds a reference, and
 `loom reports file` files a report.
+
+A person who labels an assistant answer `wrong` files one open `incorrect` report on each
+memory and document the answer cited that its reads verified and that still holds the
+cited version, in the namespace that holds it. The server files these under its own actor
+`process:answer-feedback` with the person as reporter, so they list as the person's
+reports, and the problem text names the answer's run
+([answer feedback](../architecture/assistant.md#review-drafts-and-answer-reports)).
 
 `knowledge.reports.list` with `group_by: ["target"]` answers the revisions the reports
 are about in place of the reports: one row for each revision of a memory row or a

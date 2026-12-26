@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from collections.abc import Sequence
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
@@ -571,6 +572,31 @@ async def test_an_apply_that_waited_on_a_removal_writes_nothing(
     assert profile_world.rows == [] and profile_world.audits == []
 
 
+async def test_a_pass_memo_serves_a_profile_to_the_source_id_it_was_read_for(
+    profile_world: ProfileWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a profile memoised in a pass for one source id serves another id of the
+    same name, or when a second read for the same id reads the store again."""
+    profile_world.store(_profile(links=[FIXED_BY]), 3)
+    reads: list[Sequence[str]] = []
+    real = profile_world.profile_rows
+
+    async def counted(org: str, ns: str, names: Sequence[str], kinds: Any, **kw: Any) -> Any:
+        reads.append(names)
+        return await real(org, ns, names, kinds, **kw)
+
+    monkeypatch.setattr(rules_store, "profile_rows", counted)
+    key = (SOURCE.namespace, SOURCE.name)
+    later = "11111111-2222-4333-8444-000000000002"
+    with source_profile.pass_profiles({}):
+        first = await source_profile.for_sources(SOURCE.org, [key], ids={key: SOURCE.source_id})
+        again = await source_profile.for_sources(SOURCE.org, [key], ids={key: SOURCE.source_id})
+        other = await source_profile.for_sources(SOURCE.org, [key], ids={key: later})
+    assert (first[key].version, again[key].version) == (3, 3)
+    assert other[key] == StoredProfile(SourceProfile())
+    assert len(reads) == 2
+
+
 async def test_a_later_source_of_the_name_starts_from_the_defaults(
     profile_world: ProfileWorld,
 ) -> None:
@@ -588,7 +614,7 @@ async def test_a_later_source_of_the_name_starts_from_the_defaults(
     profile_world.source = later
     assert await source_profile.read(later) == StoredProfile(SourceProfile())
     out = KnowledgeSourceInspectOutput(name="tickets", kind="linear", namespace="eng")
-    await sources._fill_profile(later, out)
+    await sources._fill_inspected_profile(later, out, counts=False)
     assert (out.profile, out.profile_version) == (SourceProfile(), 0)
 
     answer = await source_profile.apply(later, _profile(trust=[OWN]))
@@ -642,12 +668,12 @@ async def test_inspect_answers_the_profile_and_notes_one_that_does_not_decode(
     )
     profile_world.store(_profile(links=[FIXED_BY], trust=[OWN]), 2)
     out = KnowledgeSourceInspectOutput(name="tickets", kind="linear", namespace="eng")
-    await sources._fill_profile(SOURCE, out)
+    await sources._fill_inspected_profile(SOURCE, out, counts=False)
     assert out.profile_version == 2 and out.profile is not None
     assert [r.id for r in out.profile.links] == ["fixed_by"] and noted == []
     profile_world.rows[0]["value"] = "[]"
     unread = KnowledgeSourceInspectOutput(name="tickets", kind="linear", namespace="eng")
-    await sources._fill_profile(SOURCE, unread)
+    await sources._fill_inspected_profile(SOURCE, unread, counts=False)
     assert unread.profile is None and unread.profile_version is None
     assert noted == [("knowledge.source.inspect", "profile_unread")]
 
@@ -657,7 +683,7 @@ async def test_inspect_answers_the_profile_and_notes_one_that_does_not_decode(
     # A read that fails is noted the same way: the rest of the answer stands.
     monkeypatch.setattr(rules_store, "profile_rows", down)
     failed = KnowledgeSourceInspectOutput(name="tickets", kind="linear", namespace="eng")
-    await sources._fill_profile(SOURCE, failed)
+    await sources._fill_inspected_profile(SOURCE, failed, counts=False)
     assert failed.profile is None and failed.profile_version is None
     assert noted[1:] == [("knowledge.source.inspect", "profile_unread")]
 

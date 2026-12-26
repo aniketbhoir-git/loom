@@ -284,6 +284,9 @@ EXTRACTION_WORKER_ACTOR: Final = "process:extraction-worker"
 CURATOR_ACTOR: Final = "process:curator"
 # The suggestion pass's own principal when a job names no enqueuer.
 LINK_SUGGESTIONS_ACTOR: Final = "process:link-suggestions-worker"
+# The writer of the review drafts a person's `wrong` label on an assistant answer files;
+# each draft names the labeler as its reporter.
+ANSWER_FEEDBACK_ACTOR: Final = "process:answer-feedback"
 
 
 @contextmanager
@@ -332,6 +335,7 @@ PIPELINE_ACTORS: Final = frozenset(
         "process:attribution-opt-out",
         # The online answer judge's rows (`answer_judge.JUDGE_ACTOR`).
         "process:answer-judge",
+        ANSWER_FEEDBACK_ACTOR,
         EXTRACTION_WORKER_ACTOR,
         "process:boot-copy",
         "process:budget_warning",
@@ -354,6 +358,8 @@ PIPELINE_ACTORS: Final = frozenset(
         "process:knowledge-chunk-terms",
         "process:knowledge-vector-index",
         "process:knowledge-write",
+        # The label upkeep worker's summary entries (`label_upkeep.ACTOR`).
+        "process:label-upkeep",
         LINK_SUGGESTIONS_ACTOR,
         # The live_registration_check worker's notice of a refused live source.
         "process:live_check",

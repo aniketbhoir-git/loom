@@ -113,9 +113,9 @@ SDK_COMMANDS = {
     "runs": "List your active runs and a PR's runs, read one run whole, grade a closed run "
     "and retract a run's credit (`loom runs --help`; `loom history run` prints the text a "
     "run was served).",
-    "guardrails": "Show, set and clear the extraction rules of an org or a namespace, and "
-    "list, add, remove and sweep the patterns a namespace never saves "
-    "(`loom guardrails --help`).",
+    "guardrails": "Show, set and clear the extraction rules of an org or a namespace, "
+    "list, add, remove and sweep the patterns a namespace never saves, and keep outbound "
+    "screen terms (`loom guardrails --help`).",
     "why": "Print why lines of a file exist: the merged pull requests that last changed them, "
     "the runs behind each and the decisions linked to the file (`loom why --help`).",
     "pr": "Preview and apply the Loom decisions block of a pull request's description "

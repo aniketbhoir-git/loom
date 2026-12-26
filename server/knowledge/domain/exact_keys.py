@@ -62,12 +62,13 @@ def query_keys(query: str) -> list[str]:
 
 
 def kind_keys(query: str, kinds: Sequence[str]) -> list[str]:
-    """`<kind>:<term>` for each term of the query and each key kind of `kinds`, the term
-    lowercased, as a key output stores its value case-folded, each once, at most
-    MAX_QUERY_KEYS: the terms that hold a digit first, then those that hold a mark
-    (`_.:/-`), then plain words, each group in the order written, so the bound cuts a
-    long question's words before its codes. Unlike `query_keys`, a term of digits alone
-    counts: a key kind says the term is an identifier, such as error code 62."""
+    """`<kind>:<term>` for each term of the query and each key kind of `kinds`, which the
+    source filter names once each, the term lowercased, as a key output stores its value
+    case-folded, each once, at most MAX_QUERY_KEYS: the terms that hold a digit first,
+    then those that hold a mark (`_.:/-`), then plain words, each group in the order
+    written, so the bound cuts a long question's words before its codes. Unlike
+    `query_keys`, a term of digits alone counts: a key kind says the term is an
+    identifier, such as error code 62."""
     if not kinds:
         return []
     terms = dict.fromkeys(_KIND_TERM.findall((query or "").lower()))

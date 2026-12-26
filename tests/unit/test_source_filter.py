@@ -326,13 +326,14 @@ def test_a_key_kind_keeps_the_sources_that_declare_it(
     monkeypatch: pytest.MonkeyPatch, registry: list[KnowledgeSource]
 ) -> None:
     """Fails when a key kind is read as a source kind, so it selects nothing, keeps a
-    source that does not declare it, or is not named for the legs; when a source kind
+    source that does not declare it, or is not named for the legs once; when a source kind
     sent beside it does not narrow the sources too; or when a name it does not hold is
     kept."""
     _declare(monkeypatch, DECLARED)
     chosen = _resolve(kinds=["error_code"])
     assert [s.name for s in chosen.sources] == ["team-wiki", "restricted-docs"]
     assert chosen.key_kinds == ("error_code",)
+    assert _resolve(kinds=["error_code", "error_code"]).key_kinds == ("error_code",)
     both = _resolve(kinds=["gdrive", "error_code"])
     assert ([s.name for s in both.sources], both.key_kinds) == (
         ["restricted-docs"],

@@ -59,6 +59,7 @@ def _stored_under(
             agent=agent,
             user_id=user_id,
             session_id=session_id,
+            source_class="asserted",
         )
 
     async def _set(inp: Any) -> Any:

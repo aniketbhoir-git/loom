@@ -6,16 +6,15 @@ just finished writing whether it left its own namespace consistent. This
 handler is that call: the same class of invariants, scoped to one
 (org, namespace), returned with samples the caller can act on.
 
-Twenty-one checks, each a read over existing tables (the four `code_unlinked_*` share
-one; `ontology_warnings` reads the namespace's cached vocabulary). No mutation, no new
-storage. A check that fails to run is reported in `skipped` and the rest still return —
-the report closes a task, it must never fail one. A `keys` list too long for one bound
-parameter, or one UTF-8 cannot encode, is refused before any check: every check but
-`event_stale` binds the list whole. Under
-Postgres the checks start once ClickHouse holds what the namespace committed
-(`pg_validation.published_reads`; as for a search, the wait may publish another
-writer's lapsed deliveries); a wait that runs out, or a Postgres that does not
-answer, is reported as `projection` in `skipped` and `coverage`.
+Twenty-two checks, each a read over existing tables (the four `code_unlinked_*` share
+one; `ontology_warnings` and `types_over_offer` read the namespace's cached vocabulary).
+No mutation, no new storage. A check that fails to run is reported in `skipped` and the
+rest still return — the report closes a task, it must never fail one. A `keys` list too
+long for one bound parameter, or one UTF-8 cannot encode, is refused before any check:
+every check but `event_stale` binds the list whole. Under Postgres the checks start once
+ClickHouse holds what the namespace committed (`pg_validation.published_reads`; as for a
+search, the wait may publish another writer's lapsed deliveries); a wait that runs out, or
+a Postgres that does not answer, is reported as `projection` in `skipped` and `coverage`.
 
 Severity is fixed per check, not per row:
 
@@ -51,7 +50,8 @@ from server.identity.api.models_namespace_catalog import (
 )
 from server.identity.app import namespace_ontology
 from server.identity.app.report_rules import RuleContract, RuleLog, attach_evidence
-from server.identity.domain.ontology_layers import term_warnings
+from server.identity.domain.ontology_layers import section_warnings, term_warnings
+from server.identity.domain.ontology_offer import OFFERED_ONTOLOGY_NAMES
 from server.memory.app import code_unlinked, dedup, event_ref_reads
 from server.memory.app.search import pg_validation
 from server.memory.domain.delete_marks import TRACE_BODY_SQL
@@ -338,10 +338,6 @@ _CHECKS: dict[str, tuple[str, str, str]] = {
         """,
     ),
 }
-# Each check's detail sentence apart from its statement: `meaning` serves the sentence
-# alone, and a function that names `_CHECKS` holds the reads of its statements, which
-# the label scope check then holds to the condition (tests/unit/test_label_scope_reads.py).
-_DETAILS = {name: detail for name, (_, detail, _) in _CHECKS.items()}
 
 
 # What every `code_unlinked_*` check reads (`code_unlinked.unlinked`).
@@ -464,6 +460,19 @@ _CONTRACT: dict[str, RuleContract] = {
             "Not run under `keys`: the vocabulary is the namespace's. Read from the "
             "vocabulary this server holds, which trails a register on another server by at "
             "most namespace_ontology_cardinality_ttl_s."
+        ),
+    ),
+    "types_over_offer": RuleContract(
+        "usage_heuristic",
+        1,
+        exceptions=(
+            "Not run under `keys`: the vocabulary is the namespace's. Read from the "
+            "vocabulary this server holds, which trails a register on another server by at "
+            "most namespace_ontology_cardinality_ttl_s."
+        ),
+        uncertainty=(
+            "An input is offered the types it names first, so a namespace whose inputs name "
+            "the types they need gets them whatever the count."
         ),
     ),
     "code_unlinked_no_repository": RuleContract(
@@ -631,6 +640,34 @@ async def _ontology_warnings(params: dict[str, Any]) -> list[dict[str, Any]]:
     return [{"total": len(found), **w} for w in found[: params["lim"]]]
 
 
+# Read from the namespace's ontology snapshot, as `ontology_warnings` is: the section
+# warning namespace.list_ontology serves.
+_TYPES_OVER_OFFER = (
+    "warning",
+    f"The namespace accepts more entity types than extraction offers per input "
+    f"({OFFERED_ONTOLOGY_NAMES}): an input is offered the types it names first, then their "
+    "parent types, then the rest by name, so a type no input names may never be offered. "
+    "An admin of the namespace retires the types it doesn't need, or adds aliases that "
+    "inputs use, with namespace.register_ontology.",
+)
+
+
+async def _types_over_offer(params: dict[str, Any]) -> list[dict[str, Any]]:
+    """`types_over_offer`'s one row while the namespace accepts more entity types than an
+    input is offered, in the shape the SQL checks give."""
+    snapshot = await namespace_ontology.load_snapshot(params["org"], params["ns"])
+    return [
+        {
+            "total": 1,
+            "types_accepted": len(snapshot.types.accepted),
+            "offered_per_input": OFFERED_ONTOLOGY_NAMES,
+            "text": text,
+        }
+        for code, text in section_warnings(snapshot, params["ns"])
+        if code == "types_over_offer"
+    ]
+
+
 # The out-of-date memories `event_stale` counts.
 _EVENT_STALE_COUNTED = 1000
 
@@ -700,8 +737,8 @@ def _code_unlinked(params: dict[str, Any]) -> Callable[[str], Awaitable[list[dic
 
 def meaning(check: str) -> str:
     """The detail sentence of a check; '' for a check this build does not know."""
-    if check in _DETAILS:
-        return _DETAILS[check]
+    if check in _CHECKS:
+        return _CHECKS[check][1]
     if check in _CODE_UNLINKED:
         return _CODE_UNLINKED[check][1]
     return {
@@ -709,6 +746,7 @@ def meaning(check: str) -> str:
         "code_rename_edits": _CODE_RENAME_EDITS[1],
         "event_stale": _EVENT_STALE[1],
         "ontology_warnings": _ONTOLOGY_WARNINGS[1],
+        "types_over_offer": _TYPES_OVER_OFFER[1],
     }.get(check, "")
 
 
@@ -833,9 +871,13 @@ async def _validate(input: NamespaceValidateInput, rules: RuleLog) -> NamespaceV
     # is where it does not apply, so the keyed report says it left the check out.
     if input.keys:
         rules.not_applicable("ontology_warnings", "keys_scoped")
+        rules.not_applicable("types_over_offer", "keys_scoped")
     else:
         await run(
             "ontology_warnings", *_ONTOLOGY_WARNINGS, functools.partial(_ontology_warnings, params)
+        )
+        await run(
+            "types_over_offer", *_TYPES_OVER_OFFER, functools.partial(_types_over_offer, params)
         )
     await attach_evidence(input.org, input.namespace, findings, rules, ch=ch)
 

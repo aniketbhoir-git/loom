@@ -211,14 +211,15 @@ asked for. A check that refuses posts the entry named below and settles the turn
 6. **Audience** (`Runner._resolve`, see
    [Audiences and delivery](#audiences-and-delivery)).
    The members of a public conversation, or of a private one whose answer may go
-   elsewhere than to the asker alone, are read (`audience.reads_members`); a failed read,
-   or a membership check the platform did not answer, refuses with `check_failed` (reason
+   elsewhere than to the asker alone, are read (`audience.reads_members`); a failed
+   read, a read that lists no reader (`no_readers`; the asker is one), or a membership
+   check the platform did not answer, refuses with `check_failed` (reason
    `conversation_lookup`). An automation whose answer would go to the asker alone
-   settles `skipped` with the reason `automation_restricted` and no post: a bot cannot be
-   sent a direct message. The admission pass records where the answer goes; an answering
-   pass that finds it would go elsewhere, because a fact changed between the passes,
-   posts `unavailable` where the admission pass said and settles `failed` with the
-   reason `audience_changed`.
+   settles `skipped` with the reason `automation_restricted` and no post: a bot cannot
+   be sent a direct message. The admission pass records where the answer goes; an
+   answering pass that finds it would go elsewhere, because a fact changed between the
+   passes, posts `unavailable` where the admission pass said and settles `failed` with
+   the reason `audience_changed`.
 7. **Grant**, for a mapped person under `identity.required_grant` (`identity.confirm_grant`).
 
 The Loom calls among the checks are a mapped private conversation's membership check
@@ -689,7 +690,13 @@ after its text posts Loom's next step and none of the text.
 
 An answer with nothing to show, such as no text or only markers Loom did not verify,
 posts the `empty_answer` entry and settles `failed` with the outcome `error` and the
-reason `empty_answer`.
+reason `empty_answer`. An answer Loom's [outbound
+screen](../features/memory/conflicts-and-refusal.md#outbound-screen) withheld from the
+conversation's audience has no text and counts `withheld.screen` in its coverage: nothing
+is posted for the audience, the asker alone gets `withheld_by_screen_block` when the
+answer's `screen_withheld` is `block` and `withheld_by_screen` otherwise, neither naming a
+count or what was found, and the turn settles `failed` with the answer's outcome
+(`no_answer`) and the reason `screen_withheld`.
 
 ## Rendering
 
@@ -1289,6 +1296,8 @@ for an owner alert.
 | `busy`                            | `private`  | the question waited for an answer slot longer than `limits.queue_wait_s`                                                    |
 | `delivered_pointer`               | `private`  | the answer, or the note in its place, went to the asker's direct conversation                                               |
 | `withheld_for_audience`           | `private`  | the audience left out sources the asker may read                                                                            |
+| `withheld_by_screen_block`        | `private`  | Loom's outbound screen withheld the answer from the audience for what it holds                                              |
+| `withheld_by_screen`              | `private`  | Loom's outbound screen could not check the answer for the audience, so withheld it                                          |
 | `owner_audience_map_public`       | `owner`    | a conversation `audience.map` lists is public                                                                               |
 | `owner_audience_group_incomplete` | `owner`    | full members of the workspace are outside an audience's group                                                               |
 | `owner_audience_group_unchecked`  | `owner`    | an audience group's count failed, or none succeeded for two periods and none runs                                           |

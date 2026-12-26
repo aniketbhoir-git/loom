@@ -627,7 +627,8 @@ known, which the server sets:
 | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `self`     | The decision maker is the writer: the call sent none, so the calling `agent` stands in, or it names the agent or the caller, as `question.answer` does for the person who answers. |
 | `reviewed` | A person sent the field from their own signed-in session.                                                                                                                          |
-| `stated`   | A turn the call names in `evidence` states the field.                                                                                                                              |
+| `stated`   | A turn the call names in `evidence` states the field, or a mined conversation's quote does.                                                                                        |
+| `field`    | A mined issue thread's head names its one assignee, and no quote names an owner: a lead a person confirms.                                                                         |
 | `asserted` | Any other field sent: an agent or a program sent it, and no evidence states it.                                                                                                    |
 
 An owner or a due date not sent is not stored and has no basis. The answer serves the fields as stored, each with its
@@ -636,7 +637,8 @@ basis, in `people`, and every decision row of `decision.precedents`, `memory.cha
 `decision_maker` `""`, as it blanks the outcome. `memory.get` and `memory.get_by_id` of a decision serve them too, read
 from its record; when that read fails they are left out and `degraded` holds `decision_trust: people_unread`. A field
 not stored is left out, except `decision_maker`, which is `""` when no one is known: a decision the extractor recorded
-names no decision maker.
+names no decision maker unless a quote of its conversation says who decided
+([a conversation's decisions](knowledge.md#a-conversations-decisions)).
 
 - **Linked people**: a `decision_maker` or `owner` that is an email a Loom account holds verified, or a person's address
   (`entity:<kind>/<key>`) whose record you can read, links the person: the record stores the value with the person's
@@ -2007,7 +2009,12 @@ the namespace they name, and `code.draft_doc` by the rules of the namespace it w
 repository's trunk), each once the handler has admitted the caller there; a caller the handler does not admit gets the
 handler's own answer, and no rule is read. `assistant.feedback.submit` is judged in its handler by the rules of the
 answer's home namespace, once the handler has admitted the caller to label the run and found they read that namespace
-as a viewer, before the label is stored. A `knowledge.get` of several documents (`items`) is judged by the rules of
+as a viewer, before the label is stored. A person's `wrong` is also judged, as a write, by the rules of each namespace
+it files a review draft in, the home namespace included, once the labeler passed the viewer check there and before a
+cited item there is read; no draft is filed there when a rule denies it or the rules cannot be evaluated, and the
+stored label stands. `assistant.feedback.close` is judged by the rules of the answer's home
+namespace, once the handler has admitted the caller there as an admin and before it closes the label. A
+`knowledge.get` of several documents (`items`) is judged by the rules of
 the namespace it names and by those of each other namespace an item is read in that the caller reads, before any item
 is read, so a denying rule of any of them refuses the whole call; an item in a namespace the caller cannot read answers
 as a missing document, and no rule is read for it. A `knowledge.get` of an entity address is also judged by the rules
@@ -2092,8 +2099,8 @@ their order, that match no operation a call to which is judged. `["*"]` gives no
 A rule's own `mode` (`inherit`, `shadow`, `enforce`) overrides the deployment's, except when the deployment is `off`.
 Moving a rule to enforce is the owner's step, taken after reading `policy.decisions`.
 
-In `enforce`, a rule that cannot be evaluated denies a write-shaped call (writer role or above) and allows a read,
-reporting the error. The gate never applies to `policy.*` or `ops.*`, so an operator can always fix a rule. A change
+In `enforce`, a rule that cannot be evaluated denies a write-shaped call (writer role or above) and the review draft
+of an answer's label, and allows a read, reporting the error. The gate never applies to `policy.*` or `ops.*`, so an operator can always fix a rule. A change
 that widens what agents may do also writes a `policy.widened` audit row.
 
 | Operation          | Role   | Does                                                                   |

@@ -1140,7 +1140,9 @@ the answer share: pointers that have not arrived by then are skipped. A searched
 that reads as a bug report has `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6 s) instead, whatever
 the first variable says, and a repository lookup that is not cached can end up to
 1.5 s past either bound on a slow server
-([the pick](#model-picked-pointers-for-a-bug-report)). A search with no semantic leg
+([the pick](#model-picked-pointers-for-a-bug-report)). Under `LOOM_PROMPT_PLAN=compact`
+no search asks for the pick, and a bug report keeps the first variable's bound
+([compact code pointers](#what-a-prompt-gets)). A search with no semantic leg
 (a server with no embedding model, or a vector leg that failed or missed its deadline)
 reads `medium` (confidence 0.5), so it sends no search pointer but the first pick of an
 answer the pick worded `high` or `medium`. `LOOM_PROMPT_PACK_MIN_CONF=0.5` sends search pointers for
@@ -2301,11 +2303,16 @@ Read one in full with loom_memory_get (namespace and key are in the brackets).
   source line. For a Codex patch, only added or modified files in the tool's
   success message qualify.
   A private file under the temporary directory keeps the paths, file metadata,
-  timestamps, read ranges and hashes of the call and scope. It holds no source or
+  timestamps and a hash of the scope. Under Claude Code it also keeps the ranges
+  read and a hash of each call; under Codex it keeps those only with
+  `LOOM_PROMPT_OVERLAP=on` or `LOOM_PROMPT_REUSE=on`. It holds no source or
   command output. Entries expire after ten minutes and stop matching after an
   edit or change of checkout, revision, server, namespace or token. Off-record
   calls leave earlier hints alone. A session start, compaction or session end
-  clears the list.
+  clears the list. With `LOOM_PROMPT_REUSE=on`, a `Read`, or in Codex a `cat` or
+  `sed`, clears the earlier entries too when it failed, left no range to keep or
+  read no source file the indexed commit holds: a cut `Read` result or one of
+  more than 2,000 lines leaves no range.
   For a bare edit request such as `Fix src/cart.py:80`, the hook can skip its
   automatic location lookup when the previous turn's last tool result, an
   inline `Read`, contains that line. It checks the numbered range against the
@@ -2619,9 +2626,10 @@ the hooks redact before sending are in [data handling](#data-handling).
 
 Where a prompt gets code pointers ([`prompt_pack`](#what-a-prompt-gets)), one that reads
 as a bug report (twelve words or more, or the vocabulary of a failure) is searched with
-`rerank: "builtin:pick"`: on a server that names a pick model, one call of it reads the
-prompt against one line for each of the first 100 ranked units, puts the definitions it
-would change first and says one word for how sure it is
+`rerank: "builtin:pick"`, except under `LOOM_PROMPT_PLAN=compact`: on a server that
+names a pick model, one call of it reads the prompt against one line for each of the
+first 100 ranked units, puts the definitions it would change first and says one word for
+how sure it is
 ([how the pick ranks](../../architecture/code-index-architecture.md#query-patterns)).
 The hook reads that word, `pick_confidence`:
 
@@ -2671,28 +2679,29 @@ with no sentence leaves the block as it is: a `medium` answer, a model that coul
 a call the server skipped, cut or lost, and a server that sends none. The hook prints a
 sentence of at most 600 characters, the most the server serves, and drops a longer one.
 
-- **The server names the model, and is the one switch.** Set
-  `LOOM_CODE_SEARCH_PICK_MODEL` to the provider's smallest model. A server without it
-  makes no pick and says no word, and a bug report gets the pointers any other prompt
-  would, in the search's own time. The plugin has no option for the pick.
-- **A bug report's bound is 6 s.** It is `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` on
-  every server, where other prompts have 2.5 s. A bug report here is a prompt the hook
+- **The server names the model, and outside `LOOM_PROMPT_PLAN=compact` is the one
+  switch.** Set `LOOM_CODE_SEARCH_PICK_MODEL` to the provider's smallest model. A
+  server without it makes no pick and says no word, and a bug report gets the
+  pointers any other prompt would, in the search's own time. The plugin has no option
+  for the pick alone: under `LOOM_PROMPT_PLAN=compact` no search asks for it
+  ([compact code pointers](#what-a-prompt-gets)).
+- **A bug report's bound is 6 s.** It is `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` on every
+  server, where other prompts have 2.5 s. A bug report here is a prompt the hook
   searches for: a named question asks for no pick and keeps
-  `LOOM_PROMPT_PACK_TIMEOUT_MS`, whatever it reads as. With a pick model the prompt waits two
-  to three seconds more for the model call, and the server pays for about 7,000 input
-  tokens. The cause sentence after a `high` pick is a second call inside the same
-  bound: the prompt waits for that call too, which reads at most 6,000 characters of
-  the request and 9,000 of code and answers in at most 150 tokens. The server starts
-  it only with 2.6 s of its deadline left after the
-  pick, which with this bound is a repository lookup, a search and a pick that ended
-  within about 3.1 s;
-  otherwise the pointers come without the sentence. An install that wants it more
-  often raises this variable. `LOOM_PROMPT_PACK_TIMEOUT_MS` does not bound a bug
-  report: an install that
-  set it lower to keep prompts quick, or higher for a slow link, sets this variable
-  too. Set under about 2.9 s plus what the repository lookup and the search take, it
-  leaves no time for a pick: the server starts one only with 2.6 s of its deadline
-  left, and the bug report then gets the ranking with no word.
+  `LOOM_PROMPT_PACK_TIMEOUT_MS`, whatever it reads as, and so does every prompt under
+  `LOOM_PROMPT_PLAN=compact`. With a pick model the prompt waits two to three seconds
+  more for the model call, and the server pays for about 7,000 input tokens. The cause
+  sentence after a `high` pick is a second call inside the same bound: the prompt
+  waits for that call too, which reads at most 6,000 characters of the request and
+  9,000 of code and answers in at most 150 tokens. The server starts it only with
+  2.6 s of its deadline left after the pick, which with this bound is a repository
+  lookup, a search and a pick that ended within about 3.1 s; otherwise the pointers
+  come without the sentence. An install that wants it more often raises this variable.
+  `LOOM_PROMPT_PACK_TIMEOUT_MS` does not bound a bug report: an install that set it
+  lower to keep prompts quick, or higher for a slow link, sets this variable too. Set
+  under about 2.9 s plus what the repository lookup and the search take, it leaves no
+  time for a pick: the server starts one only with 2.6 s of its deadline left, and the
+  bug report then gets the ranking with no word.
 - **A slow repository lookup can pass the bound.** The prompt waits no longer than its
   bound where the repository lookup is cached. A lookup that is asked gives each of its
   requests 500 ms at least, whatever is left of the bound, so on a slow server the hook
@@ -2758,7 +2767,7 @@ Beyond the off switches in the table:
 | `LOOM_PROMPT_PACK_TOP_K`               | `3`                       | pointers per prompt                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `LOOM_PROMPT_PACK_TIMEOUT_MS`          | `2500`                    | the bound of a prompt that asks for no pick: the repository lookup and the answer of its code pointers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `LOOM_PROMPT_PACK_MIN_CONF`            | unset                     | a `retrieval_confidence` gate for search pointers (low risk is 0.7 up); unset, that label, which a pick worded `high` or `medium` passes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS`     | `6000`                    | the bound of a searched prompt that reads as a bug report, in place of that one: its search asks for the server's pick, a model call; under Claude Code, no longer than the launcher waits                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS`     | `6000`                    | the bound of a searched prompt that reads as a bug report, in place of that one: its search asks for the server's pick, a model call; under Claude Code, no longer than the launcher waits; under `LOOM_PROMPT_PLAN=compact` no search asks for the pick, and a bug report keeps `LOOM_PROMPT_PACK_TIMEOUT_MS`                                                                                                                                                                                                                                                                                                              |
 | `LOOM_FILE_CONTEXT_TTL_MIN`            | `30`                      | minutes before an edit fetches the same file's context again                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `LOOM_FILE_CONTEXT_DOCS`               | `on`                      | `off`: no document sections after a read, no edit lines and no documents-off notice                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `LOOM_FILE_CONTEXT_DOC_TOKENS`         | `300`                     | token budget of one file's document sections, 0 to 2,000                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |

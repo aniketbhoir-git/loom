@@ -187,6 +187,11 @@ tests (`integrations/claude-code-plugin/tests/prompt-pack.test.mjs`), the Python
 ships. For the same prompt the three send the same query, and for the same answer they
 build the same block, byte for byte.
 
+This section is about a plugin whose `LOOM_PROMPT_PLAN` is unset or not `compact`:
+under `compact` a plugin's search asks for no pick, the plugin sends at most one
+pointer of its answer, and it bounds the wait at 2.5 seconds for every prompt
+([compact code pointers](../features/integrations/claude-code.md#what-a-prompt-gets)).
+
 What the plugins do and the SDKs do not:
 
 - **Send the request with its lines.** Beside a query that is not the whole request
@@ -373,10 +378,10 @@ call. The same request without `llm_legs` or `rerank` reaches the model there, a
 The coding-agent plugins' prompt hook sends the same two fields with its search, so a
 prompt it searches starts no text-generation call either. The one exception is
 [the pick](../features/integrations/claude-code.md#model-picked-pointers-for-a-bug-report):
-for a prompt that reads as a bug report the hook asks for `rerank: "builtin:pick"`,
-which is one model call on a deployment that sets `LOOM_CODE_SEARCH_PICK_MODEL`, a
-second one for the cause sentence after a pick the model is confident of, and none
-elsewhere.
+for a prompt that reads as a bug report the hook, with `LOOM_PROMPT_PLAN` unset or
+not `compact`, asks for `rerank: "builtin:pick"`, which is one model call on a
+deployment that sets `LOOM_CODE_SEARCH_PICK_MODEL`, a second one for the cause
+sentence after a pick the model is confident of, and none elsewhere.
 
 ## What it costs
 

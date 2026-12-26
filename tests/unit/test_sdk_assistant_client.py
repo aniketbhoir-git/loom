@@ -699,6 +699,16 @@ def test_the_completion_rides_the_answer_and_its_event_yields_nothing() -> None:
     assert (answer.prompt_tokens, answer.completion_tokens) == (9, 4)
 
 
+@pytest.mark.parametrize(
+    ("withheld", "read"), [("block", "block"), ("unavailable", "unavailable"), (None, ""), (1, "")]
+)
+def test_the_answer_carries_why_the_outbound_screen_withheld_it(withheld: Any, read: str) -> None:
+    done = DONE if withheld is None else {**DONE, "screen_withheld": withheld}
+    stream = _sse(_chunk("Seven."), done)
+    answer = _collect(_agent(lambda r: httpx.Response(200, content=stream)))[-1]
+    assert isinstance(answer, AssistantAnswer) and answer.screen_withheld == read
+
+
 def test_an_older_servers_stream_has_no_completion_and_the_same_counts() -> None:
     stream = _sse(
         _chunk("Seven."),
@@ -1006,6 +1016,37 @@ def test_an_older_servers_completion_reads_no_effort_applied() -> None:
     _read({**DONE, "completion": older}, reading)
     completion = reading.answer().completion
     assert completion is not None and completion.effort_applied is False
+
+
+DECISION = {
+    "origin": "meeting",
+    "source_title": "Weekly planning",
+    "speaker": "Ana Diaz",
+    "said_at": "2026-03-04T10:12:34+00:00",
+    "offset_ms": 754000,
+    "recording_file": 0,
+    "decision_maker": "Ana Diaz",
+    "decision_maker_basis": "stated",
+    "decision_maker_resolved": True,
+    "owner": "Bo Chen",
+    "owner_basis": "field",
+    "owner_resolved": False,
+    "version": "7",
+    "line": (
+        'Decision, meeting: Weekly planning, said by "Ana Diaz" on 4 Mar 2026 (at 12:34); '
+        'decided by Ana Diaz; owner "Bo Chen" (unconfirmed)'
+    ),
+}
+
+
+def test_a_decision_citation_carries_the_decision_the_server_sends_and_stays_hashable() -> None:
+    sent = {"kind": "memory", "text": "[memory:decision:0a1b@v7]", "verified": True}
+    decided, plain, odd = _cited(
+        {**sent, "decision": DECISION}, sent, {**sent, "decision": "a decision"}
+    )
+    assert decided.decision == DECISION
+    assert plain.decision is None and odd.decision is None
+    assert {decided, decided} == {decided}
 
 
 def _over_set(**echo: Any) -> bytes:

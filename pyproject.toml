@@ -315,6 +315,7 @@ markers = [
   "document_anchors: a unit test that runs a document write's record of its sections and anchors, or a read of them (off by default in unit)",
   "address_history: a unit test that runs the record and the read of the person address history (off by default in unit)",
   "copy_rows: a unit test whose chunk writes insert their copy rows on the client it installs (dropped by default in unit)",
+  "extractor_ontology: a unit test that runs the entity extractor's read of each namespace's ontology snapshot (off by default in unit)",
 ]
 
 [tool.mypy]

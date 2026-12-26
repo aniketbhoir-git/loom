@@ -8,8 +8,8 @@ A defect this fails on: a fourth function that asks the gate, or a third that bu
 ledger row is filed under is not related to the caller's other calls by a rule keyed by
 agent, user or session. The handlers that ask through `gate_row` are listed with their ops
 in `tests/unit/test_ledger_row_handler_namespace.py`; `gate_row`, the handler of a
-`knowledge.get` of several documents and that of a `knowledge.get` of an entity address
-ask through `gate_namespace`.
+`knowledge.get` of several documents, that of a `knowledge.get` of an entity address and
+the review drafts of an assistant answer's `wrong` label ask through `gate_namespace`.
 """
 
 from __future__ import annotations
@@ -45,6 +45,11 @@ ASKS: dict[tuple[str, str], tuple[str, str]] = {
 # one the call names (`gate_namespace`), and which namespace that is.
 NAMESPACE_ASKS: dict[tuple[str, str], str] = {
     (GATE_FILE, "gate_row"): "the namespace of the row the call acts on, which the handler noted",
+    ("server/knowledge/app/reports.py", "_takes_drafts"): (
+        "the namespace of each item a person's `wrong` on an assistant answer files a review "
+        "draft in, judged as a write, once the labeler passed the viewer check there and "
+        "before any item there is read"
+    ),
     ("server/knowledge/app/fetch_items.py", "authorize_items"): (
         "each other namespace an item of a `knowledge.get` of several documents is read in, "
         "once the caller passed its viewer check there, and the namespace that holds the "

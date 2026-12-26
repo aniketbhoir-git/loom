@@ -8,6 +8,9 @@ loop changes, and restarts a worker that died; a `get()` that fails (a queue
 unusable on this loop) stands the worker down and drops the queue so the next
 `ensure()` rebuilds both. Started on first use, not in the lifespan, so
 importing a module that owns one spawns nothing.
+
+Each item is one unit of work: a `background.<name>` trace root when the queue is
+`traced`, else untraced, with every span it opens dropped.
 """
 
 from __future__ import annotations
@@ -18,16 +21,24 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from server.observability import roots
+
 log = logging.getLogger(__name__)
 
 
 class LoopBoundQueue:
     def __init__(
-        self, *, name: str, maxsize: int, handle: Callable[[Any], Awaitable[None]]
+        self,
+        *,
+        name: str,
+        maxsize: int,
+        handle: Callable[[Any], Awaitable[None]],
+        traced: bool,
     ) -> None:
         self.name = name
         self.maxsize = maxsize
         self._handle = handle
+        self._traced = traced
         self.queue: asyncio.Queue[Any] | None = None
         self.worker: asyncio.Task[None] | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -86,7 +97,8 @@ class LoopBoundQueue:
                 self.reset()
                 return
             try:
-                await self._handle(item)
+                with roots.background(self.name) if self._traced else roots.untraced():
+                    await self._handle(item)
             except asyncio.CancelledError:
                 raise
             except Exception:  # one bad item never stops the worker

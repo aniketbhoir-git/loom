@@ -810,6 +810,30 @@ def task_store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             },
         ]
 
+    async def marks(org: str, namespace: str, task_id: str) -> list[dict[str, Any]]:
+        def mark(row_kind: str, item: str, who: str, state: str = "", s: int = 0) -> dict:
+            return {
+                "row_kind": row_kind,
+                "item_id": item,
+                "set_id": "a1",
+                "origin": "meeting",
+                "item_kind": "labelling",
+                "labeller": who,
+                "state": state,
+                "ts": datetime(2027, 4, 2, 9, 0, s, tzinfo=UTC),
+            }
+
+        # Two hold set a1 (items a1, l2) to label it and a third to adjudicate it; both
+        # labellers labelled a1 alone, and the third adjudicated it.
+        return [
+            *(mark("claim", i, w, "held", n) for n, w in enumerate("xy") for i in ("a1", "l2")),
+            *(mark("claim", i, "z", "adjudicating", 2) for i in ("a1", "l2")),
+            mark("label", "a1", "x"),
+            mark("label", "a1", "y"),
+            mark("label", "l2", "x"),
+            mark("adjudication", "a1", "z"),
+        ]
+
     async def revision_heads(org: str, namespace: str, uris: list[str]) -> dict:
         return {u: RevisionHead(3, 1, 10) for u in uris if u != "doc://gone"}
 
@@ -833,6 +857,7 @@ def task_store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     monkeypatch.setattr(app.store, "items_page", items_page)
     monkeypatch.setattr(app.store, "progress", progress)
+    monkeypatch.setattr(app.store, "marks", marks)
     monkeypatch.setattr(app.documents, "revision_heads", revision_heads)
     monkeypatch.setattr(app.documents, "admitted_at", admitted_at)
     monkeypatch.setattr(app, "known_documents", known_documents)
@@ -849,7 +874,9 @@ async def test_get_reads_the_rule_and_each_origins_progress(task_store: dict[str
     meeting, chat = out.origins["meeting"], out.origins["chat"]
     assert (meeting.precision_drawn, meeting.documents_drawn, meeting.linked_drawn) == (3, 3, 2)
     assert (meeting.left, meeting.short) == (1, 1)
+    assert (meeting.claimed, meeting.labelled_twice, meeting.adjudicated) == (2, 1, 1)
     assert (chat.precision_drawn, chat.short) == (0, 6)
+    assert (chat.claimed, chat.labelled_twice, chat.adjudicated) == (0, 0, 0)
     assert out.items == [] and "page" not in task_store
 
 

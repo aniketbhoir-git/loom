@@ -70,11 +70,11 @@ async def test_an_entry_reads_back_every_column(tmp_path: Path) -> None:
         code_refs=["0123456789:src/links.py#close_issue", "0123456789:src/links.py"],
         transitive=1,
         ever_accepted=0,
+        source="file:vocab@0123456789",
     )
     await store.insert_entry(row, ch=ch)  # type: ignore[arg-type]
     read = await store.read_entry("acme", "eng", "relation_verb", "fixes", ch=ch)  # type: ignore[arg-type]
-    # A term's source is read by the writes that keep it (`read_layers`) alone.
-    assert read == {k: v for k, v in row.items() if k not in ("org", "namespace", "source")}
+    assert read == {k: v for k, v in row.items() if k not in ("org", "namespace")}
     assert await store.read_entry("acme", "other", "relation_verb", "fixes", ch=ch) is None  # type: ignore[arg-type]
 
 

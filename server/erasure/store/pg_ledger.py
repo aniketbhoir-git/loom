@@ -29,6 +29,7 @@ from server.erasure.domain.ledger_sql import (
     LEDGER_TTL_DAYS,
     LIVE_LEDGER_DAYS,
     PG_FENCE_SCOPE_VALUE,
+    SESSION_ROW_LIVE_DAYS,
 )
 from server.erasure.domain.owner_notices import without_notices
 from server.erasure.domain.receipts import pinned_person_hashes
@@ -246,8 +247,11 @@ async def reopen(org: str, erasure_id: str) -> None:
 
 
 async def abandon(org: str, erasure_id: str, at: datetime) -> None:
-    """Mark a saga abandoned (out of attempts): a reconcile never runs it again. Its list of
-    the shared heads it removed is emptied, as a completion empties it."""
+    """Mark a saga abandoned (out of attempts): no reconcile runs it, and one of ClickHouse
+    restored to before the abandonment leaves it to the recovery worker (`still_open`), or
+    names it for a new request once it was requested before the days the worker resumes
+    (`abandoned_past_recovery`). Its list of the shared heads it removed is emptied, as a
+    completion empties it."""
     await pg.execute(
         "UPDATE loom.erasure_ledger SET abandoned_at = $3, shared_erased = '{}' "
         "WHERE org = $1 AND id = $2 AND completed_at IS NULL AND abandoned_at IS NULL",
@@ -383,9 +387,43 @@ async def completed_since(point: datetime) -> list[dict[str, Any]]:
     return await _rows("completed_at >= date_trunc('second', $1::timestamptz)", point)
 
 
-async def still_open() -> list[dict[str, Any]]:
-    """The erasures with no terminal state: a saga running, or awaiting its recovery."""
-    return await _rows("completed_at IS NULL AND abandoned_at IS NULL")
+# The day between a reconcile and the first pass of the recovery worker over what the
+# reconcile left to it: an abandoned erasure is left to the worker only while the worker's
+# reads (`ledger.LIVE_LEDGER`) still take its request that day later.
+_RECOVERY_MARGIN_DAYS = 1  # not a setting: the two bounds of `_RESUMED` are derived from it
+# An erasure abandoned from the whole second of $1 on, the margin `completed_since` gives a
+# completion.
+_ABANDONED_SINCE = "abandoned_at >= date_trunc('second', $1::timestamptz)"
+# One requested within the days the recovery worker resumes, a session erasure's being
+# fewer, less the margin. The days are in the text: `_rows` binds times alone.
+_RESUMED = (
+    f"requested_at > now() - interval '{LIVE_LEDGER_DAYS - _RECOVERY_MARGIN_DAYS} days' "
+    "AND (scope_type <> 'session' OR requested_at > now() - "
+    f"interval '{SESSION_ROW_LIVE_DAYS - _RECOVERY_MARGIN_DAYS} days')"
+)
+
+
+async def still_open(point: datetime) -> list[dict[str, Any]]:
+    """The erasures a reconcile of ClickHouse restored to `point` leaves to the recovery
+    worker, oldest request first: those with no terminal state (a saga running, or
+    awaiting its recovery) and those abandoned from the point's whole second on that the
+    worker still resumes (`_RESUMED`)."""
+    return await _rows(
+        f"completed_at IS NULL AND (abandoned_at IS NULL OR ({_ABANDONED_SINCE} AND {_RESUMED}))",
+        point,
+    )
+
+
+async def abandoned_past_recovery(point: datetime) -> list[dict[str, Any]]:
+    """The erasures abandoned from the whole second of `point` on that `still_open` leaves
+    out, oldest request first: those requested before the days the recovery worker
+    resumes, which a reconcile of ClickHouse restored to `point` names for a new request.
+    Read after `still_open`, so one whose request crosses the bound between the two reads
+    is in both lists and never in neither."""
+    return await _rows(
+        f"completed_at IS NULL AND {_ABANDONED_SINCE} AND NOT ({_RESUMED})",
+        point,
+    )
 
 
 async def uncompleted_scopes() -> list[Any]:

@@ -66,7 +66,7 @@ def send(channel, message):
     async def gather(repo, org, ns, state, *, query, **kwargs):
         state.work["question_kind"] = question_kind(query)
 
-    async def verify(repo, org, ns, spans, extents, budget):
+    async def verify(repo, org, ns, spans, extents, budget, reader):
         reads.append([r.path for r in spans])
         return False
 

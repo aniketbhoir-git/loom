@@ -22,6 +22,7 @@ from server.core.hosts import egress_check
 from server.core.pg_profile import recorded_authority
 from server.identity.app.directory import configured_restricted_pairs
 from server.insights.store.adoption_telemetry import domain_snapshot, window_report
+from server.observability import roots
 from server.settings import settings
 from server.settings.catalog import url_host
 from server.workers import pass_context, status_store
@@ -196,18 +197,20 @@ async def run_pass() -> None:
 async def _send_report(report: dict[str, Any], timestamp_field: str) -> bool:
     pass_context.check_stop()
     try:
-        async with get_http_client().stream(
-            "POST",
-            _COLLECTOR_URL,
-            content=_report_body(report),
-            headers={"Content-Type": "application/json"},
-            follow_redirects=False,
-            timeout=8.0,  # not a setting: allows the collector's six-second insert budget.
-        ) as response:
-            await _require_acknowledgement(
-                response, report["installation_id"], report[timestamp_field], timestamp_field
-            )
-            return True
+        # A telemetry export does not trace itself.
+        with roots.untraced():
+            async with get_http_client().stream(
+                "POST",
+                _COLLECTOR_URL,
+                content=_report_body(report),
+                headers={"Content-Type": "application/json"},
+                follow_redirects=False,
+                timeout=8.0,  # not a setting: allows the collector's six-second insert budget.
+            ) as response:
+                await _require_acknowledgement(
+                    response, report["installation_id"], report[timestamp_field], timestamp_field
+                )
+                return True
     except httpx.RequestError as exc:
         pass_context.note_failure(RuntimeError(type(exc).__name__), "adoption report")
     except ValueError as exc:

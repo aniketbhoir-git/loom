@@ -552,8 +552,9 @@ async def _name_replaced(
     caller's own (`own`), a capture's peers split as a keep of it splits them
     (`split_peers`). Any other row counts the peers of its `conflict_with` still live or
     waiting, which an accept of it flags (`live_peers`). A peer the caller's label scope
-    leaves out is counted, as a keep replaces or flags it all the same, and never named. A
-    read that fails fails the listing: a keep would replace rows the answer did not name."""
+    leaves out is counted, as a keep replaces it (unless its standing outranks the kept
+    row) or flags it all the same, and never named. A read that fails fails the listing: a
+    keep would replace rows the answer did not name."""
     heads = await capture_review.peer_heads(org, namespace, rows, follow=own, ch=ch)
     in_scope = {
         memory_id: head

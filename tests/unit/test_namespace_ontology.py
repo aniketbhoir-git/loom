@@ -24,6 +24,7 @@ from server.auth import context as auth_ctx
 from server.core import instances
 from server.core.ch import current_query_tag, query_tag, sequential_reads_active
 from server.core.errors import OverloadedError, PreconditionFailedError, ValidationError
+from server.core.log_every import LogEvery
 from server.identity.api.models_namespace_catalog import (
     NamespaceListOntologyInput,
     NamespaceRegisterOntologyInput,
@@ -40,7 +41,7 @@ from server.identity.app import (
 )
 from server.identity.app import namespace_ontology as onto
 from server.identity.app.namespace_tune import TuneRun
-from server.identity.domain import ontology_layers, relation_map, relations
+from server.identity.domain import ontology_layers, ontology_offer, relation_map, relations
 from server.identity.domain.type_tree import TypeLookup
 from server.identity.domain.vocabulary import (
     CODE_REFS_MIGRATION,
@@ -48,6 +49,7 @@ from server.identity.domain.vocabulary import (
     VOCABULARY_MIGRATION,
 )
 from server.identity.store import ontology as store
+from server.identity.store import ontology_files as files_store
 from server.memory.domain.graph_quality import lemma_relation
 from server.operations.base import Role
 from server.settings import settings
@@ -94,6 +96,7 @@ class Ontology:
         self.ch.on("leftUTF8(description", self._snapshot)
         self.ch.on("kind = 'relation_verb' ORDER BY namespace", self._verbs)
         self.ch.on("FROM loom.namespace_ontology FINAL", self._entries)
+        self.ch.on("FROM loom.ontology_files FINAL", self._files)
         self.ch.install(monkeypatch, "server.identity.app.namespace_ontology")
 
     def final(self) -> list[dict[str, Any]]:
@@ -166,12 +169,25 @@ class Ontology:
                     else ""
                 }
                 for r in self._scoped(params)
-                if r["status"] == "accepted"
+                if r["status"] in ("accepted", "pending")
                 or r["kind"] == "relation_verb"
-                or (r["kind"], r["status"]) == ("entity_type", "pending")
                 or (r["kind"], r["name"]) in keys
             ],
         )
+
+    def _files(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        """loom.ontology_files: the newest row per source, latest first, cut at `limit`."""
+        newest: dict[str, dict[str, Any]] = {}
+        for row in self.ch.inserted("ontology_files"):
+            if (row["org"], row["namespace"]) != (params["org"], params["ns"]):
+                continue
+            if params.get("source", row["source"]) != row["source"]:
+                continue
+            held = newest.get(row["source"])
+            if held is None or row["applied_at"] >= held["applied_at"]:
+                newest[row["source"]] = row
+        rows = sorted(newest.values(), key=lambda r: r["applied_at"], reverse=True)
+        return _selected(sql, rows[: params["limit"]])
 
     def _entries(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         return _selected(
@@ -683,6 +699,23 @@ async def test_a_new_relation_past_the_limit_is_refused_but_an_edit_or_retire_is
         await _register(name="closes")
 
 
+async def test_a_new_live_term_past_the_entries_limit_is_refused_but_an_edit_is_not(
+    table: Ontology, fleet: list[int], clock: list[datetime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "namespace_ontology_entries_max", 3)
+    await _register(kind="entity_type", name="customer")
+    await _register(kind="entity_type", name="draft", status="pending")
+    await _register(name="closes")
+    with pytest.raises(ValidationError) as refused:
+        await _register(kind="attribute", name="tier")
+    assert refused.value.extra == {"reason": "ontology_entries_max", "count": 3, "limit": 3}
+    assert refused.value.message.startswith("Not saved: eng holds 3 live terms")
+    clock[0] += timedelta(seconds=5)
+    await _register(kind="entity_type", name="customer", description="edited")
+    await _register(kind="entity_type", name="draft", status="tombstoned")
+    assert (await _register(kind="attribute", name="tier")).registered
+
+
 async def test_a_register_reaches_load_relations_at_once(
     table: Ontology, fleet: list[int], clock: list[datetime]
 ) -> None:
@@ -729,7 +762,7 @@ async def test_a_snapshot_read_under_way_across_a_register_is_not_kept(
         return rows
 
     monkeypatch.setattr(store, "read_snapshot", register_after_first)
-    assert await onto.load_ontology("acme", "eng") == ()
+    assert (await onto.load_snapshot("acme", "eng")).offerable == ontology_offer.NOTHING
     assert await onto.load_relation_cardinality("acme", "eng") == {"work_at": "one"}
 
 
@@ -826,6 +859,40 @@ async def test_a_register_warns_once_of_a_relation_it_cannot_read(
     ]
 
 
+async def test_reads_of_many_registries_warn_of_entries_they_cannot_read_once_a_minute(
+    table: Ontology,
+    fleet: list[int],
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when every uncached read warns once per namespace: a relation check over a
+    fan-out runs on every request, while the rows a later release wrote stay. Fails too
+    when the line once the minute is over leaves out the reads held back since the last."""
+    every = LogEvery(60.0)
+    monkeypatch.setattr(onto, "_UNREAD_OF", every)
+    colour = json.dumps([{"name": "sev", "type": "colour"}])
+    rows = [
+        _stored("rates", attributes=colour),
+        _stored("rates", attributes=colour, namespace="ops"),
+    ]
+    await table.ch.insert("loom.namespace_ontology", rows)
+    with caplog.at_level(logging.WARNING, logger=onto.log.name):
+        for _ in range(3):
+            many = await onto.load_relations_of("acme", ["eng", "ops"])
+        assert every.logged_at is not None
+        every.logged_at -= 61.0
+        await onto.load_relations_of("acme", ["eng", "ops"])
+    line = (
+        "2 relation entries cannot be read and are left out, links under them are refused "
+        "(first: rates; {} read(s) met such entries since the last line)"
+    )
+    assert [r.getMessage() for r in caplog.records if "cannot be read" in r.msg] == [
+        line.format(1),
+        line.format(3),
+    ]
+    assert "rates" not in many["eng"].spellings and "rates" not in many["ops"].spellings
+
+
 async def test_a_preview_whose_checks_read_no_relation_verb_warns_of_none(
     table: Ontology, fleet: list[int], caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -843,15 +910,17 @@ async def test_a_preview_whose_checks_read_no_relation_verb_warns_of_none(
     assert [r for r in caplog.records if "cannot be read" in r.msg] == []
 
 
-async def test_load_ontology_never_holds_seed_relations(table: Ontology, fleet: list[int]) -> None:
+async def test_the_extraction_offer_never_holds_seed_relations(
+    table: Ontology, fleet: list[int]
+) -> None:
     await _register(kind="entity_type", name="service", description="x" * 300)
     await _register(name="works_at", cardinality="one")
     await _register(name="closed", status="tombstoned")
-    entries = await onto.load_ontology("acme", "eng")
-    assert entries == (
-        onto.OntologyEntry("entity_type", "service", "x" * DESCRIPTION_CHARS, ""),
-        onto.OntologyEntry("relation_verb", "works_at", "", "one"),
+    offerable = (await onto.load_snapshot("acme", "eng")).offerable
+    assert offerable.types == (
+        ontology_offer.OfferedType("service", "x" * DESCRIPTION_CHARS, (), ""),
     )
+    assert offerable.verbs == ("works_at",)
     index = await onto.load_relations("acme", "eng")
     assert index.get("closed") is not None and index.get("mentions") is not None
 
@@ -965,6 +1034,16 @@ class Refs:
         monkeypatch.setattr(ontology_refs, "repositories_by_id", self._by_id)
         monkeypatch.setattr(code_refs, "readable_repo_ids", self._readable)
         monkeypatch.setattr(code_refs, "resolve_refs", self._resolve)
+        monkeypatch.setattr(code_refs, "ref_defaults", self._defaults)
+        monkeypatch.setattr(code_refs, "resolve_ref", self._resolve_one)
+
+    async def _defaults(self, _org: str, _ns: str, _texts: Any) -> list[Any]:
+        return []
+
+    async def _resolve_one(self, org: str, text: str, _defaults: Any) -> Any:
+        """A plan's ref, resolved one at a time: recorded as a list of one."""
+        [ref] = await self._resolve(org, "", [text], stored={})
+        return ref
 
     def _by_id(self, _org: str) -> dict[str, Any]:
         return {
@@ -2668,13 +2747,9 @@ async def test_the_relation_map_holds_the_accepted_verbs_in_their_stored_form(
         "block_by": ("blocks", True),
     }
     assert rmap.defs["depends_on"].transitive and not rmap.defs["blocks"].transitive
-    # The other readers of the snapshot answer as before; a seed relation's row that sets no
-    # description offers the seed's.
-    blocks = ontology_layers.SEED_BY_NAME["blocks"].description
-    assert await onto.load_ontology("acme", "eng") == (
-        onto.OntologyEntry("relation_verb", "blocks", blocks, ""),
-        onto.OntologyEntry("relation_verb", "depends_on", "", ""),
-    )
+    # The other readers of the snapshot answer as before.
+    offerable = (await onto.load_snapshot("acme", "eng")).offerable
+    assert offerable.verbs == ("blocks", "depends_on")
     index = await onto.load_relations("acme", "eng")
     assert index.relations["depends_on"].transitive and not index.relations["blocks"].transitive
     # A relation field sent later keeps the flag.
@@ -2880,14 +2955,14 @@ async def test_a_decision_relations_row_is_stored_and_answered_as_stored(
     [seed] = await _list(names=["restates"])
     assert (seed.origin, seed.to_types, seed.shadowed) == ("seed", ["item:decision"], False)
 
-    def verbs(entries: Any) -> list[str]:
-        return [e.name for e in entries if e.kind == "relation_verb"]
+    async def verbs() -> tuple[str, ...]:
+        return (await onto.load_snapshot("acme", "eng")).offerable.verbs
 
-    assert verbs(await onto.load_ontology("acme", "eng")) == []
+    assert await verbs() == ()
     # Memory facts read the row once the namespace chooses it; links read the seed relation.
     clock[0] += timedelta(minutes=1)
     await _inherited("use_for_memory_facts", name="restates")
-    assert verbs(await onto.load_ontology("acme", "eng")) == ["restates"]
+    assert await verbs() == ("restates",)
     index = await onto.load_relations("acme", "eng")
     assert index.relations["restates"] == relations.seed_entry("restates")
     subject = onto.register_audit_subject(
@@ -3093,7 +3168,7 @@ async def test_a_decision_relations_retired_row_is_shown_again_and_never_hidden(
     shown = await _inherited("show", name="restates", if_match_sha256=listed.sha256)
     assert shown.written and (shown.entry.status, shown.entry.hidden) == ("accepted", False)
     # Memory facts use it again, as before the retire.
-    assert [e.name for e in await onto.load_ontology("acme", "eng")] == ["restates"]
+    assert (await onto.load_snapshot("acme", "eng")).offerable.verbs == ("restates",)
     clock[0] += timedelta(minutes=1)
     with pytest.raises(ValidationError) as refused:
         await _inherited("hide", name="restates")
@@ -3353,6 +3428,56 @@ async def test_a_list_with_no_unresolved_ref_asks_no_role_and_a_retired_entry_fl
 async def _listed(**fields: Any) -> Any:
     body = {"org": "acme", "namespace": "eng", **fields}
     return await onto.handle_namespace_list_ontology(NamespaceListOntologyInput(**body))
+
+
+async def _applied(source: str, commit: str, at: datetime) -> None:
+    await files_store.record(
+        files_store.applied_row(
+            "acme",
+            "eng",
+            source=source,
+            commit=commit,
+            plan_sha256="0" * 64,
+            terms_written=2,
+            applied_by="ci",
+            applied_at=at,
+        )
+    )
+
+
+async def test_the_list_serves_the_applied_files_latest_first(
+    table: Ontology, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    at = datetime(2026, 1, 5, 12)
+    await _applied("acme/shop:ontology.yaml", "aaa111", at)
+    await _applied("acme/ops:ontology.yaml", "bbb222", at + timedelta(minutes=1))
+    await _applied("acme/shop:ontology.yaml", "ccc333", at + timedelta(minutes=2))
+    out = await _listed()
+    assert [(f.source, f.commit, f.by, f.terms_written) for f in out.files] == [
+        ("acme/shop:ontology.yaml", "ccc333", "ci", 2),
+        ("acme/ops:ontology.yaml", "bbb222", "ci", 2),
+    ]
+    assert not out.files_truncated
+    one = await _listed(files_source="acme/ops:ontology.yaml")
+    assert [f.commit for f in one.files] == ["bbb222"]
+    monkeypatch.setattr(files_store, "FILES_LISTED", 1)
+    cut = await _listed()
+    assert [f.commit for f in cut.files] == ["ccc333"] and cut.files_truncated
+
+
+async def test_a_list_whose_files_were_not_read_says_so(
+    table: Ontology, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.observability import degradations
+
+    async def unread(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        raise ConnectionError("down")
+
+    monkeypatch.setattr(files_store, "files", unread)
+    degradations.begin()
+    out = await _listed()
+    assert out.files == [] and out.entries
+    assert degradations.current() == ["namespace.list_ontology: files_unread (ConnectionError)"]
 
 
 async def test_a_filtered_list_counts_the_accepted_entity_types(table: Ontology) -> None:

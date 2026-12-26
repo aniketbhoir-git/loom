@@ -30,6 +30,7 @@ async def test_procedure_record_run_loads_the_selected_author_tuple(
             agent=input.agent,
             user_id=input.user_id,
             session_id=input.session_id,
+            source_class="asserted",
         )
 
     record = AsyncMock()

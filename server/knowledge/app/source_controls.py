@@ -127,9 +127,9 @@ CANDIDATE_PAGE = MAX_CANDIDATES
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _STALE = "The documents changed since this preview. Review the new counts and confirm again."
 _MOVED = "This source's retention changed meanwhile. Review it and save again."
-_WINDOW_UNREADABLE = (
+_CONTROLS_UNREADABLE = (
     "Loom couldn't read this source's controls: save its retention again, on or off, then "
-    "set its first-run window."
+    "make this change."
 )
 _SYNC_OFF = "Loom cannot ask Zoom while source syncing is off on this deployment; ask the operator."
 _CHECK_REQUIRED = "Loom needs a finished Zoom check first."
@@ -891,8 +891,9 @@ async def _checked(
 ) -> tuple[KnowledgeSource, SourceState]:
     """The source a save names and its state, read outside the sources lease, once every
     refusal that needs no plan has passed: a source that takes no retention, fields it
-    does not take, unreadable changes, a window alone over a controls row that does not
-    decode, and a fleet behind for a write."""
+    does not take, unreadable changes, a save over a controls row that does not decode
+    that would keep fields it does not send (`_keeps_unsent`), and a fleet behind for a
+    write."""
     with sequential_reads():
         src = await source_ops._source_or_404(input.org, input.namespace, name)
     require_retention_governable(src)
@@ -909,10 +910,10 @@ async def _checked(
     state = await read_state(src)
     if not state.changes_readable:
         raise _change_unreadable(state)
-    if state.stored is None and _window_alone(input):
+    if state.stored is None and _keeps_unsent(input):
         # The defaults it would be saved beside would undo the retention, scope and
         # secret policy the row holds.
-        raise PreconditionFailedError(_WINDOW_UNREADABLE, reason=RETENTION_UNREADABLE)
+        raise PreconditionFailedError(_CONTROLS_UNREADABLE, reason=RETENTION_UNREADABLE)
     if not input.dry_run:
         await require_controls_fleet(src.kind, input.retention_days or 0, assigned=assigned)
     return src, state
@@ -945,14 +946,12 @@ def _window_sent(input: KnowledgeSourceSetRetentionInput) -> bool:
     return input.backfill_days is not None or input.backfill_all
 
 
-def _window_alone(input: KnowledgeSourceSetRetentionInput) -> bool:
-    """Whether a save sends the first-run window and no retention field."""
-    return (
-        _window_sent(input)
-        and input.retention_days is None
-        and not input.retention_scope
-        and input.follow_store is None
-    )
+def _keeps_unsent(input: KnowledgeSourceSetRetentionInput) -> bool:
+    """Whether a save sends no `retention_days`, the one field whose save rewrites the
+    whole controls row by design: it keeps every field it does not send as stored. A
+    `follow_store` save is one, since it goes in a save of its own (`_refuse_follow`): it
+    writes the row it read with the switch turned."""
+    return input.retention_days is None
 
 
 def _refuse_follow(input: KnowledgeSourceSetRetentionInput, src: KnowledgeSource) -> None:
@@ -1130,12 +1129,9 @@ async def _follow_on(
     after = replace(before, follow_store=True)
     current = await store_check.read_check(src)
     shown = store_check.view(current, utc_now())
-    unreadable = state.stored is None
     if shown.state != "done":
         if input.dry_run:
-            return await _answer(
-                src, before, changed=False, unreadable=unreadable, store_check=shown
-            )
+            return await _answer(src, before, changed=False, store_check=shown)
         raise _check_required(shown)
     held = await _held(src)
     now = utc_now()
@@ -1144,14 +1140,7 @@ async def _follow_on(
     if input.dry_run:
         would = await would_delete_answer(plan, as_of, held, with_hash=True)
         would.store_check = shown
-        return await _answer(
-            src,
-            before,
-            changed=False,
-            unreadable=unreadable,
-            would_delete=would,
-            store_check=shown,
-        )
+        return await _answer(src, before, changed=False, would_delete=would, store_check=shown)
     deletes = bool(plan.items)
     if deletes:
         await _confirmed(src, input, plan, as_of, held)
@@ -1172,8 +1161,6 @@ async def _follow_on(
             await write_controls(src, after, actor=writer_actor(), raw_scope=stored.raw_scope)
             await _clear_blocked(src, (RETENTION_UNREADABLE,))
         elif not moved:
-            if state.stored is None:  # rewrite an unreadable row with the values in force
-                await write_controls(src, before, actor=writer_actor(), raw_scope="")
             change = await _open_change_row(
                 src,
                 plan.items,
@@ -1241,7 +1228,7 @@ async def _follow_off(
     before = stored.controls
     after = replace(before, follow_store=False)
     if input.dry_run:
-        return await _answer(src, before, changed=False, unreadable=state.stored is None)
+        return await _answer(src, before, changed=False)
     ids = [follow_change_id(src.source_id), *_applied_check_ids(state)]
     async with source_ops.sources_lease(input.org, input.namespace):  # re-read, compare, write
         with sequential_reads():

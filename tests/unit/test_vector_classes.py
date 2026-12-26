@@ -132,6 +132,10 @@ def test_each_class_reads_its_slots_through_the_spec_of_its_state_table() -> Non
     assert graphs == {
         "loom.chunks": (DOCUMENT_INDEX.index_table,),
         "loom.memory_embeddings": (MEMORY_INDEX.index_table,),
+        **{
+            f"loom.{spec.table}": (classes.CLASS_INDEXES[spec.cls].index_table,)
+            for spec in classes.BASES.values()
+        },
     }
     # A build names the class of its graph table, whose scan serves while it fails.
     assert classes.graph_class(DOCUMENT_INDEX.index_table) == "documents"

@@ -30,7 +30,7 @@ from server.core.errors import (
 )
 from server.core.hashing import served_content_sha256
 from server.core.hashing import sha256_value as _content_sha256
-from server.core.naming import named, target_of
+from server.core.naming import is_shadow, named, target_of
 from server.core.ttl_cache import MISS, TtlCache
 from server.core.vectors import codes_state
 from server.embedding import get_embedder
@@ -49,6 +49,7 @@ from server.memory.app import (
     after_write,
     graph_holders,
     graph_write_marks,
+    labels,
     pin_guard,
     restates,
     webhooks,
@@ -76,7 +77,7 @@ from server.memory.app.triple_projections import (
     project_stated_types,
 )
 from server.memory.app.write import nested_value_refusal
-from server.memory.domain import fact_scope, memory_stage, protection, review_policy
+from server.memory.domain import fact_scope, memory_stage, protection, review_policy, suite_gate
 from server.memory.domain import lock as _lock
 from server.memory.domain.delete_marks import copied_trace
 from server.memory.domain.embed_text import _build_embed_text, key_axis_text
@@ -84,16 +85,18 @@ from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.grounding import CITED
 from server.memory.domain.memory_types import is_embedded
+from server.memory.domain.proposal_review import served_sha256
 from server.memory.domain.record_kinds import carry_state
 from server.memory.domain.resolved_head import stale_hash_refusal
 from server.memory.domain.sensitivity import receipt_hash
 from server.memory.domain.temporal_sql import SERVED_STATUSES, past_end
 from server.memory.domain.trust import attests, row_content_sha256
-from server.memory.store import key_write_lock, pg_memory, protection_gate
+from server.memory.store import early_admission, key_write_lock, pg_memory, protection_gate
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import AdmissionContendedError, ContendedBeforeCommitError
 from server.memory.store.rows import (
+    Identity,
     identity_key,
     row_field,
     serves_unread_text,
@@ -1126,6 +1129,28 @@ async def _replayed_revision(
     )
 
 
+async def refuse_hidden_text(
+    existing: MemoryRow, row: dict[str, Any], *beside: dict[str, Any], ch: Any
+) -> None:
+    """Refuse `row`, a caller's version over `existing`, as its commit refuses any other text
+    where it repeats a version the caller is not served. `beside`: the rows of the key the
+    commit writes with it. Only the commit of a row of the derived shadow compares a text with
+    a version the caller did not name, the target's, and it lets the text its head serves
+    through, so only another text there costs the read. A head that serves nothing (a
+    duplicate, a superseded one) lets none through, its own included."""
+    if not is_shadow(existing.namespace):
+        return
+    if suite_gate.served(existing) and served_sha256(row) == served_sha256(existing):
+        return
+    pair = await labels.key_pair(
+        Identity(**{field: getattr(existing, field) for field in Identity.model_fields}),
+        existing.memory_key,
+        scope=WHOLE_NAMESPACE,
+        own_actor=app_provenance.writer_actor() or "",
+    )
+    await early_admission.refuse_hidden_text(row, pair, beside=beside, ch=ch)
+
+
 # Its own function: _write_revision is at the function-length gate's 50 statements.
 async def _record_revision(
     memory_row: dict[str, Any], *, op: str, conflict_result: Any, duplicate_of_id: str
@@ -1594,6 +1619,8 @@ async def _write_revision(
     )
     if not pin_asked:
         await pin_guard.refuse_beside_pin(memory_row, ch=ch, head=existing)
+    if not pipeline:
+        await refuse_hidden_text(existing, memory_row, ch=ch)
     mark = await same_key_mark(
         conflict_result,
         org=input.org,

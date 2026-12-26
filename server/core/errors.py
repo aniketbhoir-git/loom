@@ -104,6 +104,16 @@ class ValidationError(LoomServerError):
     `optional_before_required`, `unknown_relation` or `derived_of_derived` with the path's
     `field`, and `unknown_facet` for a `project` no source of the namespace declares, naming
     those that are in `declared` and `declared_more`; and nothing was written.
+    `namespace.plan_ontology` and `namespace.apply_ontology` answer it with `reason`
+    `document_too_large` for a document over 2 MiB and `document_invalid` for a document
+    that is no `loom-ontology/1` file (with the 1-based `line` where the file has one),
+    each with the `document` it refuses, `file` or `base`, and `document_invalid` for
+    `keep_source` with `source` or `commit`, or `prune` with `mode: "create_only"`;
+    `namespace.apply_ontology` answers it with `reason` `plan_refused`, the plan's `rows`
+    and nothing written, for a term the plan refused or a conflict left unresolved. A
+    register, a seed move or an apply that would leave a namespace more live terms than
+    `namespace_ontology_entries_max` answers it with `reason` `ontology_entries_max`, its
+    `count` and `limit`.
     `entity.decide` on entity addresses answers it with `reason` `address_and_name`,
     `decision_not_allowed`, `address_invalid`, `kind_mismatch`, `kind_unknown`,
     `pair_invalid` or `keep_invalid`, and its `field`. `facts.traverse` with `closure`
@@ -212,8 +222,9 @@ class ValidationError(LoomServerError):
     naming the rule and its part, such as `profile.backports[2].title`, and
     `worker_source_rule` for a strip rule or an extractor with a key output on a source
     assigned to a worker subject, whose put stores the text it was sent; an update
-    answers `profile_alone` for `profile` sent beside another change than its `dry_run`;
-    nothing was written.
+    answers `profile_alone` for `profile` sent beside another change than its `dry_run`,
+    and `derivation_alone`, with `field` `derivation`, for `derivation` sent beside any
+    other change; nothing was written.
     `knowledge.source.worker.put` answers it with `field` `access` and `reason`
     `namespace_source` for an access list sent to a source every reader of its namespace
     reads, and `knowledge.bulk_add` with `field` `source` and `reason`
@@ -257,6 +268,11 @@ class ValidationError(LoomServerError):
     `knowledge.suites.decision_sample` answers it for a `draw` with `reason` `window` for an
     item-time window that is empty or wider than 366 days, and `unknown_source` with
     `source` for a source name the namespace does not hold; nothing was written.
+    `knowledge.suites.decision_label` answers it with `reason` `invalid_labels` and the
+    problems in `lines` for decisions whose spans or pointers do not fit the item's set,
+    or whose `revisions` name no revision of an item they are read from, and
+    `review_in_queue` for a label of a sampled decision, which `decision.review`
+    reviews.
     `live.query` answers it with `reason` `limit_exceeded`, `setting`
     `live_query_max_calls` and `limit` for a request with more calls than that setting
     allows; nothing was run. A page read of a `live.query` handle answers it with `reason`
@@ -955,8 +971,10 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     person's: only a team row or the caller's own is set aside, whatever the caller's
     role. Every op answers it with `reason: subject_refused` when the subject a trusted
     caller acts for is refused (revoked, deprovisioned, or an `sa:` subject naming no
-    active bot). The assistant answers it with `reason`: `org_wide` for an org-wide token,
-    `narrowed` for a token whose reads are narrower than its namespace,
+    active bot). `assistant.feedback.close` answers it with `reason: note_unreadable` to an
+    admin of the answer's namespace who does not read every namespace the answer read,
+    naming none of them. The assistant answers it with `reason`: `org_wide` for an
+    org-wide token, `narrowed` for a token whose reads are narrower than its namespace,
     `token_expires_soon` (with `left_s`) for a token that expires sooner than an answer
     may run, and `no_read` for a caller that cannot read the namespace.
     `grants.create` of `public` answers it with `reason: public_grant_admin` to an admin of
@@ -1000,6 +1018,10 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     table, in a namespace with a field of such a class: they mask no value. A search's
     `facets` condition, and a facets dataset's `where`, answer it, with `field`, for a
     facet field of such a class: the items a filter keeps would confirm its value.
+    `knowledge.suites.decision_label` answers it with `reason: person_required` to a
+    credential with no person behind it, and with `reason: not_assigned` for an item the
+    caller holds no claim on, no longer reads, or holds to do something else with (a
+    label of a set held to adjudicate, or the reverse).
     """
 
     code = "AUTH_INSUFFICIENT"
@@ -1398,7 +1420,10 @@ class PreconditionFailedError(LoomServerError):
     `knowledge.source.update` with `profile` or `derivation` answers it with `reason:
     "profile_unreadable"` and the `row` of the source's stored link profile that this
     server cannot read (a later release wrote it): nothing was written; send the change
-    from a server of that release.
+    from a server of that release. With `derivation` it answers `reason:
+    "derivation_not_running"` for a `cancel` while the source has no re-derivation to
+    cancel, and `reason: "derivation_not_cancelled"` for a `resume` while it has no
+    cancelled one to resume: nothing was written.
     `knowledge.links.audit` answers it with `reason: "extractor_version_not_current"` for a
     `sample` or a `label` of a version the source's profile no longer runs: audit the
     current one. It answers a `label` with `reason: "audit_sample_stale"` when the sample's
@@ -1416,6 +1441,16 @@ class PreconditionFailedError(LoomServerError):
     its documents back. Nothing was written.
     `knowledge.suites.decision_sample` answers a `draw` with `reason: "task_open"` and the
     open task's `task_id` while the namespace has an open task: close it first.
+    `knowledge.suites.decision_label` answers it with `reason: "task_closed"` for an
+    action other than `list` while the namespace has no open task, or naming a closed
+    one; `"item_changed"` for a label of an item whose document changed after it was
+    labelled, or, with each pinned revision by item in `revisions`, of an item the label
+    is read from that is pinned at another revision than the one it was read at;
+    `"stale"`, with the current `label_version`, for an `if_version` of another version;
+    `"both_labelled"` for a label that would replace one once the item's other label is
+    in; `"not_disputed"` for an adjudication of an item whose labels agree; and
+    `"not_seated"` for a label or adjudication by a holder of the set past the seats it
+    needs, whose claim earlier claims outrank.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 
@@ -2016,8 +2051,14 @@ class ErasureRunningError(LoomServerError):
     namespace's sources. Retry once the erasure finishes (`erasure.status`). A knowledge
     report or a correction is refused the same way while an erasure that reaches the row,
     its namespace's or one of the people it names, is unfinished or finished after the
-    request began, and a live source's add, rotate or remove while an erasure of its
-    namespace is."""
+    request began; so is an answer report's close while one that deletes its label is,
+    and a live source's add, rotate or remove while an erasure of its namespace is.
+    `knowledge.suites.decision_label` answers it while an erasure of the namespace, of a
+    sampled item's namespace or of the person who drew the items is unfinished or
+    finished after the request began, when the action would pin an item again or mark it
+    drifted: that row copies the item row the erasure may have taken. A content shard's
+    writer answers it while its namespace's directory row is `dropping`
+    (docs/architecture/content-directory.md)."""
 
     code = "ERASURE_RUNNING"
     status_code = 409
@@ -2231,8 +2272,8 @@ class OverloadedError(LoomServerError):
     documents, a repository documents option with a collection, link rules, path facets
     or `{doc_path}` (`code.repo.set_documents`), a `namespace.register` or
     `collection.settings_set` that sets an archive field (`archived_on`,
-    `preferred_namespaces`, `archived_down_rank_factor`), turns `memory_protection` on,
-    changes the attribution opt-out list (its dry run too), changes
+    `preferred_namespaces`, `archived_down_rank_factor`) or `decision_categories`, turns
+    `memory_protection` on, changes the attribution opt-out list (its dry run too), changes
     `facet_person_grouping` or changes the default answer set, a
     `namespace.register_ontology` that sends a relation field, a derived rule or an entity
     kind's spec, a `memory_schema.register` or `.propose` that declares a `link`,
@@ -2256,7 +2297,8 @@ class OverloadedError(LoomServerError):
     `due` or `evidence`, a person erasure (`erasure.request`, scope `speaker`) whose
     preview record holds a derived document, memory or shadow row, and a
     group consent (`delegation.admin_consent.set`) or a member's opt-out of one
-    (`delegation.revoke`); a live source's add, rotate or remove while another change of
+    (`delegation.revoke`), and a `content.screen_terms.set` while a live replica lacks the
+    outbound screen's terms table; a live source's add, rotate or remove while another change of
     the namespace's live sources holds their claim (`retry_after_s` 1; nothing was
     written); an archive import
     while the org already runs `knowledge_source_archive_jobs_max_per_org` jobs (`reason: "busy"`,
@@ -2287,18 +2329,21 @@ class OverloadedError(LoomServerError):
     sets a source's `unfurl` option while a live replica lacks its column (`reason:
     "rollout_incomplete"`, `retry_after_s` 30; nothing was written); a
     `namespace.register_ontology` while another save of the namespace's vocabulary held
-    its claim past the 5 s wait (`retry_after_s` 1; nothing was written); a write that
-    files a session's text in a team (`memory.set_from_messages`, `observe.record`,
-    `session.brief_save`, `run.complete`, and `working_memory.set`, `.append` and
-    `.replace`) while the person's private notes, which it leaves out, cannot be read
-    (`reason: "private_notes_unread"`, `retry_after_s` 5; no memory was stored); a
-    `code.index_status` or `code.repos` call whose status computation could not start
-    before the status would be `code_status_ttl_s` old, behind its namespace's earlier
-    computation or with every status slot of the process busy (`reason: "status_busy"`,
-    `retry_after_s` 1; the refused status sent no read); a `memory.record.write` of a
-    record whose schema declares a `link`, after its record is stored, while another write
-    of its finding held the finding's lease past the 5 s wait (`reason: "finding_busy"`)
-    or when the link store failed or refused its link (`reason: "finding_unlinked"`),
+    its claim past the 5 s wait, or a `namespace.apply_ontology` past the 10 s wait
+    (`retry_after_s` 1; nothing was written); a `namespace.plan_ontology` or
+    `namespace.apply_ontology` whose YAML waited 2 seconds for the process's parse slot
+    (`reason: "parse_busy"`, `retry_after_s` 2); a write that files a session's text in a
+    team (`memory.set_from_messages`, `observe.record`, `session.brief_save`,
+    `run.complete`, and `working_memory.set`, `.append` and `.replace`) while the person's
+    private notes, which it leaves out, cannot be read (`reason: "private_notes_unread"`,
+    `retry_after_s` 5; no memory was stored); a `code.index_status` or `code.repos` call
+    whose status computation could not start before the status would be
+    `code_status_ttl_s` old, behind its namespace's earlier computation or with every
+    status slot of the process busy (`reason: "status_busy"`, `retry_after_s` 1; the
+    refused status sent no read); a `memory.record.write` of a record whose schema
+    declares a `link`, after its record is stored, while another write of its finding
+    held the finding's lease past the 5 s wait (`reason: "finding_busy"`) or when the link
+    store failed or refused its link (`reason: "finding_unlinked"`),
     `retry_after_s` 1, the text saying the record is stored: write it again to link it, or
     to read the refusal; a `knowledge.links.confirm` while another write of the
     finding held its lease (`reason: "finding_busy"`, `retry_after_s` 1; nothing was
@@ -2306,8 +2351,8 @@ class OverloadedError(LoomServerError):
     `knowledge.source.update` that sends mail fields while a store of people's addresses
     the personal-mailbox guard reads cannot be read (`reason: "person_stores_unread"`,
     `retry_after_s` 5; nothing was written).
-    Safe to resend on an idempotent op, or when it came before the handler ran;
-    `retry_after_s` is the wait."""
+    Safe to resend on an idempotent op, when it came before the handler ran, or when it
+    names `retryable`; `retry_after_s` is the wait."""
 
     code = "OVERLOADED"
     status_code = 503
@@ -2444,6 +2489,11 @@ class BackendUnavailableError(LoomServerError):
     version its locate had just named for a key, because the key was written again and
     that version merged away, or the fetch's replica trails the locate's: resend the
     call.
+    On content shards (docs/architecture/content-directory.md), a read of a namespace's
+    documents answers it with `reason: "namespace_moved"` and a 1 s wait when the namespace
+    moved again after the read had read the directory a second time, and a namespace's
+    writer with `reason: "namespace_restoring"` and a 30 s wait while its namespace is being
+    restored: resend the call.
     `code.draft_doc` answers it with `reason: "index_unread"` when the repository's index
     could not be read before anything was drafted: resend the call.
     `facts.list`, `facts.related` and `facts.traverse` with a type filter, and
@@ -2459,6 +2509,9 @@ class BackendUnavailableError(LoomServerError):
     repository could not be read: nothing was written; resend the call.
     `namespace.export_ontology` answers it the same way when such a read failed and the
     export would leave a code ref out: no document was written; resend the call.
+    `namespace.apply_ontology` answers it with `reason: "files_unrecorded"` when its terms
+    were written but the file's record was not: resend the call, which writes nothing more
+    and records the file.
     `namespace.register` and `collection.settings_set` answer it with `reason:
     "optout_unreadable"` and a 5 s wait when a change to the attribution opt-out list
     finds the stored list unreadable, and with `reason: "label_reach_unread"` and a 5 s
@@ -2624,6 +2677,11 @@ class BackendUnavailableError(LoomServerError):
     repositories' audience grants, which decide the repositories the audience reads, could
     not be read: nothing was served, so resend the read.
 
+    `content.screen` answers it with `reason: "screen_unavailable"` and a 5 s wait when
+    the outbound screen could not run: the org's terms could not be read, they are more
+    than `outbound_screen_terms_max`, the screen outlasted `outbound_screen_timeout_ms`,
+    or the classifier gave no clear verdict. Post nothing; resend, or ask an org admin.
+
     The router sends the code without raising this class; on an operator change it means
     the change may have been made.
 
@@ -2687,12 +2745,15 @@ RUN_LABEL_UNAVAILABLE_TEXT = (
 
 
 class DerivationPendingError(BackendUnavailableError):
-    """503 `BACKEND_UNAVAILABLE`, reason `derivation_pending`: the record of the run's reads,
-    or the label state of a namespace the write read, could not be read, so the write's
-    label is unknown and nothing was stored. Retryable after `retry_after_s`, but for a
-    person's write from a run that lost reads, into a namespace that labels people's
-    writes (`run_incomplete`): that one passes only from a new run (the message says so),
-    so it carries no retry hint and is classed `configuration`, which no SDK resends."""
+    """503 `BACKEND_UNAVAILABLE`, reason `derivation_pending`: what the write's label is
+    built from could not be read (the record of the run's reads, the label state of a
+    namespace the write read, an item it names, a grant to everyone, a personal
+    collection's owner or the writer's reach on a namespace), so the write's label is
+    unknown and nothing was stored. Retryable after `retry_after_s`, but for a person's
+    write, into a namespace that labels people's writes, from a run that lost reads, that
+    continues one or that cites one (`run_incomplete`): that one passes only from a new run
+    that neither continues nor cites such a run (the message says so), so it carries no
+    retry hint and is classed `configuration`, which no SDK resends."""
 
     def __init__(self, message: str, *, run_incomplete: bool = False) -> None:
         if not run_incomplete:
@@ -2701,7 +2762,9 @@ class DerivationPendingError(BackendUnavailableError):
         super().__init__(message, retry_after_s=None, reason="derivation_pending", retryable=False)
         self.extra["category"] = "configuration"
         # No resend passes, so the row's retry step does not apply.
-        self.extra["next_step"] = "Begin a new run for this write."
+        self.extra["next_step"] = (
+            "Write from a new run that neither continues nor cites a run that lost reads."
+        )
 
 
 class GovernanceOutboxUnavailable(BackendUnavailableError):

@@ -20,7 +20,12 @@ import pytest
 from server.auth.context import principal_of, set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core.diagnostics import codes_only
-from server.core.errors import CursorFiltersChangedError, LimitExceededError, RateLimitedError
+from server.core.errors import (
+    CursorFiltersChangedError,
+    LimitExceededError,
+    RateLimitedError,
+    ValidationError,
+)
 from server.core.read_envelope import Applied, Coverage, LegCoverage, ReplyBudget, bind_budget
 from server.knowledge.api.models_facets import FacetFieldCounts, FacetValueCount
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
@@ -171,6 +176,31 @@ async def test_a_cut_of_a_listing_parks_its_dropped_hits_beside_the_cursor(
     assert (ref["section"], ref["uri"], ref["doc_version"]) == ("knowledge", "doc://b", 4)
     assert "private text" not in json.dumps(blob)
     assert (blob["kept"], blob["kept_chars"]) == (1, 900)
+
+
+async def test_a_cut_of_a_listing_names_its_page_with_the_first_calls_expand(
+    blobs: list[dict[str, Any]],
+) -> None:
+    """Fails when the page a reply budget parks from a listing's dropped hits is named
+    without the `expand` the listing's first call sent (`_listing_next`): that page expands
+    the documents it lists past the cursor under the stored `expand`, and its own reply
+    budget builds the fetch of a hit's shed linked items from the call's arguments."""
+    expand = {"links": {"relations": ["fixes"], "authority": "all"}}
+    answer = _listing_answer()
+    answer._recent = _note()._replace(args={**_note().args, "expand": expand})
+    call = _call(reply_chars=900, expand=expand)
+    with parked.ref_book(), bind_budget(ReplyBudget(900, "call")):
+        parked.note("knowledge", "r2", parked.chunk_ref(NS, "doc://b", 0, 4, 6, None))
+        park = parked.parker("search.query")(answer, _auth(), call)
+        next_call = await park([{"ref": "r2"}], 1)
+    assert next_call is not None and next_call.op == "search.query"
+    [row] = blobs
+    assert row["blob"]["v"] == parked.PAGE_VERSION_RECENT
+    assert next_call.arguments["expand"] == expand
+    handle = next_call.arguments["page"]
+    assert search_pages.parse_handle(handle) == (search_pages.page_blob_key(row["content"]), 0)
+    # The call it names is one any build validates.
+    SearchInput.model_validate(next_call.arguments)
 
 
 async def test_a_cut_of_a_listing_that_cannot_be_stored_keeps_the_listing_page(
@@ -460,6 +490,185 @@ async def test_a_later_page_of_the_listing_rechecks_as_the_first_call_asked(
     assert page is not None
     [(leg, cursor)] = listing.asked
     assert cursor == CURSOR and leg.recheck_permissions == 3
+
+
+async def test_a_later_page_expands_the_documents_it_lists_past_the_cursor(
+    monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
+) -> None:
+    """Fails when a page of a listing sent with `expand` serves the documents it lists
+    past its cursor without their linked items, leaves out the expansion's leg or what
+    it served otherwise than sent, or expands the parked refs."""
+    _Listing(monkeypatch)
+    clamp = Applied(field="expand.links.limit", requested=50, served=10, reason="clamped")
+    prepared: list[Any] = []
+
+    async def expanding_for(input: SearchInput, plan_: Any) -> Any:
+        prepared.append(input.expand)
+        return SimpleNamespace(applied=(clamp,))
+
+    async def decorate(
+        org: str, namespace: str, expanding: Any, hits: list[dict[str, Any]], **_: Any
+    ) -> LegCoverage:
+        for hit in hits:
+            hit["linked"] = []
+        return LegCoverage(leg="links_expand", state="searched", hits=len(hits))
+
+    monkeypatch.setattr(handler, "expanding_for", expanding_for)
+    monkeypatch.setattr(parked.links_expand, "decorate", decorate)
+    blob = _blob([_ref("doc://a")])
+    blob["args"] = {**blob["args"], "expand": {"links": {}}}
+    page = await parked.search_query_recent_page(_call(page="page/x@0"), ("page/x", 0, blob))
+    assert page is not None and len(prepared) == 1 and prepared[0] is not None
+    linked = {h["source_uri"]: "linked" in h for h in page.knowledge["results"]}
+    assert linked == {"doc://a": False, "doc://z": True}
+    assert page.coverage is not None
+    assert [(leg.leg, leg.hits) for leg in page.coverage.legs if leg.leg == "links_expand"] == [
+        ("links_expand", 1)
+    ]
+    assert clamp in page.applied
+
+
+# A linked item as the expansion serves it: an issue the hit's document fixes.
+_LINKED: dict[str, Any] = {
+    "edge": {
+        "from": "doc://z",
+        "to": "issues/1.md",
+        "relation": "fixes",
+        "direction": "out",
+        "authority": "lead",
+        "basis": "stated",
+        "asserters": ["stated:text"],
+        "hop": 1,
+    },
+    "node": {"address": "issues/1.md", "kind": "document", "state": "live", "hop": 1},
+}
+
+
+async def test_a_later_page_sheds_linked_items_under_the_first_calls_expand(
+    monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
+) -> None:
+    """Fails when a listing's page names its next page without the `expand` its first call
+    sent: the reply budget of that page builds the fetch of a hit's shed linked items from
+    the call's own arguments, so the fetch would follow every relation at the default
+    authority rather than the relations and authority the page expanded under."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import reply_budget
+
+    _Listing(monkeypatch)
+    expand = {"links": {"relations": ["fixes"], "authority": "all"}}
+
+    async def expanding_for(input: SearchInput, plan_: Any) -> Any:
+        return SimpleNamespace(applied=())
+
+    async def decorate(
+        org: str, namespace: str, expanding: Any, hits: list[dict[str, Any]], **_: Any
+    ) -> LegCoverage:
+        for hit in hits:
+            hit["linked"] = [_LINKED]
+        return LegCoverage(leg="links_expand", state="searched", hits=len(hits))
+
+    monkeypatch.setattr(handler, "expanding_for", expanding_for)
+    monkeypatch.setattr(parked.links_expand, "decorate", decorate)
+    note = _note()._replace(args={**_note().args, "expand": expand})
+    first: dict[str, Any] = {"results": [_document("r1", "doc://a")]}
+    await parked.continue_listing(_call(reply_chars=4000, expand=expand), first, note)
+    arguments = first["cut"]["next"]["arguments"]
+    assert arguments["expand"] == expand
+    [row] = blobs
+    call = SearchInput.model_validate(arguments)
+    key = search_pages.page_blob_key(row["content"])
+    page = await parked.search_query_recent_page(call, (key, 0, row["blob"]))
+    assert page is not None
+    cut = page.knowledge["cut"]
+    assert cut.next is not None and cut.next.arguments["expand"] == expand
+    payload = page.model_dump(mode="json", exclude_none=True)
+    shape = OPERATIONS_BY_NAME["search.query"].reply_shape
+    assert shape is not None
+    fitted = await reply_budget.fit_reply(
+        payload,
+        ReplyBudget(reply_budget.HTTP_MEASURE.whole(payload) - 10, "call"),
+        op="search.query",
+        args=call.model_dump(mode="json", exclude_unset=True),
+        shape=shape,
+        measure=reply_budget.HTTP_MEASURE,
+    )
+    [hit] = fitted.payload["knowledge"]["results"]
+    assert "linked" not in hit
+    assert hit["linked_cut"]["next"] == {
+        "op": "knowledge.get",
+        "arguments": {
+            "namespace": NS,
+            "source_uri": "doc://z",
+            "links": {"relations": ["fixes"], "authority": "all"},
+        },
+    }
+
+
+async def test_a_later_page_whose_link_filter_passes_its_bound_refuses_its_refs_too(
+    monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
+) -> None:
+    """Fails when a later page of a link-filtered listing serves its parked refs, lists
+    past its cursor or parks a page once the filters its plan compiles over the scope,
+    under their bounds, refuse: the page answers that 422."""
+    from server.knowledge.app import knowledge_search, link_filters
+    from server.knowledge.app.link_filters import LinkFilterTerms
+
+    real_plan = plan.build_plan
+    listing = _Listing(monkeypatch)
+    order: list[str] = []
+    compiled: list[tuple[list[str], Any]] = []
+    served_refs = parked._served_refs
+
+    async def refs_first(*a: Any, **k: Any) -> Any:
+        order.append("refs")
+        return await served_refs(*a, **k)
+
+    async def compile_link_filters(
+        input: KnowledgeSearchInput, namespaces: list[str], selection: Any, *, among: Any = None
+    ) -> LinkFilterTerms:
+        order.append("compile")
+        compiled.append((list(namespaces), among))
+        if among is None:  # the bounded compile: the refs' alone reads no candidate
+            raise ValidationError(
+                "not_linked: more documents hold such a link than one filter reads",
+                reason="limit_exceeded",
+                field="not_linked",
+            )
+        return LinkFilterTerms(None, ())
+
+    async def fan_out(org: str, namespace: str, scope: str) -> tuple[list[str], list[str]]:
+        return [namespace], []
+
+    async def nothing(*_a: Any, **_k: Any) -> Any:
+        return None
+
+    async def resolve(input: Any, *, refuse: bool = True) -> knowledge_search.SearchScope:
+        return knowledge_search.SearchScope((NS,), ())
+
+    async def unprepared(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("a refused filter prepared the knowledge section")
+
+    blob = _blob([_ref("doc://a")])
+    blob["args"] = {**blob["args"], "not_linked": {"relations": ["fixes"], "direction": "in"}}
+
+    async def read(op: str, org: str, namespace: str, handle: str) -> Any:
+        return ("page/x", 0, blob)
+
+    monkeypatch.setattr(plan, "build_plan", real_plan)
+    monkeypatch.setattr(parked, "_served_refs", refs_first)
+    monkeypatch.setattr(parked, "read_page", read)
+    monkeypatch.setattr(link_filters, "compile_link_filters", compile_link_filters)
+    monkeypatch.setattr("server.auth.fanout.namespaces_to_search", fan_out)
+    monkeypatch.setattr(plan, "repo_namespace_in_scope", nothing)
+    monkeypatch.setattr(knowledge_search, "resolve_scope", resolve)
+    monkeypatch.setattr(plan, "_prepare_knowledge", unprepared)
+    monkeypatch.setattr("server.observability.capture_consent.narrow_to", nothing)
+    with pytest.raises(ValidationError) as refused:
+        await handler.handle_search(_call(page="page/x@0"))
+    assert refused.value.status_code == 422
+    assert refused.value.to_detail()["field"] == "not_linked"
+    assert order == ["refs", "compile"] and compiled == [([NS], None)]
+    assert listing.searched == 0 and blobs == []
 
 
 async def test_a_page_whose_refs_fill_top_k_keeps_the_cursor(

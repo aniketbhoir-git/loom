@@ -183,6 +183,7 @@ export const PAGE_OP_MIN_ROLE = {
   "namespace.register_ontology": "admin",
   "namespace.confirm_ontology": "admin",
   "namespace.set_inherited_ontology": "admin",
+  "namespace.apply_ontology": "admin",
   "namespace.register_category": "writer",
   // Settings → Structure's Entity identity panel, the Graph view's Identity section and the
   // memory drawer's entity chip: anyone who reads the namespace reads identity, and a
@@ -268,6 +269,10 @@ export const PAGE_OP_MIN_ROLE = {
   "knowledge.reports.get": "viewer",
   "knowledge.reports.update": "admin",
   "knowledge.reports.evidence": "writer",
+  // Its Answers view lists the namespace's labelled answers, and an admin who reads the
+  // note closes a waiting one.
+  "assistant.feedback.list": "admin",
+  "assistant.feedback.close": "admin",
   // Ask to remove… on a meeting, a thread or a decision from one: any reader of the item
   // asks its namespace's admins.
   "knowledge.reports.request_removal": "viewer",

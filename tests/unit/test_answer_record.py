@@ -321,7 +321,8 @@ def checks(monkeypatch: pytest.MonkeyPatch) -> None:
 async def _ended_events(ticket: runtime.Ticket, answer: runtime.Answer) -> list[Any]:
     """Every event `_ended` yields once the answer's checks ran, in order: each event's
     data, and `[DONE]` as the string."""
-    checked = await runtime._checked(ticket, answer)
+    await runtime._verify(ticket, answer)
+    checked = runtime._citations_event(answer, held=False)
     events: list[Any] = []
     async for chunk in runtime._ended(ticket, answer, checked, progress=True):
         data = chunk.decode().removeprefix("data: ").strip()

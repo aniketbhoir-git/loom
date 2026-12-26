@@ -82,6 +82,9 @@ CHANNEL_PROPOSED = "channel_proposed"
 # The kind of the source extractor versions whose links serve as leads until their audit
 # passes, listed by the knowledge plane: one entry a version.
 EXTRACTOR_AUDIT_DUE = "extractor_audit_due"
+# The kind of the labels people gave assistant answers that wait for the home namespace's
+# admins, listed by the assistant plane: one entry a run and labeler.
+ANSWER_REPORT = "answer_report"
 
 # The kind of a run's labelled rows, or its Declared complete writes, in a target that asks
 # for review (`declassify_review`), listed by `server.memory.app.labelled_list`: one entry
@@ -224,6 +227,19 @@ KINDS: tuple[Kind, ...] = (
             "a reason."
         ),
         settle_op="knowledge.reports.update",
+        settle_role="admin",
+        row=False,
+        listing_role="admin",
+    ),
+    Kind(
+        kind=ANSWER_REPORT,
+        reason=(
+            "A person labelled an assistant answer wrong, partly correct or unsure and wrote a "
+            "note. A namespace admin reads the label in Review queue, Reports, Answers, opens "
+            "the reports of the items the answer cited, and closes it; only an admin who "
+            "reads every namespace the answer read reads the note and closes it."
+        ),
+        settle_op="assistant.feedback.close",
         settle_role="admin",
         row=False,
         listing_role="admin",
@@ -638,7 +654,8 @@ class Entry:
     # `correction`, `task`, `channel` (its key is the Slack source), `ontology` (a
     # vocabulary term; its key is `<kind>/<name>`), `extractor` (a source extractor
     # version; its key is `<source>/<id>@<version>`), `entity_kind` (its key is the
-    # kind), or `labelled_rows` or `declared_complete` (its key is the target).
+    # kind), `answer` (an assistant answer; its key is the run id), or `labelled_rows` or
+    # `declared_complete` (its key is the target).
     target_kind: str
     target_key: str
     # '-' when the target has no agent.

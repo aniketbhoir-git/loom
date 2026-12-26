@@ -538,7 +538,7 @@ async def test_a_hidden_head_is_missing_from_stewardship_and_proposal_sources(
     """The heads with their stored hash that schema checks, suite pins and a proposal's
     sources read (`document_reads.document_heads`), and those stewardship reads
     (`document_reads.document_heads_split`), which shares only the served-head read
-    (`_served_heads`) with it: a hidden head reads as no live document, and stewardship
+    (`served_heads`) with it: a hidden head reads as no live document, and stewardship
     leaves its target out, as one it holds no item for, rather than reading it `missing`. A
     proposal's sources read the label columns only while the condition leaves rows of the
     namespace out; stewardship judges an address under the namespace and its derived shadow,

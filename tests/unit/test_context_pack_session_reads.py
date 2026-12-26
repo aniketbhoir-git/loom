@@ -265,6 +265,7 @@ def _procedure_rows(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
                 tags=[],
                 session_id="s-a",
                 created_at=datetime(2026, 9, 1),
+                source_class="asserted",
             )
             for k in keys
         ]

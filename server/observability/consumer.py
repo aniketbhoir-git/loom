@@ -33,6 +33,8 @@ from __future__ import annotations
 from contextvars import ContextVar
 from typing import Any
 
+from server.observability import inflight
+
 CONSUMER_MAX_CHARS = 64
 
 # The three subject classes a request can fall back to.
@@ -140,8 +142,11 @@ def bind_current_consumer(raw_args: dict[str, Any] | None, auth: Any) -> None:
 
 
 def set_current_consumer(value: str, source: str = "") -> None:
+    """Publish the request's consumer, and resolve its in-flight budget again for it
+    (`inflight.resolve_budget`)."""
     _current.set(value or "")
     _current_source.set(source or "")
+    inflight.resolve_budget()
 
 
 def current_consumer() -> str:

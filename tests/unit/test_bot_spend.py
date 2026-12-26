@@ -218,12 +218,13 @@ def test_the_chat_route_s_row_names_the_bot_its_quota_reads(
     outside any op's bound reach (a streamed answer writes it once the route returned):
     it names the bot behind the call itself, by the name `admit_bot_of` reads."""
     from server.assistant.app import routes
-    from server.observability import events, ledger
+    from server.observability import events, invocation, ledger
 
     captured: list[events.AgentEvent] = []
     monkeypatch.setattr(ledger, "get_emitter", lambda: SimpleNamespace(emit=captured.append))
     for auth in [*auth_shapes("b1").values(), person()]:
-        routes._Row(auth, ORG, "team", "r").write(None)
+        # With a call root that traces nothing.
+        routes._Row(auth, ORG, "team", "r", invocation.OpenCall(None, None, {})).write(None)
         budget._bot_spends.clear()
         asyncio.run(budget.admit_bot_of(auth, ORG))
     assert [e.bot for e in captured] == ["b1"] * 4 + [""]

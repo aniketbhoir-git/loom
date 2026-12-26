@@ -442,7 +442,9 @@ def _a_rule_that_denies_in(
         decision="deny", determining_rules=["r"], errors=[], verdicts=[], enforcing_rules=["r"]
     )
 
-    async def _gate(op: Operation, identity: dict[str, Any], _raw: Any, *, request_id: str) -> None:
+    async def _gate(
+        op: Operation, identity: dict[str, Any], _raw: Any, *, request_id: str, **_: Any
+    ) -> None:
         asked.append((op.name, identity["namespace"]))
         if (identity["org"], identity["namespace"]) == (org, namespace):
             raise policy_gate.PolicyForbiddenError(f"{op.name} denied by policy r", denied)

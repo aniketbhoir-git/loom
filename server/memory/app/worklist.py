@@ -47,6 +47,7 @@ from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
+from server.assistant.app.feedback import answer_reports_waiting
 from server.core import label_scope
 from server.core.ch import own_write_reads, sequential_reads_active
 from server.core.datetimes import naive_utc_now, to_naive_utc, utc_now
@@ -93,6 +94,7 @@ from server.memory.domain.record_kinds import NON_DECISION_KINDS
 from server.memory.domain.review_state import DISCUSSION_ORIGINS
 from server.memory.domain.stewardship import WAITING_STATES
 from server.memory.domain.worklist import (
+    ANSWER_REPORT,
     CHANGE_REQUEST,
     CHANNEL_PENDING_NOTICE,
     CHANNEL_PROPOSED,
@@ -373,6 +375,7 @@ async def _discussion_decisions(
 # Kind name → the lister of a kind that is not a memory row. A lister of another plane
 # lives in that plane's `app` package and is named here.
 LISTERS: dict[str, Lister] = {
+    ANSWER_REPORT: answer_reports_waiting,
     CHANGE_REQUEST: change_requests.waiting_for_worklist,
     CHANNEL_PENDING_NOTICE: channels_waiting,
     CHANNEL_PROPOSED: channels_proposed,
@@ -409,6 +412,7 @@ LISTERS: dict[str, Lister] = {
 # read scope, and `NAMES_REPLACED` reads its rows in the caller's label scope.
 ANY_CALLER: frozenset[str] = frozenset(
     {
+        ANSWER_REPORT,
         CHANNEL_PENDING_NOTICE,
         CHANNEL_PROPOSED,
         CURATOR_DRAFT_KIND,

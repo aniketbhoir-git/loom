@@ -3,7 +3,7 @@ the heads the commit judges."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from server.core.hashing import sha256_value
@@ -27,14 +27,20 @@ def _of_another_text(head: MemoryRow, row: Mapping[str, Any]) -> MemoryRow:
 
 
 async def admit_early(
-    row: Mapping[str, Any], pair: Pair[MemoryRow], *, ch: _CHClient | None = None
+    row: Mapping[str, Any],
+    pair: Pair[MemoryRow],
+    *,
+    beside: Sequence[Mapping[str, Any]] = (),
+    ch: _CHClient | None = None,
 ) -> None:
-    """Admit `row` over the heads of its key under both names, a deleted one included, or
-    raise the refusal its commit would. A version of `pair` the request is not served counts
-    as one of another text, so the answer is the same whether or not `row` repeats it."""
+    """Admit `row`, with the rows of its key its commit writes `beside` it, over the heads of
+    its key under both names, a deleted one included, or raise the refusal its commit would. A
+    version of `pair` the request is not served counts as one of another text, so the answer
+    is the same whether or not `row` repeats it."""
+    rows = [row, *beside]
     writer = review_gate.writer()
-    rules = await review_gate.rules_for([row], writer=writer, ch=ch)
-    suite = await suite_gate.read([row], ch)
+    rules = await review_gate.rules_for(rows, writer=writer, ch=ch)
+    suite = await suite_gate.read(rows, ch)
     key = identity_key(row)
     current = await memory_rows_by_identity_keys(
         [key, other_name(key)], ch=ch, sequential=True, include_tombstoned=True
@@ -43,7 +49,7 @@ async def admit_early(
     heads = {k: _of_another_text(h, row) if k in hidden else h for k, h in current.items()}
     async with protection_gate.refusals():
         admit(
-            [row],
+            rows,
             heads,
             writer=writer,
             rules=rules.review,
@@ -53,11 +59,15 @@ async def admit_early(
 
 
 async def refuse_hidden_text(
-    row: Mapping[str, Any], pair: Pair[MemoryRow], *, ch: _CHClient | None = None
+    row: Mapping[str, Any],
+    pair: Pair[MemoryRow],
+    *,
+    beside: Sequence[Mapping[str, Any]] = (),
+    ch: _CHClient | None = None,
 ) -> None:
     """Refuse `row` as its commit refuses any other text, where a version of its key the
     request is not served says the same. The commit lets a row through that keeps the text of
     the head it lands over, whoever may read that head, so its answer would tell that the text
     is that version's. Reads nothing where no hidden version says what `row` does."""
     if any(served_sha256(h) == served_sha256(row) for h in pair.hidden):
-        await admit_early(row, pair, ch=ch)
+        await admit_early(row, pair, beside=beside, ch=ch)

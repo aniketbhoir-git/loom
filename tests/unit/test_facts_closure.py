@@ -30,7 +30,7 @@ T0 = datetime(2026, 3, 1, tzinfo=UTC)
 def _verbs(monkeypatch: pytest.MonkeyPatch, *defs: RelationDef) -> None:
     """The namespace's relation verbs are `defs`."""
     snapshot = namespace_ontology.OntologySnapshot(
-        entries=(), relations=relations.index(defs), relation_map=relation_map.build(defs)
+        relations=relations.index(defs), relation_map=relation_map.build(defs)
     )
 
     async def load(org: str, ns: str) -> namespace_ontology.OntologySnapshot:
@@ -516,7 +516,6 @@ async def test_a_closure_walks_the_forms_its_memo_entry_is_keyed_by(
     # between the check and the walk would make it read `requir` too, under the key of a
     # walk over `depend_on` alone.
     before = namespace_ontology.OntologySnapshot(
-        entries=(),
         relations=relations.index(()),
         relation_map=relation_map.build([RelationDef("depends_on", transitive=True)]),
     )
@@ -654,7 +653,6 @@ def _typed(monkeypatch: pytest.MonkeyPatch) -> None:
 
     defs = [RelationDef("depends_on", transitive=True)]
     snapshot = namespace_ontology.OntologySnapshot(
-        entries=(),
         relations=relations.index(defs),
         relation_map=relation_map.build(defs),
         types=type_tree.build([TypeEntry("service", "accepted"), TypeEntry("team", "accepted")]),

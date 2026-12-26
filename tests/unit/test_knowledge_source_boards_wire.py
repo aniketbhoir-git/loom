@@ -362,13 +362,13 @@ def test_inspect_answers_no_board_to_a_caller_not_shown_the_details(
 def test_the_probe_options_carry_the_rules_to_the_probe(
     world: _World, boards: FakeGitHub, key: tuple[str, Any]
 ) -> None:
-    probed = app._probe_options("github", {}, (), board_rules=True)
-    assert probed[source_probes.GITHUB_BOARD_RULES] is True
-    assert app._probe_options("gdrive", {}, (), board_rules=True) == {}
+    probed = app._probe_options("github", {}, (), projects_read=True)
+    assert probed[source_probes.GITHUB_PROJECTS_READ] is True
+    assert app._probe_options("gdrive", {}, (), projects_read=True) == {}
     # A stored source's probe, as a check or a scheduled probe runs it, checks its rules too.
     asyncio.run(app.handle_knowledge_source_add(_add(key, kind_options=RULES)))
     stored = asyncio.run(app.probe_config(_stored(world)))
-    assert stored[source_probes.GITHUB_BOARD_RULES] is True
+    assert stored[source_probes.GITHUB_PROJECTS_READ] is True
 
 
 def test_a_removal_retracts_the_sources_links_and_empties_its_board_state(

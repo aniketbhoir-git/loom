@@ -306,7 +306,8 @@ GENERIC_SQL_EXCLUSIONS = {
         ("write_layered_sql", "INSERT INTO", "{t}"): 1,
     },
     # A vector index build's fill of an index table or its staging table (the documents'
-    # through `_from_copy`, the insert a revision's copy shares), the graph mutation of a
+    # through `_from_copy`, the insert a revision's copy shares; a vector class's through
+    # `fill_sql`), the graph mutation of a
     # staging partition and the swap of its parts into the index table.
     "server/core/vectors/index/staging.py": {
         ("materialize_sql", "ALTER TABLE", "{spec.staging_table}"): 1,
@@ -314,6 +315,7 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     "server/knowledge/store/vector_index.py": {("_from_copy", "INSERT INTO", "{table}"): 1},
     "server/memory/store/vector_index.py": {("_fill", "INSERT INTO", "{table}"): 1},
+    "server/core/vectors/index/class_store.py": {("fill_sql", "INSERT INTO", "{target}"): 1},
     # The unconfirmed markers of a clear or a direct write, and the confirm's delete.
     "server/core/unconfirmed.py": {("", "INSERT INTO", "{TABLE}"): 1},
     "server/memory/store/pg_memory.py": {

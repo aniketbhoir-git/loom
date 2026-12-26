@@ -397,13 +397,13 @@
             },
             "date": {
               "default": "",
-              "description": "The date to show, ISO UTC: the modified date, else the created one.",
+              "description": "The date to show, ISO UTC: the modified date (for a decision, its said time), else the created one.",
               "title": "Date",
               "type": "string"
             },
             "date_kind": {
               "default": "",
-              "description": "Which date `date` is: created, modified, or '' for none.",
+              "description": "Which date `date` is: created, modified (for a decision, its said time), or '' for none.",
               "enum": [
                 "created",
                 "modified",
@@ -411,6 +411,18 @@
               ],
               "title": "Date Kind",
               "type": "string"
+            },
+            "decision": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CitationDecision"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For a citation of a decision, where it came from, its quote, who decided it and owns it, and the line to show; null for any other."
             },
             "discussion": {
               "default": "",
@@ -459,13 +471,13 @@
             },
             "link": {
               "default": "",
-              "description": "The item's https link at its source.",
+              "description": "The item's https link at its source; for a decision, its quote's link, at the quote's offset when the read places the quote on the recording it opens.",
               "title": "Link",
               "type": "string"
             },
             "modified_at": {
               "default": "",
-              "description": "When the item last changed at its source, ISO UTC.",
+              "description": "When the item last changed at its source, ISO UTC; for a decision, its `decision.said_at`.",
               "title": "Modified At",
               "type": "string"
             },
@@ -583,7 +595,7 @@
             },
             "title": {
               "default": "",
-              "description": "The cited item's title.",
+              "description": "The cited item's title; for a decision, the title of the source its quote is from, which a `search.query` hit serves.",
               "title": "Title",
               "type": "string"
             },
@@ -841,7 +853,7 @@
           "description": "A chart an answer declared and left out, with why.",
           "properties": {
             "reason": {
-              "description": "Why it was left out: unknown_receipt, missing_column, non_numeric, too_many_points, too_many_series, too_many_charts or rows_cut.",
+              "description": "Why it was left out: unknown_receipt, missing_column, non_numeric, too_many_points, too_many_series, too_many_charts, rows_cut, or screened (the outbound screen masked something in it, for an audience wider than the asker).",
               "enum": [
                 "unknown_receipt",
                 "missing_column",
@@ -849,7 +861,8 @@
                 "too_many_points",
                 "too_many_series",
                 "too_many_charts",
-                "rows_cut"
+                "rows_cut",
+                "screened"
               ],
               "title": "Reason",
               "type": "string"
@@ -866,6 +879,142 @@
             "reason"
           ],
           "title": "ChartDropped",
+          "type": "object"
+        },
+        "CitationDecision": {
+          "description": "The decision a verified memory citation names, as the read it matched served it.",
+          "properties": {
+            "decision_maker": {
+              "default": "",
+              "description": "Who made the decision, as its row names them.",
+              "title": "Decision Maker",
+              "type": "string"
+            },
+            "decision_maker_basis": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "stated",
+                    "field",
+                    "asserted",
+                    "reviewed",
+                    "self"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "How the decision maker is known: stated, field, asserted, reviewed or self; field and asserted are leads no person confirmed. Null with no decision maker.",
+              "title": "Decision Maker Basis"
+            },
+            "decision_maker_resolved": {
+              "default": false,
+              "description": "Whether the decision maker resolved to a person the reader can read; the line quotes a name that did not.",
+              "title": "Decision Maker Resolved",
+              "type": "boolean"
+            },
+            "line": {
+              "default": "",
+              "description": "The line every client shows; each name and title in it is folded to NFKC, without double quotes, semicolons or their look-alikes, and cut to 80 characters.",
+              "title": "Line",
+              "type": "string"
+            },
+            "offset_ms": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Milliseconds into the recording where the quote starts; null for none.",
+              "title": "Offset Ms"
+            },
+            "origin": {
+              "description": "Where the decision came from: meeting, chat, document or recorded.",
+              "enum": [
+                "meeting",
+                "chat",
+                "document",
+                "recorded"
+              ],
+              "title": "Origin",
+              "type": "string"
+            },
+            "owner": {
+              "default": "",
+              "description": "Who carries the decision out, as its row names them.",
+              "title": "Owner",
+              "type": "string"
+            },
+            "owner_basis": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "stated",
+                    "field",
+                    "asserted",
+                    "reviewed",
+                    "self"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "How the owner is known: stated, field, asserted or reviewed; field and asserted are leads no person confirmed. Null with no owner.",
+              "title": "Owner Basis"
+            },
+            "owner_resolved": {
+              "default": false,
+              "description": "Whether the owner resolved to a person the reader can read; the line quotes a name that did not.",
+              "title": "Owner Resolved",
+              "type": "boolean"
+            },
+            "recording_file": {
+              "default": 0,
+              "description": "The recording file `offset_ms` counts from, 1-based, when there are several; 0 for one file or none, and for file 1 when only a search hit gives the quote.",
+              "minimum": 0,
+              "title": "Recording File",
+              "type": "integer"
+            },
+            "said_at": {
+              "default": "",
+              "description": "When the quote was said, else when the decision was made, ISO UTC.",
+              "title": "Said At",
+              "type": "string"
+            },
+            "source_title": {
+              "default": "",
+              "description": "The title of the source the decision's quote is from, on one line.",
+              "title": "Source Title",
+              "type": "string"
+            },
+            "speaker": {
+              "default": "",
+              "description": "Who said the decision's quote, as the source labels them.",
+              "title": "Speaker",
+              "type": "string"
+            },
+            "version": {
+              "default": "",
+              "description": "The memory version the citation names, as a decimal string.",
+              "title": "Version",
+              "type": "string"
+            }
+          },
+          "required": [
+            "origin"
+          ],
+          "title": "CitationDecision",
           "type": "object"
         },
         "CitationDocSet": {
@@ -1265,7 +1414,8 @@
                   "labelled_namespace",
                   "changed_since_page",
                   "unplaceable",
-                  "recheck_unavailable"
+                  "recheck_unavailable",
+                  "screen"
                 ]
               },
               "title": "Withheld",
@@ -2007,6 +2157,17 @@
           "title": "Run Id",
           "type": "string"
         },
+        "screen_withheld": {
+          "default": "",
+          "description": "Why the outbound screen withheld the answer, for an audience wider than the asker: block (it holds what the org keeps out of shared conversations) or unavailable (the screen could not run); '' when it did not. A withheld answer has no text, citation or chart.",
+          "enum": [
+            "",
+            "block",
+            "unavailable"
+          ],
+          "title": "Screen Withheld",
+          "type": "string"
+        },
         "searched": {
           "description": "What the answer's searches covered, one entry per distinct set of filters: the sources named, else 'all sources', then the other filters in parentheses.",
           "items": {
@@ -2729,6 +2890,7 @@
             "created_at": "",
             "date": "",
             "date_kind": "",
+            "decision": null,
             "discussion": "",
             "doc_sets": [],
             "fetched_at": null,
@@ -3311,6 +3473,7 @@
             "created_at": "",
             "date": "2026-03-02T09:30:00+00:00",
             "date_kind": "modified",
+            "decision": null,
             "discussion": "",
             "doc_sets": [],
             "fetched_at": null,
@@ -3697,6 +3860,7 @@
             "created_at": "",
             "date": "2026-03-02T09:30:00+00:00",
             "date_kind": "modified",
+            "decision": null,
             "discussion": "",
             "doc_sets": [],
             "fetched_at": null,

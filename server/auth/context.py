@@ -924,12 +924,24 @@ async def resolve_org_scope(
             params={"ns_list": ns_list},
             names=tuple(ns_list),
         )
-    label = await label_scope.scope(org, ns_list)
+    return await labelled_scope(org, ns_list, column=column)
+
+
+async def labelled_scope(
+    org: str, namespaces: Sequence[str], *, column: str = "namespace"
+) -> OrgScopeFilter:
+    """The labelled filter of a read bounded to `namespaces`, each one the caller was
+    admitted on: the label scope's condition over them (`label_scope.namespaces_sql`) in
+    place of a namespace term, and ``key`` the filter over their names alone. An empty
+    list is an inaccessible scope, never an unbounded one."""
+    if not namespaces:
+        return OrgScopeFilter(accessible=False, where="", params={})
+    label = await label_scope.scope(org, namespaces)
     params: dict[str, Any] = {}
     where = " AND " + label_scope.namespaces_sql(label, params, column=column)
     key = " AND " + label_scope.key_sql(label, params, column=column)
     return OrgScopeFilter(
-        accessible=True, where=where, params=params, names=tuple(ns_list), label=label, key=key
+        accessible=True, where=where, params=params, names=tuple(namespaces), label=label, key=key
     )
 
 
@@ -985,6 +997,7 @@ __all__ = [
     "delegated_candidates",
     "every_namespace_scope",
     "flat_star_claim",
+    "labelled_scope",
     "listing_hidden_from",
     "named_claims",
     "org_wide_read_hidden",

@@ -156,7 +156,7 @@ CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
         "Only documents from these sources, by name; the other sections are skipped."
     ),
     ("loom_search", "kinds"): (
-        "Only documents from sources of these kinds; with sources, both must hold."
+        "Only documents of these source or key kinds; with sources, both must hold."
     ),
     ("loom_search", "sections"): "The corpora to search, each named once; unset searches all.",
     ("loom_search", "exclude"): (
@@ -1671,6 +1671,16 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`fields` fills only the card parts it names, and `include_items: false` lists no "
         "items. When the answer has `next`, call it to read on."
     ),
+    "knowledge.query": (
+        "Calculate over the live snapshots of ingested datasets, or over the namespace's "
+        "documents by their facets, with a typed plan and no SQL: `datasets` (a facets "
+        'dataset is {kind: "facets", fields}), then `where`, `joins`, `group_by` and '
+        "`aggregates`, or `select` for the rows themselves. Every row is read, never a "
+        "sample. The result's `receipt.sql` is the statement it ran: show it in the answer "
+        "in a fenced sql block, which is its citation. `truncated` true means more rows "
+        "matched than `limit` returned; `complete` false means the result may not cover "
+        "the source."
+    ),
     "knowledge.covering": (
         "Which document sections describe a file or a symbol of a repository, nearest first "
         "(symbol anchors, file anchors, then globs), each with its stale mark. Not "
@@ -2891,6 +2901,14 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Export this namespace's vocabulary as a loom-ontology/1 YAML or JSON file; code refs "
         "you cannot read are counted, never named."
     ),
+    "namespace.plan_ontology": (
+        "Preview what applying a loom-ontology/1 file would change in this namespace, term by "
+        "term; writes nothing."
+    ),
+    "namespace.apply_ontology": (
+        "Apply a loom-ontology/1 file to this namespace; send the plan's expect to write "
+        "exactly what it previewed (admin)."
+    ),
     "ops.capabilities": (
         "The server's surface: build, schema version, the operations this "
         "token may call, compatibility notes."
@@ -2958,6 +2976,31 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "task.reopen": (
         "Move a failed, wont_do or cancelled task back to todo with a reason; only the "
         "inbox's owner side may call it."
+    ),
+    # ---- Identity and delegation: a bot's own calls, and the consents people gave ----
+    "identity.members_in": (
+        "For a bot registered with audience groups, on its own token: whether every person "
+        "in `persons` (the conversation's members) is a member of `group`, one of its "
+        "registered groups, before it answers under that group's audience. The answer is "
+        "`all_members` and a count of `unresolved` persons, and names no person. Any other "
+        "caller, and a group the bot is not registered for, gets the same refusal."
+    ),
+    "delegation.consent_link": (
+        "For a bot, on its own token: a link (`url`, until `expires_at`) the person named by "
+        "`platform_user_hint` opens to approve the bot reading as them. Only that person, "
+        "signed in, approves it: send them the link, never open it yourself. `return_url` is "
+        "one of the bot's registered redirect URIs and `code_challenge` the PKCE S256 "
+        "challenge whose verifier redeems the code."
+    ),
+    "delegation.list": (
+        'The live consents that let bots read as people. `scope` "own" (the default) lists '
+        "the ones you gave and, on the first page, the org admin's group consents that hold "
+        'you (`kind` "admin_group"; `opted_out` true means the bot does not read as you '
+        "through a group consent, while a consent you gave it yourself still lets it). "
+        '`scope` "org" lists every person\'s, for an org admin, narrowed by `bot` or '
+        "`person`. Each row names the bot, the person, the namespaces it reads, its "
+        "audiences, when it ends and its last use. When `next_cursor` is set, send it as "
+        "`cursor` for the next page."
     ),
 }
 

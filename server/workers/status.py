@@ -21,6 +21,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from server.observability import roots
 from server.workers import pass_context
 
 log = logging.getLogger(__name__)
@@ -324,13 +325,14 @@ def record_pass(name: str, *, trace_pass: bool = True) -> Iterator[_PassRecord]:
 
     A worker that can touch private sources omits its root span with
     ``trace_pass=False``: a span opened before that work cannot hide its duration.
+    Such a pass exports no span at all, so nothing opened inside it is an orphan root.
     """
     rec = _PassRecord()
     started = time.monotonic()
     wall_started = datetime.now(UTC)
     set_worker_identity(name, fresh=True)
     with pass_context.ensure_pass(name):
-        with _pass_span(name) if trace_pass else nullcontext() as span:
+        with _pass_span(name) if trace_pass else roots.untraced() as span:
             try:
                 yield rec
             except Exception as e:
@@ -372,9 +374,7 @@ def _pass_span(name: str) -> Any:
 
         return _otel.worker_pass_span(name)
     except Exception:  # noqa: BLE001 — telemetry must never fail a pass
-        import contextlib
-
-        return contextlib.nullcontext()
+        return nullcontext()
 
 
 def _finish_span(

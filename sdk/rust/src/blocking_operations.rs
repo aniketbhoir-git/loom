@@ -4756,6 +4756,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::AssistantFeedbackListOutput>, crate::CallFailure> {
         self.call("assistant.feedback.list", &request, options)
     }
+    /// Call `assistant.feedback.close`.
+    pub fn assistant_feedback_close(
+        &self,
+        request: crate::AssistantFeedbackCloseInput,
+    ) -> Result<crate::AssistantFeedbackCloseOutput, crate::Error> {
+        self.assistant_feedback_close_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `assistant.feedback.close` with per-request options and metadata.
+    pub fn assistant_feedback_close_with_options(
+        &self,
+        request: crate::AssistantFeedbackCloseInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::AssistantFeedbackCloseOutput>, crate::CallFailure> {
+        self.call("assistant.feedback.close", &request, options)
+    }
     /// Call `decision.record`.
     pub fn decision_record(
         &self,
@@ -5657,6 +5674,40 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::NamespaceExportOntologyOutput>, crate::CallFailure> {
         self.call("namespace.export_ontology", &request, options)
+    }
+    /// Call `namespace.plan_ontology`.
+    pub fn namespace_plan_ontology(
+        &self,
+        request: crate::NamespacePlanOntologyInput,
+    ) -> Result<crate::NamespacePlanOntologyOutput, crate::Error> {
+        self.namespace_plan_ontology_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `namespace.plan_ontology` with per-request options and metadata.
+    pub fn namespace_plan_ontology_with_options(
+        &self,
+        request: crate::NamespacePlanOntologyInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::NamespacePlanOntologyOutput>, crate::CallFailure> {
+        self.call("namespace.plan_ontology", &request, options)
+    }
+    /// Call `namespace.apply_ontology`.
+    pub fn namespace_apply_ontology(
+        &self,
+        request: crate::NamespaceApplyOntologyInput,
+    ) -> Result<crate::NamespaceApplyOntologyOutput, crate::Error> {
+        self.namespace_apply_ontology_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `namespace.apply_ontology` with per-request options and metadata.
+    pub fn namespace_apply_ontology_with_options(
+        &self,
+        request: crate::NamespaceApplyOntologyInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::NamespaceApplyOntologyOutput>, crate::CallFailure> {
+        self.call("namespace.apply_ontology", &request, options)
     }
     /// Call `mentor.brief`.
     pub fn mentor_brief(
@@ -10330,6 +10381,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::DecisionSampleOutput>, crate::CallFailure> {
         self.call("knowledge.suites.decision_sample", &request, options)
     }
+    /// Call `knowledge.suites.decision_label`.
+    pub fn knowledge_suites_decision_label(
+        &self,
+        request: crate::DecisionLabelInput,
+    ) -> Result<crate::DecisionLabelOutput, crate::Error> {
+        self.knowledge_suites_decision_label_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.suites.decision_label` with per-request options and metadata.
+    pub fn knowledge_suites_decision_label_with_options(
+        &self,
+        request: crate::DecisionLabelInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::DecisionLabelOutput>, crate::CallFailure> {
+        self.call("knowledge.suites.decision_label", &request, options)
+    }
     /// Call `knowledge.vector_search_status`.
     pub fn knowledge_vector_search_status(
         &self,
@@ -10414,6 +10482,57 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::KnowledgeDraftDecideOutput>, crate::CallFailure> {
         self.call("knowledge.draft_decide", &request, options)
+    }
+    /// Call `content.screen`.
+    pub fn content_screen(
+        &self,
+        request: crate::ContentScreenInput,
+    ) -> Result<crate::ContentScreenOutput, crate::Error> {
+        self.content_screen_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `content.screen` with per-request options and metadata.
+    pub fn content_screen_with_options(
+        &self,
+        request: crate::ContentScreenInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::ContentScreenOutput>, crate::CallFailure> {
+        self.call("content.screen", &request, options)
+    }
+    /// Call `content.screen_terms.set`.
+    pub fn content_screen_terms_set(
+        &self,
+        request: crate::ContentScreenTermsSetInput,
+    ) -> Result<crate::ContentScreenTermsSetOutput, crate::Error> {
+        self.content_screen_terms_set_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `content.screen_terms.set` with per-request options and metadata.
+    pub fn content_screen_terms_set_with_options(
+        &self,
+        request: crate::ContentScreenTermsSetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::ContentScreenTermsSetOutput>, crate::CallFailure> {
+        self.call("content.screen_terms.set", &request, options)
+    }
+    /// Call `content.screen_terms.list`.
+    pub fn content_screen_terms_list(
+        &self,
+        request: crate::ContentScreenTermsListInput,
+    ) -> Result<crate::ContentScreenTermsListOutput, crate::Error> {
+        self.content_screen_terms_list_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `content.screen_terms.list` with per-request options and metadata.
+    pub fn content_screen_terms_list_with_options(
+        &self,
+        request: crate::ContentScreenTermsListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::ContentScreenTermsListOutput>, crate::CallFailure> {
+        self.call("content.screen_terms.list", &request, options)
     }
     /// Call `memory.user_corrections.list`.
     pub fn memory_user_corrections_list(

@@ -194,16 +194,16 @@ class Evidence:
     """What a write's label is computed from, each as label entries ('<ns>#<inc>', or a
     person entry whole): the request run and its parent chain (`run`, only when the run is
     in the writer's family, `run_present`; a person's only where the target labels people's
-    writes), whether a run of it lost reads (`run_incomplete`), and the audiences its reads
-    were made for (`run_audiences`, with those of a cited run of the writer's own family); a
-    bot's token run for the write's delegator and audience (`token_run`); a cited run
-    (`cited_run`, accepted when `cited`), and the audiences of one a companion writer cites
-    (`cited_audiences`); the entries the readable `derived_from` items contribute; the
-    declared `labels` (`declared`, sent when `labels_given`, `[]` included), of which
-    `unread` are those of namespaces the writer does not read; whether that `[]` is an
-    ingest op's own, given only when no run of the write recorded a read (`implicit`); the
-    audience the write is made for (`request_audience`); and `derived_from_complete`
-    (`complete`)."""
+    writes), whether a run of it or the cited run lost reads (`run_incomplete`), and the
+    audiences its reads were made for (`run_audiences`, with those of a cited run of the
+    writer's own family); a bot's token run for the write's delegator and audience
+    (`token_run`); a cited run (`cited_run`, accepted when `cited`), and the audiences of one
+    a companion writer cites (`cited_audiences`); the entries the readable `derived_from`
+    items contribute; the declared `labels` (`declared`, sent when `labels_given`, `[]`
+    included), of which `unread` are those of namespaces the writer does not read; whether
+    that `[]` is an ingest op's own, given only when no run of the write recorded a read
+    (`implicit`); the audience the write is made for (`request_audience`); and
+    `derived_from_complete` (`complete`)."""
 
     run: tuple[str, ...] = ()
     run_recorded: bool = False
@@ -403,12 +403,12 @@ def compute(
     family: str,
 ) -> LabelSet | Refusal:
     """A write's label, or the first refusal that applies: a person's write from a run
-    that lost reads, or a personal agent's that declares nothing, into a target that
-    labels people's writes; a mirror in what it read; a label that names more than
-    `max_namespaces` namespaces after the removals, or more than one person; a bot's write
-    that declares no derivation (or declares content from outside Loom after reading
-    some). `family` is the writer's run family, which a person entry of a bot's write
-    names."""
+    that lost reads, that continues one or that cites one, or a personal agent's that
+    declares nothing, into a target that labels people's writes; a mirror in what it read;
+    a label that names more than `max_namespaces` namespaces after the removals, or more
+    than one person; a bot's write that declares no derivation (or declares content from
+    outside Loom after reading some). `family` is the writer's run family, which a person
+    entry of a bot's write names."""
     if ev.complete:
         # Declared complete (the app admitted only a bot registered to declare): its
         # declarations alone; what its runs read is audited, never added.

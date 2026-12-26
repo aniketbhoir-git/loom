@@ -17,7 +17,9 @@ names the row, and the handler finds the row's namespace and checks it
 a key, and `decision.review` names a decision by id alone.
 `assistant.feedback.submit` names an answer's run by id: the stored answer row
 admits its asker and its audience, and the handler checks any other caller on
-the answer's home namespace and on every namespace it read. The transport's
+the answer's home namespace and on every namespace it read.
+`assistant.feedback.close` names a label by its run and labeler: the handler
+admits an admin of the answer's home namespace. The transport's
 gate must not answer a scoped (ns_roles) token IDENTITY_INCOMPLETE before the
 handler runs — these are the ops the MCP core
 roster hands a conflict-resolution flow (`loom_memory_update_by_id`). A
@@ -53,6 +55,7 @@ from tests.unit.principals import acting_as
 _OWN = "11111111-1111-1111-1111-111111111111"
 _FOREIGN = "22222222-2222-2222-2222-222222222222"
 _ROW_SCOPED = [
+    "assistant.feedback.close",
     "assistant.feedback.submit",
     "audit.list",
     "audit.reads",
@@ -255,7 +258,8 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
     # consent names.
     # An answer label names its run by id; `readable_answer` admits the run's asker and its
     # audience from the stored answer row, and any other caller only where `row_in_scope`
-    # admits the answer's home namespace and every namespace it read at viewer.
+    # admits the answer's home namespace and every namespace it read at viewer. A close
+    # admits only where `row_in_scope` admits the answer's home namespace at admin.
     gates = (
         "row_in_scope",
         "_authorize_status_read",

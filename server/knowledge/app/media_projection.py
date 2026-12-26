@@ -30,7 +30,7 @@ import logging
 import math
 import time
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
@@ -51,6 +51,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.domain import media, recording_scope, rolling
 from server.knowledge.domain.legal_holds import HeldSet
+from server.knowledge.domain.media import MediaCapabilities
 from server.knowledge.domain.source_controls import Controls, ControlsUnreadable
 from server.knowledge.domain.source_rules import RuleSet, RulesUnreadable
 from server.knowledge.domain.sources import (
@@ -58,6 +59,7 @@ from server.knowledge.domain.sources import (
     KnowledgeSource,
     include_in,
     include_media_prefixes,
+    media_kind_of,
 )
 from server.settings import settings
 
@@ -72,6 +74,8 @@ _FILE_FIELDS = "id,name,mimeType,modifiedTime,webViewLink,size,videoMediaMetadat
 _PAGES = recording.recordings_pages(PROJECTION_FILES)
 
 Route = Literal["local", "remote", "none", "unpriced", "unread"]
+# Each format's route capabilities, by the format and the URL of its route.
+Routes = dict[tuple[str, str], MediaCapabilities]
 
 
 @dataclass(slots=True)
@@ -84,6 +88,7 @@ class _Read:
     cut: bool = False
     scaled: bool = False
     users_read: int = 0
+    routes: Routes = field(default_factory=dict)  # as `_route` read them
 
     def full(self) -> bool:
         """Whether `PROJECTION_FILES` are counted: nothing more is, and the answer is cut."""
@@ -108,6 +113,14 @@ class _Read:
         self.scaled = self.estimated = True
         return users_in_scope / self.users_read
 
+    def max_seconds(self, fmt: str, media_type: str) -> int:
+        """The longest media a job of `fmt`, routed by `media_type`, takes: the lower of
+        knowledge_stt_max_media_seconds and its route's bound, as every job path caps it
+        (`media.effective_max_seconds`); the setting alone when no route was read for it."""
+        setting = int(settings.knowledge_stt_max_media_seconds)
+        caps = self.routes.get((fmt, extractors.endpoint_for(fmt, media_type))) if fmt else None
+        return setting if caps is None else media.effective_max_seconds(setting, caps)
+
 
 async def project(
     src: KnowledgeSource,
@@ -117,24 +130,28 @@ async def project(
 ) -> KnowledgeSourceTranscription | None:
     """The projection of `src`, a source that transcribes (`media_sources.transcribes`),
     read with its shared `credential` from what `probe` read and within its deadline; None
-    when a read failed but for the deadline, a rate limit, a refused page token or a Drive
-    item the store no longer finds. A Drive source's gate is `governance`, the retention
-    controls and exclusion rules an add sets, else the stored source's."""
+    when a read failed but for the deadline, a rate limit, a refused page token or a shared
+    drive or file item the store no longer finds. A Drive source's gate is `governance`,
+    the retention controls and exclusion rules an add sets, else the stored source's."""
     # A recording source that transcribes holds a config this build reads (`transcribes`).
     rs = recording_scope.parse(src.config)[0] if src.kind == "recording" else None
     read = _Read()
     route: Route = "unread"
     backend = ""
+    # The probe's listing of the first person, never listed again: counted at its routes'
+    # bounds once they are read, else, past the deadline, at the setting's.
+    first: Iterable[Mapping[str, Any]] = ()
     if rs is not None and rs.scope != "ids":
-        # The probe's listing of the first person: never listed again.
         read.cut = probe.listed_cut
-        _count_meetings(probe.listed, read)
+        first = probe.listed
         read.users_read = int(bool(probe.scope_users))
     left_s = probe.deadline - asyncio.get_running_loop().time()
     try:
         with upstream_draw.step(deadline=time.monotonic() + left_s):
             async with asyncio.timeout_at(probe.deadline):
-                route, backend = await _route(src)
+                route, backend, read.routes = await _route(src)
+                _count_meetings(first, read)
+                first = ()
                 if rs is None:
                     await _drive(src, credential, read, await _gate(src, governance))
                 else:
@@ -144,6 +161,7 @@ async def project(
     except (VendorError, upstream_budget.Unavailable, ControlsUnreadable, RulesUnreadable) as e:
         log.info("transcription projection of a %s source not read: %s", src.kind, type(e).__name__)
         return None
+    _count_meetings(first, read)  # still held only when the deadline cut the routes' read
     if rs is None:
         return _drive_answer(src, read, route, backend)
     return _recording_answer(rs, probe, read, route, backend)
@@ -212,30 +230,34 @@ def _recording_answer(
     )
 
 
-async def _route(src: KnowledgeSource) -> tuple[Route, str]:
-    """The route the source's media goes to, read once before any listing, and the backend
-    its cost is read for: `none` when no route takes any format it transcribes, or before
-    every live replica transcribes a source's media; `unread` when the replicas or a
-    route's capabilities could not be read; `unpriced` for a remote route with no price
-    set, else `remote` or `local`. A remote route among the formats' routes decides the
-    cost."""
+async def _route(src: KnowledgeSource) -> tuple[Route, str, Routes]:
+    """The route the source's media goes to, read once before any listing, the backend
+    its cost is read for, and each format's route capabilities: `none` when no route takes
+    any format it transcribes, or before every live replica transcribes a source's media;
+    `unread` when the replicas or a route's capabilities could not be read; `unpriced` for
+    a remote route with no price set, else `remote` or `local`. A remote route among the
+    formats' routes decides the cost."""
     fleet = await instances.fleet_state_cached(media.SOURCE_MEDIA_MIGRATION)
     if fleet is None:
-        return "unread", ""
+        return "unread", "", {}
     if not fleet:
-        return "none", ""
+        return "none", "", {}
     try:
-        routes = [r for fmt, mt in _formats(src) if (r := await extractors.media_route(fmt, mt))]
+        routes = {
+            (fmt, extractors.endpoint_for(fmt, mt)): r
+            for fmt, mt in _formats(src)
+            if (r := await extractors.media_route(fmt, mt))
+        }
     except extractors.ExtractorUnavailable:
-        return "unread", ""
+        return "unread", "", {}
     if not routes:
-        return "none", ""
-    remote = next((r.backend for r in routes if r.backend != "local"), None)
+        return "none", "", {}
+    remote = next((r.backend for r in routes.values() if r.backend != "local"), None)
     if remote is None:
-        return "local", "local"
+        return "local", "local", routes
     if settings.knowledge_stt_price_per_minute_usd is None:
-        return "unpriced", remote
-    return "remote", remote
+        return "unpriced", remote, routes
+    return "remote", remote, routes
 
 
 def _formats(src: KnowledgeSource) -> list[tuple[str, str]]:
@@ -367,7 +389,8 @@ def _count_files(
         millis = _whole(meta.get("durationMillis")) if isinstance(meta, Mapping) else None
         seconds = None if millis is None else millis / 1000
         size = source_sync.listed_size(f)
-        if not _transcribable(seconds, size):
+        mime = str(f.get("mimeType") or "")
+        if not _transcribable(seconds, size, read.max_seconds(media_kind_of(mime), mime)):
             continue
         if seconds is not None:
             read.add(seconds)
@@ -428,7 +451,8 @@ def _count_meetings(meetings: Iterable[Mapping[str, Any]], read: _Read) -> None:
             return
         minutes = _whole(m.get("duration"))
         seconds = minutes * 60.0 if minutes else None
-        if not _transcribable(seconds, files[0].size):
+        fmt, media_type = recording.MEDIA_FILE_TYPES[files[0].file_type]
+        if not _transcribable(seconds, files[0].size, read.max_seconds(fmt, media_type)):
             continue
         if seconds is not None:
             read.add(seconds)
@@ -436,13 +460,13 @@ def _count_meetings(meetings: Iterable[Mapping[str, Any]], read: _Read) -> None:
             _count_by_size(files[0].size, read)
 
 
-def _transcribable(seconds: float | None, size: int | None) -> bool:
+def _transcribable(seconds: float | None, size: int | None, max_seconds: int) -> bool:
     """Whether a turn hands a file of `seconds` (None: not known) and `size` bytes (None:
     not known) to a job that may transcribe it: one past knowledge_stt_max_media_bytes is
-    given up `too_large` before any job, and a job fails one past
-    knowledge_stt_max_media_seconds `too_long`."""
+    given up `too_large` before any job, and a job fails one past `max_seconds`
+    (`_Read.max_seconds`) `too_long`."""
     return (size is None or size <= settings.knowledge_stt_max_media_bytes) and (
-        seconds is None or seconds <= settings.knowledge_stt_max_media_seconds
+        seconds is None or seconds <= max_seconds
     )
 
 

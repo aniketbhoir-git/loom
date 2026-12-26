@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import io
 import json
 import shlex
 from datetime import UTC, datetime, timedelta
@@ -603,7 +604,8 @@ def test_pause_and_resume_send_the_flag_alone(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when a pause sends an item, link or include key beside `paused` (the server
-    refuses a worker source any other change), or when the two flags are accepted together."""
+    refuses a worker source any other change), when either prints a profile hint, or when
+    the two flags are accepted together."""
     sent = answer_every_call(monkeypatch, 200, {"name": "handbook", "copies": "kept"})
     assert run_source([*UPDATE, "--pause"]) == 0
     assert run_source([*UPDATE, "--resume"]) == 0
@@ -612,10 +614,12 @@ def test_pause_and_resume_send_the_flag_alone(
         {**call, "name": "handbook", "paused": True},
         {**call, "name": "handbook", "paused": False},
     ]
-    assert capsys.readouterr().out.splitlines() == [
+    out, err = capsys.readouterr()
+    assert out.splitlines() == [
         "handbook: paused. Stored copies are kept and are not served while it is paused.",
         "handbook: resumed. Stored copies are kept.",
     ]
+    assert err == ""
     with pytest.raises(SystemExit) as refused:
         run_source([*UPDATE, "--pause", "--resume"])
     assert refused.value.code == 2 and len(sent) == 2
@@ -3863,6 +3867,27 @@ def test_a_profile_file_is_previewed_unless_apply_is_given(
     assert sent_apply == [{**call, "name": "handbook", "profile": PROFILE}]
 
 
+def test_a_profile_file_beside_the_login_profile_signs_with_it_and_sends_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--profile-file` and `--profile`, the login profile, overwrite each other:
+    the run signs in with the named login and sends the file's profile."""
+    path = _profile_file(tmp_path)
+    sent = answer_every_call(monkeypatch, 200, {"name": "handbook", "profile": APPLIED})
+    signed: list[str | None] = []
+
+    def connect(args: argparse.Namespace) -> tuple[str, str]:
+        signed.append(args.profile)
+        return "tok", "flag"
+
+    monkeypatch.setattr(cli, "connect", connect)
+    assert run_source([*UPDATE, "--profile-file", path, "--profile", "work", "--apply"]) == 0
+    assert signed == ["work"]
+    call = {"op": "knowledge.source.update", "org": "acme", "namespace": "docs"}
+    assert sent == [{**call, "name": "handbook", "profile": PROFILE}]
+    assert capsys.readouterr().err == ""
+
+
 def test_a_preview_prints_each_items_extractor_matches_on_one_line(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -4079,6 +4104,47 @@ def test_add_sends_the_profile_and_names_the_update_when_it_was_not_stored(
         "  loom knowledge source update --server-url http://x --org acme --namespace docs "
         f"--name decks --profile-file {path} --apply",
     ]
+
+
+@pytest.mark.parametrize(("status", "code"), [(403, "FORBIDDEN"), (422, "VALIDATION_FAILED")])
+def test_add_with_a_profile_refused_prints_the_refusal_and_exits_1(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    status: int,
+    code: str,
+) -> None:
+    """Fails when a refused add with a profile exits 0, prints a profile hint, or drops
+    the refusal's line."""
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    answer_every_call(monkeypatch, status, {"detail": {"code": code, "message": "refused"}})
+    add = ["add", "--namespace", "docs", "--name", "decks", "--kind", "gdrive", "--link", LINK]
+    add += ["--org", "acme", "--credential-file", str(key)]
+    add += ["--profile-file", _profile_file(tmp_path)]
+    assert run_source(add) == 1
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err.splitlines() == [f"knowledge.source.add → HTTP {status} {code}: refused"]
+
+
+def test_add_reading_the_profile_from_stdin_names_the_update_with_a_file_placeholder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the update printed after a profile read from standard input names `-`,
+    which a replayed command would wait on with nothing to read."""
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    sent = answer_every_call(monkeypatch, 200, {"name": "decks", "ignored_args": ["profile"]})
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(PROFILE)))
+    add = ["add", "--namespace", "docs", "--name", "decks", "--kind", "gdrive", "--link", LINK]
+    add += ["--org", "acme", "--credential-file", str(key), "--profile-file", "-"]
+    assert run_source(add) == 1
+    assert sent[0]["profile"] == PROFILE
+    assert capsys.readouterr().err.splitlines()[-1] == (
+        "  loom knowledge source update --server-url http://x --org acme --namespace docs "
+        "--name decks --profile-file '<file>' --apply"
+    )
 
 
 def test_add_names_the_update_when_the_stored_source_lacks_its_profile(

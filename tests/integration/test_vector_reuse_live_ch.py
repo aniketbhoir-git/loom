@@ -44,6 +44,9 @@ PATHS = ("upsert", "bulk_add", "sync", "discussion", "worker_put", "ingest", "re
 AT_ONCE = 8
 # The statement that looks digests up (`vector_copy.vectors_by_input`), and no other.
 LOOKUP = "%AS sha, embedding AS vector%"
+# A Drive source whose admin attested its terms keeps its copies, so its writes reuse stored
+# vectors; one without is rolling and embeds again.
+ATTESTED = {"terms_attestation": {"at": "2026-11-01T00:00:00+00:00", "sha256": "0" * 64}}
 
 Docs = Sequence[tuple[str, str]]
 Send = Callable[[int], Awaitable[None]]
@@ -222,6 +225,7 @@ async def _sync(org: str, ns: str, docs: Docs, n: int, *, discussion: bool) -> N
         name="handbook-sync",
         kind="recording" if discussion else "gdrive",
         source_id=str(uuid.UUID(int=1)),
+        kind_options={} if discussion else dict(ATTESTED),
     )
 
     async def one(i: int, uri: str, text: str) -> None:
@@ -813,6 +817,7 @@ async def _registered(org: str, ns: str, mirror: str, name: str) -> Any:
         namespace=ns,
         name=name,
         kind="gdrive",
+        kind_options=dict(ATTESTED),
         source_id=str(uuid.uuid4()),
         created_at=datetime.now(UTC).replace(microsecond=0),
         items=[{"type": "file", "id": "synthetic-file"}],

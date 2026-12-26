@@ -19,7 +19,7 @@ from server.memory.domain.graph_quality import (
     entity_spelling,
     entity_spellings,
 )
-from server.memory.workers.entity_extractor import _parse_entities
+from server.memory.workers.entity_extractor import Named, _parse_entities
 
 
 @pytest.mark.parametrize(
@@ -51,10 +51,9 @@ def test_canonical_entities_fold_surface_forms_once_in_order() -> None:
 
 
 def test_the_extractor_reply_is_canonical() -> None:
-    assert _parse_entities('["API Responses", "api response", "Kafka"]') == [
-        "api response",
-        "kafka",
-    ]
+    assert _parse_entities('["API Responses", "api response", "Kafka"]') == Named(
+        ["api response", "kafka"], {}
+    )
 
 
 @pytest.mark.parametrize(

@@ -485,12 +485,14 @@ async def test_an_imported_decision_adopts_nothing(monkeypatch: pytest.MonkeyPat
     assert [(e.memory_key, e.source_class) for e in world.written] == [(ACCEPT["key"], "imported")]
 
 
-async def test_the_review_rule_is_not_read_for_a_persons_capture(
+async def test_the_review_rule_does_not_hold_a_persons_capture(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The namespace's rules are read, since a writer-proposals rule can hold a person who
+    is not its admin (`review_gate.rule_for`); the review rule alone holds no person."""
     world = _World(monkeypatch, _answer(1, decides=[(0, 0)]), review_rule=True)
     state = await world.capture(ACCEPT)
-    assert world.review_reads == 0 and state.adopted == 1
+    assert world.review_reads == 1 and state.adopted == 1
 
 
 async def test_an_assistant_restatement_of_its_idea_never_adopts(

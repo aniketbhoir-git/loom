@@ -35,7 +35,7 @@ LiteralPass = Literal["auto", "off"]
 LiteralOutcome = Literal["filter", "ran", "dropped"]
 # A registered source's name, as `sources` names it.
 SourceName = Annotated[str, Field(min_length=1, max_length=256)]
-# A registered source's kind, as `kinds` names it.
+# A registered source's kind, or a key kind a source profile declares, as `kinds` names it.
 SourceKind = Annotated[str, Field(min_length=1, max_length=256)]
 # The most `sources` or `kinds` entries a request may name: the maximum of
 # `search_sources_max`, which bounds each call at run time.

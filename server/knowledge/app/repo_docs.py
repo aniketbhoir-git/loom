@@ -308,14 +308,13 @@ async def resolve_repo_search(
     a source filter, since they belong to no source, nor one with a link filter, which is
     compiled over the base scope alone, nor one ordered by date: ranked by relevance and
     past its cursor, they would break its order and come back on every page."""
-    from server.knowledge.app.knowledge_search import resolve_search
+    from server.knowledge.app.knowledge_search import link_filtered, resolve_search
 
     input = input.model_copy(deep=True)
     base = await resolve_search(input, scope=scope)
     extra, dropped = None, False
     deadline = asyncio.get_running_loop().time() + settings.knowledge_repo_docs_timeout_s
-    linked = input.linked_to is not None or input.not_linked is not None
-    joins = not (input.sources or input.kinds or linked) and input.order != "recent"
+    joins = not (input.sources or input.kinds or link_filtered(input)) and input.order != "recent"
     if repo_namespace and input.query.strip() and joins:
         try:
             async with asyncio.timeout_at(deadline):

@@ -103,13 +103,16 @@ async def add_meeting(
     start: datetime = MEETING_START,
     title: str = MEETING_TITLE,
     said: Sequence[tuple[str, str]] = (),
+    meeting: str = "",
 ) -> str:
     """Write the meeting's transcript as a recording source's sync pass writes it, with
     its turn map, recording link, `topic` and the `participants` its store listed, held
     at `start` under `title`; its address. `said`: (speaker, words) of each turn from
-    12:34 on, four seconds each; Ben's outcome and Ana's reply when empty. The source is
-    registered with its `recording_links` switch on, which a pass that stores the link
-    needs, and which reads need to serve it (`discussion_hits.links_allowed`)."""
+    12:34 on, four seconds each; Ben's outcome and Ana's reply when empty. `meeting`: the
+    id of a meeting written before, whose recording a later pass, at a later `start`,
+    writes again as a new revision; a new meeting when empty. The source is registered
+    with its `recording_links` switch on, which a pass that stores the link needs, and
+    which reads need to serve it (`discussion_hits.links_allowed`)."""
     from server.knowledge.app import discussion_writes
     from server.knowledge.app.source_sync_recording import listing_meta
     from server.knowledge.domain.discussion import DiscussionItem
@@ -119,7 +122,7 @@ async def add_meeting(
     from server.knowledge.store import source_controls, sources
     from server.memory.domain.provenance import pipeline_actor
 
-    meeting = uuid.uuid4().hex[:10]
+    meeting = meeting or uuid.uuid4().hex[:10]
     f = {
         "id": f"rec-{meeting}",
         "name": title,

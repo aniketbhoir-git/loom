@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 from clickhouse_connect.driver.binding import format_bind_value
 
-from server.core import backup_points, datetimes, patch_parts, replicas
+from server.core import backup_groups, backup_points, datetimes, patch_parts, replicas
 from server.core.errors import BackendTimeoutError
 from server.core.patch_parts import Mutation
 from server.core.retention_stamps import EPOCH, STATEMENT_BYTES
@@ -313,7 +313,8 @@ async def test_a_restore_resets_each_ledger_entry_written_after_its_group_point(
         "memory": NOW,
         "content": NOW + timedelta(hours=1),
     }
-    await retention_state.reset_after_restore(ch, cuts)
+    restore = backup_groups.Restore(dict.fromkeys(backup_groups.GROUPS, backup_groups.LAYOUT))
+    await retention_state.reset_after_restore(ch, cuts, restore)
     reset = {"loom.audit_log", "loom.read_receipts", "loom.documents"}
 
     rows = await ch.query_all(
@@ -431,6 +432,7 @@ class _World:
         self.mutations: dict[str, dict[str, Any]] = {}
         self.killed: list[str] = []
         self.backups: set[str] = set()  # the table groups a backup runs of
+        self.holding: tuple[str, ...] = ("content",)  # the groups whose backups hold the table
         self.pending: list[Mutation] = []  # the table's unfinished mutations
         self.pending_reads = 0
         self.recalculated: set[str] = set()
@@ -475,7 +477,7 @@ class _World:
         return self.limit
 
     async def backup_running(self, group: str, *, ch: Any = None) -> bool:
-        assert group == "content"  # the group of TABLE
+        assert group in self.holding
         return group in self.backups
 
     async def cluster(self, ch: Any) -> str:
@@ -609,6 +611,33 @@ async def test_a_run_sends_no_lightweight_update_while_a_backup_of_its_group_run
     # A backup of another group copies none of this table's parts.
     world.backups = {"governance", "memory"}
     assert await run(None, TABLE, [_statement("a")], COLUMNS, NOW) == {"restamped": 1}
+    assert world.updates == [None]
+
+
+LABELS = "loom.namespace_label_settings"  # a declared move (`backup_groups.MOVES`)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("running", backup_groups.groups_holding(LABELS))
+async def test_a_run_on_a_moved_table_pauses_while_a_backup_of_any_group_holding_it_runs(
+    monkeypatch: pytest.MonkeyPatch, running: str
+) -> None:
+    """A moved table is in the backups of each group holding it: a patch written while any
+    of them runs makes that backup take the table again."""
+    holding = backup_groups.groups_holding(LABELS)
+    assert len(holding) == 2
+    world = _World(monkeypatch)
+    world.holding = holding
+    world.backups = {running}
+    run = worker._run_lightweight
+    assert await run(None, LABELS, [_statement("a")], COLUMNS, NOW) == {
+        "restamped": 0,
+        "paused_for_backup": 1,
+    }
+    assert world.updates == [] and world.ledger == {}
+    # A backup of a group that does not hold it copies none of its parts.
+    world.backups = set(backup_groups.GROUPS) - set(holding)
+    assert await run(None, LABELS, [_statement("a")], COLUMNS, NOW) == {"restamped": 1}
     assert world.updates == [None]
 
 

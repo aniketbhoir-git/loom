@@ -114,6 +114,7 @@ KEEP_EMPTY: frozenset[str] = frozenset(
     {
         "results",
         "definitions",
+        "declarations",
         "candidates",
         "hits",
         "matches",
@@ -883,8 +884,8 @@ def lean_knowledge_hits(
 ) -> None:
     """Trim loom_search's knowledge hits in place. A hit is trimmed by `lean_document_hit`
     (`reads_by_address` false keeps its default `next`), its `_meta` among what it leaves
-    out; an `explained` call's hit keeps its evidence and label fields and leaves out its
-    `_meta` alone, whose label the tool result's `_meta` carries (`result_labels`). A hit
+    out; an `explained` call's hit leaves out its `_meta` but none of its evidence or label
+    fields, and the tool result's `_meta` carries its label (`result_labels`). A hit
     keeps its namespace unless that is `home_ns` and the hit keeps a `next`. A label
     every hit carries is stated once on the section (`factor_label`)."""
     if not isinstance(section, dict):

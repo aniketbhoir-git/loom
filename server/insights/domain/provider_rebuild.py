@@ -49,9 +49,18 @@ EMBEDDING_SURFACES = (
     EmbeddingSurface("code_answers", "question_embedding", "reembed"),
     EmbeddingSurface("code_chunks", "embedding", "reembed"),
     EmbeddingSurface("code_chunks_prefix", "embedding", "derive_prefix"),
+    # The code class's graph table and its staging table, as `chunk_vectors`: copies of
+    # the code tables' vectors, emptied and declared for the new width at publication.
+    EmbeddingSurface("code_hnsw", "embedding", "derive_index"),
+    EmbeddingSurface("code_hnsw_staging", "embedding", "derive_index"),
     EmbeddingSurface("code_summaries", "embedding", "reembed"),
     EmbeddingSurface("conversation_embeddings", "embedding", "reembed"),
+    # The other classes' graph and staging tables, as the code class's.
+    EmbeddingSurface("conversations_hnsw", "embedding", "derive_index"),
+    EmbeddingSurface("conversations_hnsw_staging", "embedding", "derive_index"),
     EmbeddingSurface("embedding_cache", "embedding", "invalidate_cache"),
+    EmbeddingSurface("entities_hnsw", "embedding", "derive_index"),
+    EmbeddingSurface("entities_hnsw_staging", "embedding", "derive_index"),
     EmbeddingSurface("entity_summaries", "summary_embedding", "reembed"),
     EmbeddingSurface("entity_vectors", "entity_embedding", "reembed"),
     # Events are immutable observations of past calls, not the live index, and no writer
@@ -66,9 +75,13 @@ EMBEDDING_SURFACES = (
     # The index table for memory search vectors, as `chunk_vectors` is for chunks.
     EmbeddingSurface("memory_vectors", "embedding", "derive_index"),
     EmbeddingSurface("memory_vectors_staging", "embedding", "derive_index"),
+    EmbeddingSurface("other_hnsw", "embedding", "derive_index"),
+    EmbeddingSurface("other_hnsw_staging", "embedding", "derive_index"),
     EmbeddingSurface("qa_item_embeddings", "embedding", "reembed"),
     EmbeddingSurface("query_nodes", "embedding", "reembed"),
     EmbeddingSurface("session_summaries", "summary_embedding", "reembed"),
+    EmbeddingSurface("tracker_hnsw", "embedding", "derive_index"),
+    EmbeddingSurface("tracker_hnsw_staging", "embedding", "derive_index"),
     # The centroids of the clustered coded copies, trained in the old model's space and
     # worthless in the new one: its twin is published empty, and each scope trains again.
     EmbeddingSurface("vector_centroids", "centroid", "invalidate_cache"),

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
@@ -47,6 +47,9 @@ import { MORE_SHOWN, useShowMore } from "../../lib/useShowMore";
 import { ReportDrawer, revisionWords } from "./ReportDrawer";
 import { ReportsByRevision } from "./ReportsByRevision";
 
+// The Answers view's code loads when an admin first opens it.
+const AnswerLabels = lazy(() => import("./AnswerLabels").then((m) => ({ default: m.AnswerLabels })));
+
 /** The most reports one read lists, which is the most the server answers. */
 const LISTED = 200;
 
@@ -70,11 +73,16 @@ const ROWS = { key: (r: ReportRow) => r.report_id, rows: openButtonRows };
 const NOBODY = <span className="text-text-muted">—</span>;
 const UPGRADE = "This filter is not available until the upgrade finishes";
 
-type View = "list" | "revision";
+type View = "list" | "revision" | "answers";
 const VIEWS: { label: string; value: View }[] = [
   { label: "List", value: "list" },
   { label: "By revision", value: "revision" },
 ];
+
+/** The Answers view's name, with the answer reports that wait when any do. */
+export function answersLabel(waiting: number | null): string {
+  return waiting ? `Answers (${waiting} waiting)` : "Answers";
+}
 
 /** The revision a row of the By revision view opened: its kind, key and version are sent
  *  with the filters in force, the version as the decimal text the server served. */
@@ -96,8 +104,14 @@ function openedBy(row: ReportTarget): Opened | null {
   return { kind: row.target_kind, key, version, label: said ? `${key}, ${said}` : key };
 }
 
-/** What the address names: the report that is open and the item whose reports are listed. */
-const readAddress = () => ({ report: urlParam("report"), key: urlParam("key") });
+/** What the address names: the report that is open, the item whose reports are listed, and
+ *  the Answers view with the answer it is filtered to. */
+const readAddress = () => ({
+  report: urlParam("report"),
+  key: urlParam("key"),
+  answers: urlParam("reports_view") === "answers",
+  answerRun: urlParam("answer_run"),
+});
 
 /**
  * Reports: the problem reports filed about the namespace's knowledge, as the server lists
@@ -117,8 +131,15 @@ const readAddress = () => ({ report: urlParam("report"), key: urlParam("key") })
  * (`ReportsByRevision`), under the same filters. A row of it opens the list filtered to
  * that row's kind, key and revision. The view chosen and the revision opened last as long
  * as the panel: a reload opens the list.
+ *
+ * "Answers", offered to an administrator, lists the namespace's labelled assistant answers
+ * and the answer reports that wait (`AnswerLabels`). It is the address's
+ * (`reports_view=answers`, with `answer_run` for one answer), so a link reaches a panel
+ * that is already open, and a link to a report or an item's reports shows the list.
+ * `startView` opens it as the panel opens, as the Review queue does when only answer
+ * reports wait.
  */
-export function ReportsPanel() {
+export function ReportsPanel({ startView }: { startView?: "answers" } = {}) {
   const identity = useIdentity();
   const inspectedMemoryKey = useStore((s) => s.inspectedMemoryKey);
   const whoami = useStore((s) => s.whoami);
@@ -144,7 +165,17 @@ export function ReportsPanel() {
   useEffect(() => {
     if (urlParam("filed") !== null) setViewParam("filed", null);
   }, []);
-  const [view, setView] = useState<View>("list");
+  const [view, setView] = useState<View>(() => (readAddress().answers || startView === "answers" ? "answers" : "list"));
+  // `startView` opens Answers while the Review queue's first count asks for it; once it
+  // asks no more, the list shows again, unless the address names Answers.
+  useEffect(() => {
+    if (startView === "answers") setView("answers");
+    else if (!readAddress().answers) setView((v) => (v === "answers" ? "list" : v));
+  }, [startView]);
+  // Answers shows only to an administrator: before the role is known, and below it, the list.
+  const onScreen: View = view === "answers" && !administers ? "list" : view;
+  const reviewWork = useStore((s) => s.reviewWork[`${identity.org}/${identity.namespace}`]);
+  const waiting = typeof reviewWork === "object" ? (reviewWork.counts.answer_report?.n ?? null) : null;
   // Read the revision counts again on each visit and after filing a report.
   const [folds, setFolds] = useState(0);
   const [opened, setOpened] = useState<Opened | null>(null);
@@ -183,6 +214,9 @@ export function ReportsPanel() {
       setAddress(next);
       // The opened revision is one item's: an address that names another drops it.
       if (next.key !== null) setOpened((o) => (o !== null && o.key !== next.key ? null : o));
+      // A link to Answers shows it; a link to a report or an item's reports shows the list.
+      if (next.answers) setView("answers");
+      else if (next.key !== null || next.report !== null) setView((v) => (v === "answers" ? "list" : v));
     };
     sync();
     window.addEventListener("popstate", sync);
@@ -197,8 +231,8 @@ export function ReportsPanel() {
         setList(null);
         return;
       }
-      // The fold is on screen in the rows' place and reads for itself.
-      if (view === "revision") return;
+      // The fold and the answers are on screen in the rows' place and read for themselves.
+      if (onScreen !== "list") return;
       listReports(scope, {
         states,
         kinds,
@@ -241,7 +275,7 @@ export function ReportsPanel() {
           setAnswered(asked);
         });
     },
-    [identity.org, identity.namespace, asked, listReason, view],
+    [identity.org, identity.namespace, asked, listReason, onScreen],
   );
 
   const reports = list?.reports ?? NONE;
@@ -250,7 +284,7 @@ export function ReportsPanel() {
   // memory drawer over them owns the keys while it is open. A report that was not found
   // opens no dialog.
   const nav = useRowNav({
-    enabled: view === "list" && !inspectedMemoryKey && (address.report === null || missing) && shown.length > 0,
+    enabled: onScreen === "list" && !inspectedMemoryKey && (address.report === null || missing) && shown.length > 0,
   });
 
   if (listReason) return <p className="m-0 text-sm text-text-muted">{listReason}</p>;
@@ -290,14 +324,24 @@ export function ReportsPanel() {
       dropKey();
     });
   // Choosing "By revision", also again, reads the whole fold: the opened revision goes.
+  // Answers is written to the address; the other two drop it and its answer.
   const choose = (next: View) =>
     filter(() => {
       setView(next);
+      setViewParam("reports_view", next === "answers" ? "answers" : null);
+      if (next !== "answers") {
+        setViewParam("answer_run", null);
+        setAddress((a) => ({ ...a, answers: false, answerRun: null }));
+      }
       if (next === "revision") {
         setOpened(null);
         setFolds((n) => n + 1);
       }
     });
+  const dropAnswerRun = () => {
+    setViewParam("answer_run", null);
+    setAddress((a) => ({ ...a, answerRun: null }));
+  };
   const openRevision = (row: ReportTarget) => {
     const next = openedBy(row);
     if (next === null) return;
@@ -339,76 +383,80 @@ export function ReportsPanel() {
           <span className="shrink-0">
             <ButtonGroup
               aria-label="Reports view"
-              options={VIEWS}
-              selected={view}
-              onClick={(value) => choose(value === "revision" ? "revision" : "list")}
+              options={administers ? [...VIEWS, { label: answersLabel(waiting), value: "answers" }] : VIEWS}
+              selected={onScreen}
+              onClick={(value) => choose(value === "revision" || value === "answers" ? value : "list")}
             />
           </span>
-          {/* biome-ignore lint/a11y/useSemanticElements: a fieldset draws a frame the filter row has none of */}
-          <span role="group" aria-label="State" className="flex shrink-0 items-center gap-2">
-            {STATES.map((state) => (
-              <Chip
-                key={state}
-                label={stateLabel(state)}
-                selected={states.includes(state)}
-                onClick={() => filter(() => setStates(toggle(state)))}
-              />
-            ))}
-          </span>
-          {/* biome-ignore lint/a11y/useSemanticElements: a fieldset draws a frame the filter row has none of */}
-          <span role="group" aria-label="Kind" className="flex shrink-0 items-center gap-2">
-            {KINDS.map((kind) => (
-              <Chip
-                key={kind}
-                label={kindLabel(kind)}
-                selected={kinds.includes(kind)}
-                onClick={() => filter(() => setKinds(toggle(kind)))}
-              />
-            ))}
-          </span>
-          {administers && (
-            <Chip
-              label="Assigned to me"
-              selected={mine}
-              onClick={() => filter(() => setMine((v) => !v))}
-              className="shrink-0"
-            />
-          )}
-          {administers && (
-            <Chip
-              label={FILED_BY_ME}
-              selected={filed}
-              onClick={() => filter(() => setFiled((v) => !v))}
-              className="shrink-0"
-            />
-          )}
-          {address.key !== null && (
-            <span className="flex max-w-80 shrink-0">
-              <Chip
-                label={address.key}
-                mono
-                onRemove={() => {
-                  filter(dropKey);
-                  // The button pressed leaves with its chip.
-                  focusViewHeading();
-                }}
-                removeLabel="Remove the item filter"
-              />
-            </span>
-          )}
-          {opened !== null && (
-            <span className="flex max-w-80 shrink-0">
-              <Chip
-                label={opened.label}
-                mono
-                onRemove={() => {
-                  filter(() => setOpened(null));
-                  // The button pressed leaves with its chip.
-                  focusViewHeading();
-                }}
-                removeLabel="Remove the revision filter"
-              />
-            </span>
+          {onScreen !== "answers" && (
+            <>
+              {/* biome-ignore lint/a11y/useSemanticElements: a fieldset draws a frame the filter row has none of */}
+              <span role="group" aria-label="State" className="flex shrink-0 items-center gap-2">
+                {STATES.map((state) => (
+                  <Chip
+                    key={state}
+                    label={stateLabel(state)}
+                    selected={states.includes(state)}
+                    onClick={() => filter(() => setStates(toggle(state)))}
+                  />
+                ))}
+              </span>
+              {/* biome-ignore lint/a11y/useSemanticElements: a fieldset draws a frame the filter row has none of */}
+              <span role="group" aria-label="Kind" className="flex shrink-0 items-center gap-2">
+                {KINDS.map((kind) => (
+                  <Chip
+                    key={kind}
+                    label={kindLabel(kind)}
+                    selected={kinds.includes(kind)}
+                    onClick={() => filter(() => setKinds(toggle(kind)))}
+                  />
+                ))}
+              </span>
+              {administers && (
+                <Chip
+                  label="Assigned to me"
+                  selected={mine}
+                  onClick={() => filter(() => setMine((v) => !v))}
+                  className="shrink-0"
+                />
+              )}
+              {administers && (
+                <Chip
+                  label={FILED_BY_ME}
+                  selected={filed}
+                  onClick={() => filter(() => setFiled((v) => !v))}
+                  className="shrink-0"
+                />
+              )}
+              {address.key !== null && (
+                <span className="flex max-w-80 shrink-0">
+                  <Chip
+                    label={address.key}
+                    mono
+                    onRemove={() => {
+                      filter(dropKey);
+                      // The button pressed leaves with its chip.
+                      focusViewHeading();
+                    }}
+                    removeLabel="Remove the item filter"
+                  />
+                </span>
+              )}
+              {opened !== null && (
+                <span className="flex max-w-80 shrink-0">
+                  <Chip
+                    label={opened.label}
+                    mono
+                    onRemove={() => {
+                      filter(() => setOpened(null));
+                      // The button pressed leaves with its chip.
+                      focusViewHeading();
+                    }}
+                    removeLabel="Remove the revision filter"
+                  />
+                </span>
+              )}
+            </>
           )}
           {/* Mounted empty, so the line is announced when the chip goes off. */}
           <span role="status" className="shrink-0 whitespace-nowrap text-xs text-text-muted">
@@ -416,7 +464,17 @@ export function ReportsPanel() {
           </span>
         </div>
       </ListToolbar>
-      {view === "revision" ? (
+      {onScreen === "answers" ? (
+        <Suspense fallback={<TableSkeleton label="Loading answer labels" />}>
+          <AnswerLabels
+            org={identity.org}
+            namespace={identity.namespace}
+            run={address.answerRun}
+            waiting={waiting}
+            onDropRun={dropAnswerRun}
+          />
+        </Suspense>
+      ) : onScreen === "revision" ? (
         <ReportsByRevision
           org={identity.org}
           namespace={identity.namespace}

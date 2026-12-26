@@ -137,14 +137,18 @@ def test_extractor_json_parser_tolerant() -> None:
     extras — return a clean lowercased deduped list."""
     from server.memory.workers.entity_extractor import _parse_entities
 
-    assert _parse_entities('["Alice", "Bob", "alice"]') == ["alice", "bob"]
-    assert _parse_entities('Here are the entities: ["X", "Y"]') == ["x", "y"]
-    assert _parse_entities('```json\n["a","b"]\n```') == ["a", "b"]
+    def names(text: str) -> list[str] | None:
+        named = _parse_entities(text)
+        return None if named is None else named.names
+
+    assert names('["Alice", "Bob", "alice"]') == ["alice", "bob"]
+    assert names('Here are the entities: ["X", "Y"]') == ["x", "y"]
+    assert names('```json\n["a","b"]\n```') == ["a", "b"]
     # A reply with no JSON array is a PARSE FAILURE (None), not "no entities":
     # writing the `_none_` sentinel on it would remove the row from the
     # rescan forever on the strength of a garbled reply.
-    assert _parse_entities("garbage with no array") is None
-    assert _parse_entities("[]") == []
+    assert names("garbage with no array") is None
+    assert names("[]") == []
     # Cap at 8
     big = "[" + ",".join(f'"v{i}"' for i in range(20)) + "]"
-    assert len(_parse_entities(big)) == 8
+    assert len(names(big) or []) == 8

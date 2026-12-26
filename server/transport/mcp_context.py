@@ -15,13 +15,12 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from server.operations.base import Operation
+from server.operations.base import Operation, nested_unmarked
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import _MCP_CONTEXT_OPS, CONTEXT_TOOLSET, toolset_parts
 from server.transport.mcp_descriptions import CONTEXT_FIELD_DESCRIPTIONS
 from server.transport.mcp_op import LOOM_OP_TOOL_NAME
 from server.transport.mcp_schemas import (
-    _nested_unmarked,
     _without_unused_defs,
     shaped_input_schema,
     strip_model_docstring,
@@ -212,7 +211,7 @@ def context_input_schema(op: Operation) -> dict[str, Any]:
     schema: dict[str, Any] = {"type": "object", "properties": listed}
     if required := [name for name in full.get("required", ()) if name in listed]:
         schema["required"] = required
-    if defs := _nested_unmarked(full).get("$defs"):
+    if defs := nested_unmarked(full).get("$defs"):
         schema["$defs"] = {name: strip_model_docstring(body) for name, body in defs.items()}
     for option, hidden in CONTEXT_HIDDEN_ITEM_FIELDS.get(tool, {}).items():
         _hide_item_fields(schema, option, hidden)

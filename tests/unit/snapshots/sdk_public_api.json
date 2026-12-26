@@ -368,6 +368,10 @@
               "body",
               "options"
             ],
+            "feedback_close": [
+              "body",
+              "options"
+            ],
             "feedback_list": [
               "body",
               "options"
@@ -810,6 +814,23 @@
           "class": "ConsolidationsOps",
           "methods": {
             "list": [
+              "body",
+              "options"
+            ]
+          }
+        },
+        "content": {
+          "class": "ContentOps",
+          "methods": {
+            "screen": [
+              "body",
+              "options"
+            ],
+            "screen_terms_list": [
+              "body",
+              "options"
+            ],
+            "screen_terms_set": [
               "body",
               "options"
             ]
@@ -1707,6 +1728,10 @@
               "body",
               "options"
             ],
+            "suites_decision_label": [
+              "body",
+              "options"
+            ],
             "suites_decision_sample": [
               "body",
               "options"
@@ -2277,6 +2302,10 @@
         "namespace": {
           "class": "NamespaceOps",
           "methods": {
+            "apply_ontology": [
+              "body",
+              "options"
+            ],
             "audit": [
               "body",
               "options"
@@ -2362,6 +2391,10 @@
               "options"
             ],
             "ontology_verbs": [
+              "body",
+              "options"
+            ],
+            "plan_ontology": [
               "body",
               "options"
             ],
@@ -3236,6 +3269,11 @@
           "symbol_id",
           "top_k"
         ],
+        "file_catalog": [
+          "namespace",
+          "path_prefix",
+          "extension"
+        ],
         "file_selection": [
           "query",
           "namespace"
@@ -3244,7 +3282,8 @@
           "glob",
           "stem",
           "path_prefix",
-          "limit"
+          "limit",
+          "include_declarations"
         ],
         "first_build": [
           "sha",
@@ -3380,6 +3419,7 @@
           "include_body",
           "source_mode",
           "include_history",
+          "include_relationships",
           "include_examples",
           "example_context_lines",
           "include_lessons",

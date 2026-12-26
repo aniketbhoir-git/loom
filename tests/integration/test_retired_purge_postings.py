@@ -98,7 +98,8 @@ async def test_search_after_a_purge_returns_a_full_page(
         await _complete(ch, org, model)
 
         q = await _query(ch, org, model, ["zebra"], vector=_vector(0.3), top_k=TOP_K)
-        expected = await lexical_reference.page(q, ch=ch)
+        # The writes stored each chunk's vector in its copy row alone.
+        expected = await lexical_reference.page(q, ch=ch, from_copy=True)
         assert len(expected) == TOP_K
         assert all(h.content.startswith("zebra second") for h in expected)
 

@@ -479,8 +479,10 @@ export function issueShaped(query) {
 }
 
 /** Whether a prompt's lookup (`codeLookup`) asks for the listwise pick: a search
- *  whose query reads as a bug report. It reads the prompt alone, so the hook
- *  knows the prompt's bound before it looks the repository up. */
+ *  not marked `compact` whose query reads as a bug report. It reads the lookup
+ *  alone, so the hook knows the prompt's bound before it looks the repository
+ *  up. The pointer hook marks every lookup under LOOM_PROMPT_PLAN=compact, so
+ *  none asks for the pick there. */
 export const pickAsked = (lookup, token) =>
   !lookup?.compact && lookup?.op === "code.search" && issueShaped(promptQuery(lookup.prompt, token));
 

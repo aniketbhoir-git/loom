@@ -105,7 +105,7 @@ async def test_a_failed_read_declares_no_cardinality_and_is_read_again(
     assert await onto.load_relation_cardinality("o", "down") == {}
     assert ch.reads == ["down", "down"]
     with pytest.raises(RuntimeError):
-        await onto.load_ontology("o", "down")
+        await onto.load_snapshot("o", "down")
 
 
 async def test_past_its_cap_the_least_recent_namespaces_cardinality_reads_again(

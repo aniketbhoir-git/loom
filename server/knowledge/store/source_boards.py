@@ -8,7 +8,8 @@ lease once it retired the row, so a turn still running then writes none of it ba
 state names the source that wrote it by id, and a source added again under the name
 reads none of the removed one's, such as a state a failed `forget` left. A state a later
 build wrote, of a version past VERSION, is read empty and stamped with its version
-(`written_later`), and the sync leaves it and its boards to that build.
+(`written_later`), and the sync leaves it and its boards to that build: rolled back from
+it, such a source's boards are neither listed nor retracted until that build serves again.
 """
 
 from __future__ import annotations
@@ -21,6 +22,10 @@ from server.core.versions import next_version
 
 TABLE = "loom.code_index_state"
 PREFIX = "knowledge_source_boards:"
+# A build that raises VERSION stops this build's board step for each source whose state it
+# wrote. Rolled back to this build, a board deselected on such a source keeps its
+# `member_of` links until the raising build serves again: a raise keeps the state readable
+# here or accepts that freeze.
 VERSION = 1
 
 

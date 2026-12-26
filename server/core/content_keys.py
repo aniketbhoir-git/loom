@@ -28,9 +28,10 @@ import logging
 import math
 import time
 from collections.abc import Iterable, Sequence
+from dataclasses import replace
 from typing import Any
 
-from server.core import pg
+from server.core import hourly_partitions, pg
 from server.core.ch import query_tag
 from server.core.seal import SEALED, WRAP_MODE, KeyRef, SealedTable, wrap_key_sql
 
@@ -359,9 +360,23 @@ WHERE c.relkind = 'r'
 """
 
 
+async def _with_left_out(conn: Any, tables: Sequence[SealedTable]) -> list[SealedTable]:
+    """`tables`, each hourly one followed by its partitions left out of it, detached or
+    with their detach pending (`SealedTable.hourly`)."""
+    out: list[SealedTable] = []
+    for t in tables:
+        out.append(t)
+        if t.hourly:
+            found = await hourly_partitions.existing(t.table, conn)
+            left_out = sorted(found.tables - found.attached)
+            out += [replace(t, table=n, hourly=False) for n in left_out]
+    return out
+
+
 async def seal_at_boot(tables: Sequence[SealedTable]) -> int:
     """Under the Postgres authority, seal the rows of `tables` stored plain unless an
-    earlier boot did; the rows sealed."""
+    earlier boot did, and those of the partitions left out of an hourly one; the rows
+    sealed."""
     if not pg.enabled():
         return 0
     with query_tag("boot.content_seal"):
@@ -377,6 +392,7 @@ async def seal_at_boot(tables: Sequence[SealedTable]) -> int:
                 await asyncio.sleep(1)
             if await conn.fetchval(SEALED_MARK):
                 return 0
+            tables = await _with_left_out(conn, tables)
             names = [f"loom.{t.table}" for t in tables]
             sealed = 0
             if not await conn.fetchval(_NO_PAGES, names):

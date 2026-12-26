@@ -216,8 +216,8 @@ tokens grow with the square of its rounds of reads. Size the bounds for the answ
 expect from what one request holds:
 
 - P, the prefix: the instructions and corpus block (about 7 KB), the tool definitions
-  (about 25 KB with SQL and facet counting offered), the catalogue and the guide, within
-  `LOOM_ASSISTANT_CATALOG_CHARS` and `LOOM_ASSISTANT_GUIDE_CHARS`. About 53 KB of ASCII
+  (about 26 KB with SQL and facet counting offered), the catalogue and the guide, within
+  `LOOM_ASSISTANT_CATALOG_CHARS` and `LOOM_ASSISTANT_GUIDE_CHARS`. About 54 KB of ASCII
   text at the defaults.
 - H, the caller's thread, at most `LOOM_ASSISTANT_HISTORY_SHARE` (0.3) of the context
   bound; older messages past it are left out and counted in `history_used`.
@@ -239,11 +239,11 @@ The token check counts the next request by its bytes, a bound on its tokens, and
 turn's reservation is its request's bytes at the price's cache-write rate plus a whole
 output. For example, a thread of 30 messages of 1,650 characters (about 50 KB, under the
 history share, 0.3 × 260,000 = 78,000 bytes), a short catalogue and no guide (P about
-33 KB), and five rounds of two 10 KB reads after the planned search: the last of six
-requests is about 198 KB, 10 KB under 0.8 × 260,000. By that turn the answer has used
-about 171,000 tokens, and its check adds the request's 198,000 bytes and 8,192 output
-tokens: about 378,000, under 0.8 × 600,000. A thread of 30 messages of 2,500 characters
-(75 KB) puts the last request at about 224 KB, past 0.8 × 260,000, so that answer is
+34 KB), and five rounds of two 10 KB reads after the planned search: the last of six
+requests is about 200 KB, 8 KB under 0.8 × 260,000. By that turn the answer has used
+about 173,000 tokens, and its check adds the request's 200,000 bytes and 8,192 output
+tokens: about 381,000, under 0.8 × 600,000. A thread of 30 messages of 2,500 characters
+(75 KB) puts the last request at about 225 KB, past 0.8 × 260,000, so that answer is
 asked to wrap up; a context bound of 285,000 holds it. At the defaults the same answer
 reads one round: its thread is cut to 30,000 bytes, the history share of a 100,000-byte
 context bound, and its second turn passes the token share and then the token bound,

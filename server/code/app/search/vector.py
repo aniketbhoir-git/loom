@@ -89,6 +89,7 @@ async def _vector_leg_rows(
     embedder: Any,
     vec_embedder: Any,
     run_vector: bool,
+    locations_only: bool = False,
     shortlist_n: int,
     path_prefix: str,
     scope: SearchScope | None,
@@ -150,6 +151,7 @@ async def _vector_leg_rows(
                         path_prefix=path_prefix,
                         pool=_POOL,
                         scope=scope,
+                        locations_only=locations_only,
                     )
             else:
                 rows = await repo.vector_search_chunks(
@@ -162,6 +164,7 @@ async def _vector_leg_rows(
                     path_prefix=path_prefix,
                     pool=_POOL,
                     scope=scope,
+                    locations_only=locations_only,
                 )
         except ModelEndpointInsecure as e:
             # held unsent (logged where held): lexical-only, as for a failed leg

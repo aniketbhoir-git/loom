@@ -7,6 +7,7 @@ subset. So the rules are pinned here rather than checked by eye.
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 import pytest
@@ -20,10 +21,14 @@ class _FakeCtx:
 
 
 class _FakeSpan:
-    def __init__(self, name: str, trace_id: int = 1, parent: Any = "p") -> None:
+    def __init__(
+        self, name: str, trace_id: int = 1, parent: Any = "p", operation: str = "memory.search"
+    ) -> None:
         self.name = name
         self.parent = parent
         self._ctx = _FakeCtx(trace_id)
+        # What the processor stamps at start from the request's identity.
+        self.attributes: dict[str, Any] = {"loom.operation": operation} if operation else {}
 
     def get_span_context(self) -> _FakeCtx:
         return self._ctx
@@ -69,9 +74,7 @@ def _proc(monkeypatch: pytest.MonkeyPatch, **overrides: Any) -> Any:
     for k, v in defaults.items():
         monkeypatch.setattr(otel_langfuse.settings, k, v, raising=False)
     inner = _RecordingInner()
-    return otel_langfuse._langfuse_processor_class()(
-        inner, otel_langfuse._LangfuseSpanFilter()
-    ), inner
+    return otel_langfuse._LangfuseSpanProcessor(inner, otel_langfuse._LangfuseSpanFilter()), inner
 
 
 def test_infrastructure_spans_are_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -98,6 +101,57 @@ def test_root_embeddings_are_dropped_but_request_ones_are_kept(
     assert inner.ended == ["embed.provider"]
     assert proc.dropped == 1
     assert proc.forwarded == 1
+
+
+def test_background_roots_are_dropped_but_their_children_are_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One unit of process background work is a root like a worker pass, with no
+    generation of its own; the generations it makes still arrive."""
+    proc, inner = _proc(monkeypatch)
+    root = _FakeSpan("background.retrieval-judge", parent=None)
+    child = _FakeSpan("background.retrieval-judge", parent="root")
+    for span in (root, child):
+        span.attributes = {"loom.root": "background"}
+    proc.on_end(root)
+    proc.on_end(child)
+    assert inner.ended == ["background.retrieval-judge"]
+    assert proc.dropped == 1
+
+
+def test_a_background_probes_embeddings_are_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A probe in process background work binds no identity: its embeddings, under a root
+    Langfuse never sees, would arrive in a trace with no name and no tenant. A generation
+    whose unit set its own identity (a judge's) still arrives."""
+    proc, inner = _proc(monkeypatch)
+    root = _FakeSpan("background.provider_probe", parent=None, operation="")
+    root.attributes["loom.root"] = "background"
+    spans = [
+        _FakeSpan("embed.compute", parent="root", operation=""),
+        _FakeSpan("embed.provider", parent="compute", operation=""),
+        _FakeSpan("llm.retrieval_judge", parent="root", operation="worker.retrieval_judge"),
+        root,
+    ]
+    for span in spans:
+        proc.on_end(span)
+    assert inner.ended == ["llm.retrieval_judge"]
+    assert proc.dropped == 3
+
+
+def test_a_live_leg_stays_out_of_langfuse(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A leg is a trace of its own with no model call in it: neither its root nor its
+    upstream span is forwarded, so the call that ran it stays one trace."""
+    proc, inner = _proc(monkeypatch)
+    leg = _FakeSpan("live.leg", parent=None)
+    leg.attributes = {"loom.root": "live_leg", "loom.live.kind": "search"}
+    upstream = _FakeSpan("live search docs", parent="leg")
+    upstream.attributes = {"loom.live.engine": "native"}
+    call = _FakeSpan("loom.http", parent=None)
+    call.attributes = {"loom.root": "http"}
+    for span in (upstream, leg, call):
+        proc.on_end(span)
+    assert inner.ended == ["loom.http"]
+    assert proc.dropped == 2
 
 
 def test_sampling_is_all_or_nothing_per_trace(
@@ -273,8 +327,7 @@ def test_processor_is_a_real_span_processor_subclass(
     """
     from opentelemetry.sdk.trace import SpanProcessor
 
-    cls = otel_langfuse._langfuse_processor_class()
-    assert issubclass(cls, SpanProcessor)
+    assert issubclass(otel_langfuse._LangfuseSpanProcessor, SpanProcessor)
 
     proc, inner = _proc(monkeypatch)
     # Every hook the SDK may call must resolve, not just the four we wrote.
@@ -399,9 +452,7 @@ def test_no_processor_method_can_fail_a_request(
     }.items():
         monkeypatch.setattr(otel_langfuse.settings, k, v, raising=False)
 
-    proc = otel_langfuse._langfuse_processor_class()(
-        _Hostile(), otel_langfuse._LangfuseSpanFilter()
-    )
+    proc = otel_langfuse._LangfuseSpanProcessor(_Hostile(), otel_langfuse._LangfuseSpanFilter())
     span = _FakeSpan("memory.search")
 
     # Not one of these may raise.
@@ -497,16 +548,17 @@ def test_a_prompt_linked_generation_keeps_its_prompt_tag_after_the_start_stamp(
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(
-        otel_langfuse._langfuse_processor_class()(
+        otel_langfuse._LangfuseSpanProcessor(
             SimpleSpanProcessor(exporter), otel_langfuse._LangfuseSpanFilter()
         )
     )
     monkeypatch.setattr(trace, "get_tracer", lambda name, *a, **k: provider.get_tracer(name))
     monkeypatch.setattr(genai, "_prompt_identity", lambda system: ("deadbeefcafe", "loom-p", 3))
     genai.set_identity(org="o", namespace="ns", user_id="u1", operation="memory.ask")
-    with genai.generation_span(provider="openai", model="gpt-4o-mini") as g:
+    with genai.provider_call(provider="openai", model="gpt-4o-mini") as g:
+        g.sent(start_ns=time.time_ns())
         g.record_content(system="registered prompt", user="q", output="a")
-    (span,) = [s for s in exporter.get_finished_spans() if s.name.startswith("llm.")]
+    (span,) = [s for s in exporter.get_finished_spans() if s.name == "chat gpt-4o-mini"]
     assert list(span.attributes["langfuse.trace.tags"]) == [
         "org:o",
         "namespace:ns",

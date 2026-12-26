@@ -139,7 +139,7 @@ async def test_the_forms_a_closure_binds_whole_fit_one_field_at_the_cap(
 
     verb = _verb(0, transitive=True, symmetric=True)
     snapshot = namespace_ontology.OntologySnapshot(
-        entries=(), relations=relations.index([verb]), relation_map=relation_map.build([verb])
+        relations=relations.index([verb]), relation_map=relation_map.build([verb])
     )
 
     async def load(org: str, ns: str) -> namespace_ontology.OntologySnapshot:

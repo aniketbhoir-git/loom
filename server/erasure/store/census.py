@@ -85,6 +85,7 @@ from server.erasure.store.predicates import (
     RUN_READ_READER_UP_TO,
     RUN_ROW_CALLER_UP_TO,
     RUN_STATE_CALLER_UP_TO,
+    SESSION_TURN_COPIES,
     STEWARD_OR_ACTOR,
     STRATA_NS_EQ,
     STRATA_PERSON_UP_TO,
@@ -200,8 +201,9 @@ class Substrate:
     sequential: bool = False
     # The step that owns the table in the session scope; "" → not counted there. The
     # session's rows are found by `scopes.SESSION_TABLES`, or org-wide when `ns_pred` is
-    # "1".
+    # "1", or by `session_where` for a table that has no session column.
     session_step: str = ""
+    session_where: str | None = None
     # The rows of the scope no count takes as residue (None: every row is).
     not_residue: str | None = None
     # The step that owns the table in the speaker scope; "" -> not counted there. A
@@ -234,14 +236,16 @@ class Substrate:
     def predicate(self, scope_type: str) -> str | None:
         """The rows of a scope (namespace|user_id|session), one namespace's by
         `{ns:String}`; None when the scope does not count the table. A session's rows are
-        found by the columns `session_columns` names, in the namespace of the column
-        `SESSION_NAMESPACE_COLUMNS` names, or org-wide for a substrate whose `ns_pred` is
-        "1" (the transfer orgs)."""
+        found by `session_where`, by the columns `session_columns` names, in the namespace
+        of the column `SESSION_NAMESPACE_COLUMNS` names, or org-wide for a substrate whose
+        `ns_pred` is "1" (the transfer orgs)."""
         if not self.counted_in(scope_type):
             return None
         if scope_type == "session":
             if not self.session_step:
                 return None
+            if self.session_where is not None:
+                return self.session_where
             if self.ns_pred == "1":
                 return "1"
             ns_column = SESSION_NAMESPACE_COLUMNS.get(self.table, "namespace")
@@ -1243,6 +1247,37 @@ _CENSUS: tuple[Substrate, ...] = (
     Substrate("loom.memory_vectors", UID, "memory_vectors.drop", "memory_vectors.drop"),
     # Its staging table, as the document index's.
     Substrate("loom.memory_vectors_staging", UID, "memory_vectors.drop", "memory_vectors.drop"),
+    # The shared graph tables of the conversation and entity classes, and their staging
+    # tables: a copy of each indexed turn's, digest's and entity row's vector under its
+    # identity, base table, key and version. Their steps drop whole partitions, so every
+    # row of a namespace in scope leaves, and any row counts. A user erasure drops the
+    # entity index before `memory.retire` and the conversation index after
+    # `conversations.tombstone`, and so does a session erasure, which counts the copies of
+    # the session's turns.
+    *(
+        Substrate(
+            table,
+            UID,
+            "class_vectors.drop",
+            "class_vectors.drop_conversations",
+            session_step="class_vectors.drop_conversations",
+            session_where=SESSION_TURN_COPIES,
+        )
+        for table in ("loom.conversations_hnsw", "loom.conversations_hnsw_staging")
+    ),
+    *(
+        Substrate(table, UID, "class_vectors.drop", "class_vectors.drop_entities")
+        for table in ("loom.entities_hnsw", "loom.entities_hnsw_staging")
+    ),
+    # Those of the code, tracker and other classes: copies of the vectors of a code
+    # namespace's chunks and file cards, of a tracker's items and of a namespace's
+    # categories. No user axis: no copy is of a person's row or of memory text. A
+    # namespace erasure drops them with the class's state.
+    *(
+        Substrate(table, None, "class_vectors.drop", None)
+        for cls in ("code", "tracker", "other")
+        for table in (f"loom.{cls}_hnsw", f"loom.{cls}_hnsw_staging")
+    ),
     # The spelling counts a whole-namespace search reads and its trace shows. No user
     # axis: the user scope counts the namespaces where a search row of the user is still
     # live, whose counts may still hold it, and `memory.retire` rebuilds them.
@@ -1478,6 +1513,21 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # The same for the memory index (and its purge and size rows: requests and counts);
     # its census rows are `loom.memory_vectors` and its staging table.
     "memory_vectors.drop": ("loom.memory_vector_state",),
+    # The same for each class with a shared graph table, whose `build` row's cursor and
+    # recall sample are base rows' keys, which can encode a user id or an entity's text:
+    # a user or session erasure deletes that row of each namespace whose index it drops.
+    # Its census rows are the class's graph and staging tables.
+    "class_vectors.drop": (
+        "loom.code_vector_state",
+        "loom.conversations_vector_state",
+        "loom.entities_vector_state",
+        "loom.tracker_vector_state",
+        "loom.other_vector_state",
+    ),
+    # Asks for the conversation index of each namespace that may hold a copy of a turn of
+    # the user to be dropped, a reset request in its state table, while the turns still
+    # name those namespaces; erases no table. `class_vectors.drop_conversations` drops it.
+    "class_vectors.mark_conversations": (),
 }
 
 # Every other `loom.*` table in schemas/schema.sql, with the reason it holds
@@ -1658,6 +1708,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.org_model_calls": "whether an org's data may go to a model, and who said so; no memory.",
     "loom.org_retention": "an org's default retention in days, and who set it; no memory.",
+    "loom.content_screen_terms": (
+        "an org's outbound screen terms and detector actions, authored by its admins; policy "
+        "of what an answer may carry, not subject data."
+    ),
     "loom.org_directory": (
         "with no router, each org's row: display name, origin, version, state, when it was "
         "suspended, moved to deleting and deleted, and its owner claim's hash and times; no "
@@ -1812,6 +1866,11 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "starter that set a term, and the entity kinds' specs: patterns and field names, "
         "no values."
     ),
+    "loom.ontology_files": (
+        "the last applied version per ontology file and namespace: the source label and "
+        "commit id an admin or CI sent, the plan digest, a count, and the applying "
+        "principal; the document is never stored."
+    ),
     "loom.namespace_snapshots": (
         "counts and the source namespace of each snapshot; the payload is returned "
         "to the caller and never stored."
@@ -1888,6 +1947,10 @@ PERSON_ID_TABLES: Mapping[str, str] = {
     "loom.assistant_service": "none: the assistant's own service account address",
     **dict.fromkeys(CODE_AUTHOR_TABLES, CODE_ROWS_STEP),
     "loom.code_repo_groups": "none: its members are repository namespaces, not people",
+    "loom.content_screen_terms": (
+        "none: the org admin who wrote each term, kept as the audit log keeps an actor; "
+        "a person erasure never names a Loom user"
+    ),
     # A Loom user's connected upstream account: its id and sealed address.
     "loom.connected_accounts": _PRINCIPALS,
     "loom.decision_sources": "speaker.decisions",

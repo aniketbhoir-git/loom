@@ -339,15 +339,23 @@ class _SymbolLegs:
                 related_test_names=related_test_names,
             )
         )
-        self.documented_in = asyncio.ensure_future(
-            _staged("symbol.documented_in", _soft(documented_in_for(repo, org, ns, rows), []))
+        self.documented_in = (
+            asyncio.ensure_future(
+                _staged("symbol.documented_in", _soft(documented_in_for(repo, org, ns, rows), []))
+            )
+            if input.include_relationships
+            else None
         )
         self.block = asyncio.ensure_future(
             _staged("symbol.block", _symbol_neighbours(repo, org, ns, rows, input))
         )
         # a type's supertypes / subtypes (inherits edges); {} for functions
-        self.hierarchy = asyncio.ensure_future(
-            _staged("symbol.hierarchy", _symbol_hierarchy(repo, org, ns, rows))
+        self.hierarchy = (
+            asyncio.ensure_future(
+                _staged("symbol.hierarchy", _symbol_hierarchy(repo, org, ns, rows))
+            )
+            if input.include_relationships
+            else None
         )
         # where the first definition, a function, is registered; an edit read's when the name
         # resolved to one declaration, as its calls
@@ -369,7 +377,7 @@ class _SymbolLegs:
                     )
                 )
             )
-            if not for_edit or _uses_brief.one_declaration(head)
+            if input.include_relationships and (not for_edit or _uses_brief.one_declaration(head))
             else None
         )
 
@@ -481,15 +489,11 @@ async def _symbol_bodies(
     return list(await asyncio.gather(*(one(r) for r in head)))
 
 
-def _unit_with_body(
-    r: dict[str, Any], body: tuple[str, list[dict[str, Any]], str, str], hashes: dict[str, str]
-) -> Any:
+def _unit_with_body(r: dict[str, Any], body: tuple[str, list[dict[str, Any]], str, str]) -> Any:
     from server.code.domain.units import unit_from_symbol
 
     text, outline, next_step, granularity = body
     u = unit_from_symbol(r, body=text)
-    if r.get("tier") != OVERLAY_TIER:  # its id can be that of an indexed body
-        u.body_hash = hashes.get(str(r.get("symbol_id") or ""), "")
     if granularity == "skeleton":
         u.outline = outline
         u.granularity = "skeleton"
@@ -1845,7 +1849,9 @@ async def _rank_by_fan_in(
 ) -> list[CodeUnit]:
     from server.code.app import fan_in as code_fan_in
 
-    if not units:
+    if not units or (
+        not input.include_relationships and not input.min_fan_in and input.sort_by != "fan_in"
+    ):
         return units
     with code_span("symbol.fan_in") as sp:
         span_attrs(sp, results=await code_fan_in.annotate_units(repo, org, ns, units, stats=stats))
@@ -1926,10 +1932,7 @@ async def handle_code_symbol(
 
     rows, picked_by = await _rank_symbol_rows(repo, org, ns, input, rows)
 
-    # Every read that needs only the resolved definitions starts here (the defining-chunk
-    # hashes, the uses legs, the enrichment, the citing documents and the neighbours
-    # block) and the bodies are read side by side too, so none of them waits on the
-    # bodies. Each leg stays fail-open on its own, but for the lead's `at_commit` refusal.
+    # Start independent reads before the bodies. Only the lead can refuse `at_commit`.
     head = rows if matched_members else rows[:MAX_DEFINITIONS]
     legs = _SymbolLegs(
         repo,
@@ -1948,25 +1951,25 @@ async def handle_code_symbol(
             bodies = await _symbol_bodies(
                 repo, org, ns, input, head, expected_commit=expected_commit, sent=sent
             )
-        hashes = await legs.hashes
-        units = [_unit_with_body(r, b, hashes) for r, b in zip(head, bodies, strict=True)]
+        units = [_unit_with_body(r, b) for r, b in zip(head, bodies, strict=True)]
         if match_witnesses and not all(_matches_source(u, match_witnesses) for u in units):
             legs.cancel()
             return _unverified_clues(input, org, ns, started, op_name)
 
-        # symbol fan-in: one point read on the stats table's ORDER BY; the field rides on
-        # every definition when the weekly stats are enabled, and an explicit filter/sort
-        # asks for it regardless.
+        # Fan-in only needs the ids, so its read can overlap the chunk hashes.
         brief: dict[str, Any] = {}
         brief_stats: dict[str, dict[str, Any]] | None = None
         if legs.brief is not None:
             brief, brief_stats = await legs.brief
         units = await _rank_by_fan_in(repo, org, ns, units, input, brief_stats)
+        hashes = await legs.hashes
+        for unit in units:
+            if unit.tier != OVERLAY_TIER:  # an edit can share an indexed body's id
+                unit.body_hash = hashes.get(unit.unit_id, "")
         legs.drop_lead_unless_served(head, units)
         _apply_enrichment(units, await legs.enrich)  # PRs, examples, lessons
-        # the documents that cite the definition, beside it
-        documented_in = await legs.documented_in
-        hierarchy = await legs.hierarchy
+        documented_in = await legs.documented_in if legs.documented_in is not None else []
+        hierarchy = await legs.hierarchy if legs.hierarchy is not None else {}
         registered = await legs.registered()
         # the neighbours block on the definitions themselves
         block, block_tokens = await legs.block
@@ -2046,6 +2049,7 @@ async def handle_code_symbol(
             picked_by=picked_by or None,
             shape=shape or None,
             lead=False if not input.lead else None,
+            include_relationships=False if not input.include_relationships else None,
             lead_unread=code_lead.unread_of(lead_rows) or None,
         ),
     )

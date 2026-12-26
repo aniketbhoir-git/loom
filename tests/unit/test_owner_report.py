@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from server.auth.context import OrgScopeFilter
+from server.auth.context import OrgScopeFilter, labelled_scope
 from server.auth.jwt import AuthInfo
 from server.memory.app import owner_report as R
 from server.operations.base import Role
@@ -21,7 +21,7 @@ async def test_queries_are_owner_scoped_and_namespace_bounded() -> None:
     (rows, reads, usage), params = R.build_queries(
         org="acme",
         user_id="u1",
-        scope=await R.namespace_scope("acme", ["support", "shop"]),
+        scope=await labelled_scope("acme", ["support", "shop"]),
         since_hours=48,
         limit=20,
     )
@@ -58,7 +58,7 @@ async def test_the_memory_reads_leave_out_rows_a_lapsed_removal_hides(
     (rows, reads, usage), params = R.build_queries(
         org="acme",
         user_id="u1",
-        scope=await R.namespace_scope("acme", ["shop"]),
+        scope=await labelled_scope("acme", ["shop"]),
         since_hours=48,
         limit=20,
     )
@@ -75,7 +75,7 @@ async def test_an_inaccessible_scope_runs_no_statement() -> None:
     """Its empty predicate would read every namespace, so it reads none."""
     ch = _CH()
     for scope in (
-        await R.namespace_scope("acme", []),
+        await labelled_scope("acme", []),
         OrgScopeFilter(accessible=False, where="", params={}),
     ):
         rep = await R.owner_report(org="acme", user_id="u1", scope=scope, ch=ch)

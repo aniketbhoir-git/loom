@@ -1628,6 +1628,45 @@ describe("Assistant: the worklist card", () => {
     expect(await axeViolations(card)).toEqual([]);
   });
 
+  // Fails when an answer report opens another tab or view, drops its answer, or shows the
+  // wire word of its label, and when a link's name leaves out its visible text.
+  it("opens an answer report on the Reports tab's Answers view", async () => {
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const run = `assistant-${"a".repeat(32)}`;
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [
+        ...WORKLIST.kinds,
+        kind("answer_report", 1, { settle_op: "assistant.feedback.close", listing_role: "admin" }),
+      ],
+      entries: [
+        entry({
+          kind: "answer_report",
+          target_kind: "answer",
+          target_key: run,
+          agent: "-",
+          ref: "ada@example.com",
+          revision: null,
+          state: "open",
+          label: "partly_correct",
+        }),
+      ],
+    });
+    const [row] = rowsOf(card, "Answer reports");
+    expect(row).not.toHaveTextContent("partly_correct");
+    await userEvent.click(
+      within(row).getByRole("button", {
+        name: "Open the partly correct label on this answer in the Review queue",
+      }),
+    );
+    expect(navigate).toHaveBeenLastCalledWith("admin:review_queue", {
+      query: { tab: "reports", reports_view: "answers", answer_run: run },
+    });
+    expect(row).toHaveTextContent(run);
+    expect(await axeViolations(card)).toEqual([]);
+  });
+
   const asked = (ref: string, inbox = "questions-team"): WorklistEntry =>
     entry({
       kind: "question",

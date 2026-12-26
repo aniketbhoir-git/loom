@@ -424,6 +424,8 @@ async def test_a_bots_memory_for_one_person_is_that_persons_row(
         assert await _memory(w, w.gateway, body={"audience": "user:p1"}, **for_p1), bound
         assert not await _memory(w, w.x), bound
         assert not await _memory(w, w.y), bound
+        # A person entry is held by whom the request reads as, never by a role.
+        assert not await _memory(w, w.admin), bound
         everyone = {"namespace": NS, "agent": "a", "user_id": "*"}
         listed = await w.ok(w.y, "memory.list", everyone)
         assert KEY not in {e["memory_key"] for e in listed["entries"]}, bound
@@ -449,6 +451,7 @@ async def test_a_bots_document_for_one_person_is_read_by_that_bot_for_the_person
         assert not await _document(w, w.x, audience="user:p2"), bound
         assert not await _document(w, w.y), bound
         assert not await _document(w, w.y, audience="user:p1"), bound
+        assert not await _document(w, w.admin), bound
 
 
 async def test_a_persons_rows_go_with_a_user_erasure_under_their_handle(world: World) -> None:

@@ -118,14 +118,15 @@ class ScriptedModel:
             results: list[model.SearchResult] = []
             agent_http.anthropic_messages(messages, results)
             parser = agent_http.AnthropicStream(turn, results)
-            turn.sent = True
+            turn.mark_sent()
             for frame in step.frames:
                 if text := parser.feed(dict(frame)):
                     turn.text += text
                     yield text
             parser.finish()
             return
-        turn.sent = turn.usage_complete = True
+        turn.mark_sent()
+        turn.usage_complete = True
         turn.usage = step.usage
         if step.calls:
             if step.text:

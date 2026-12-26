@@ -1004,6 +1004,28 @@ async def test_strong_links_come_first_then_the_newest(world: LinkWorld) -> None
     assert [e["authority"] for p in pages for e in p["edges"]] == ["strong"] * 100 + ["lead"] * 200
 
 
+async def test_hub_order_sorts_strong_then_newest_from_visible_rows(world: LinkWorld) -> None:
+    """Fails when a link's recency is taken from every row of it: the newest assertion of
+    the link to A, made by an item the reader cannot read, would move A ahead of B, and
+    the order would tell the reader that the item exists."""
+    world.reach.add("team")
+    world.doc("docs/a.md")
+    world.doc("docs/b.md")
+    world.doc("docs/hidden.md", ns="team")
+    world.withheld.add(("team", "docs/hidden.md"))
+    world.link(SEED, SEED, "docs/a.md", at=AT)
+    world.link(SEED, SEED, "docs/b.md", at=AT + timedelta(minutes=1))
+    world.link(
+        "docs/hidden.md", SEED, "docs/a.md", ns="team", asserter="person:h",
+        at=AT + timedelta(minutes=2),
+    )  # fmt: skip
+
+    graph = await world.get(SEED)
+
+    assert targets(graph) == ["docs/b.md", "docs/a.md"]
+    assert [e["asserters"] for e in graph["edges"]] == [["stated:text"], ["stated:text"]]
+
+
 async def test_the_order_is_the_same_whatever_the_page_size(
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:

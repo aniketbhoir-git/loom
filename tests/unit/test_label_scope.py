@@ -195,6 +195,15 @@ def test_a_select_list_carries_the_label_columns_only_while_the_condition_reads_
     )
 
 
+@pytest.mark.parametrize("hides", [False, True])
+def test_the_rows_own_label_columns_refuse_an_alias(hides: bool) -> None:
+    """Fails when `/*label_columns:m*/` renders the columns without the alias it names, or
+    renders nothing: whatever the scope, the place is refused."""
+    scope = LabelScope(targets=("t",), unheld={"t": ("r#0:public",)} if hides else {})
+    with pytest.raises(ValueError, match="take no alias"):
+        label_scope.fill("SELECT m.k/*label_columns:m*/ FROM t AS m", scope, {})
+
+
 def _rendered(scope: LabelScope) -> str:
     params: dict[str, Any] = {}
     return label_scope.namespaces_sql(scope, params) + repr(sorted(params.items()))

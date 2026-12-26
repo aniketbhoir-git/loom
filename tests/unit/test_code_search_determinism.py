@@ -20,7 +20,7 @@ from typing import Any
 import pytest
 
 from server.code.store.index import CodeRepo
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, view
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, RecordedCH, ddl, view
 
 local = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -292,18 +292,69 @@ async def test_overloads_of_one_name_and_span_come_in_file_order() -> None:
 
 @pytest.mark.asyncio
 async def test_symbol_lookup_reads_its_candidates_in_one_order() -> None:
-    """The candidate keys come back in no order and the live read takes the first 4,000:
-    they are sorted, the compiler tier's before the parser tier's. Asserted on the keys
-    the read is given: the rows show the order only past 4,000 candidates."""
-    candidates = [
-        {"tier": "treesitter", "qualified_name": "m::f", "symbol_id": "s2"},
-        {"tier": "scip", "qualified_name": "m::f", "symbol_id": "s9"},
-        {"tier": "treesitter", "qualified_name": "m::f", "symbol_id": "s1"},
-    ]
-    ch = _CH(candidates)
+    """The cut keeps compiler keys first, then the first parser keys by name and id."""
+    ch = _CH()
     await CodeRepo(ch).symbols_by_name("o", "n", "f")  # type: ignore[arg-type]
-    assert ch.calls[1][1]["keys"] == [
-        ("scip", "m::f", "s9"),
-        ("treesitter", "m::f", "s1"),
-        ("treesitter", "m::f", "s2"),
+    ((sql, params),) = ch.calls
+    query = _norm(sql)
+    assert (
+        "IN ( SELECT DISTINCT tier, qualified_name, symbol_id FROM loom.code_symbol_names" in query
+    )
+    assert "ORDER BY tier DESC, qualified_name, symbol_id LIMIT {key_limit:UInt32}" in query
+    assert params["key_limit"] == 4000
+    assert query.count("org = {org:String} AND namespace = {ns:String}") == 2
+
+
+@local
+async def test_symbol_key_cut_keeps_the_compiler_and_first_parser_ids() -> None:
+    ch = LocalCH(
+        ddl("code_symbols"),
+        ddl("code_symbol_names"),
+        view("code_symbol_names_mv"),
+        """
+        INSERT INTO loom.code_symbols (org, namespace, tier, qualified_name, symbol_id, name, path)
+        SELECT 'o', 'n', 'treesitter', 'a::f', toString(10000 + number), 'f', 'a.py'
+        FROM numbers(4000)
+        """,
+        """
+        INSERT INTO loom.code_symbols (org, namespace, tier, qualified_name, symbol_id, name, path)
+        VALUES ('o', 'n', 'scip', 'z::f', 'compiler', 'f', 'b.py')
+        """,
+    )
+    rows = await CodeRepo(ch).symbols_by_name("o", "n", "f", limit=4001)  # type: ignore[arg-type]
+    assert [row["symbol_id"] for row in rows] == [
+        "compiler",
+        *(str(n) for n in range(10000, 13999)),
     ]
+
+
+@local
+@pytest.mark.parametrize("by_id", [False, True])
+async def test_symbol_lookup_takes_one_read_and_only_live_rows_in_scope(by_id: bool) -> None:
+    ch = RecordedCH(
+        ddl("code_symbols"),
+        ddl("code_symbol_names"),
+        view("code_symbol_names_mv"),
+        ddl("code_symbol_ids"),
+        view("code_symbol_ids_mv"),
+        """
+        INSERT INTO loom.code_symbols
+            (org, namespace, tier, qualified_name, symbol_id, name, path, version, tombstoned_at)
+        VALUES
+            ('o', 'n', 'treesitter', 'a::f', 'a', 'f', 'moved.py', 2, NULL),
+            ('o', 'n', 'treesitter', 'a::f', 'a', 'f', 'old.py', 1, NULL),
+            ('o', 'n', 'treesitter', 'b::f', 'b', 'f', 'other.py', 1, NULL),
+            ('o', 'n', 'treesitter', 'c::f', 'c', 'f', 'removed.py', 1, NULL),
+            ('o', 'n', 'treesitter', 'c::f', 'c', 'f', 'removed.py', 2, now()),
+            ('o', 'x', 'treesitter', 'c::f', 'c', 'f', 'foreign.py', 3, NULL),
+            ('x', 'n', 'treesitter', 'a::f', 'a', 'f', 'outside.py', 3, NULL)
+        """,
+    )
+    repo = CodeRepo(ch)  # type: ignore[arg-type]
+    rows = (
+        await repo.symbols_by_ids("o", "n", ["a", "b", "c"])
+        if by_id
+        else await repo.symbols_by_name("o", "n", "f")
+    )
+    assert sorted(r["path"] for r in rows) == ["moved.py", "other.py"]
+    assert len(ch.answers) == 1

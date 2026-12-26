@@ -211,7 +211,7 @@ async def stalled(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[LoopBoundQue
     async def never(item: Any) -> None:
         await asyncio.Event().wait()
 
-    q = LoopBoundQueue(name="answer-judge-test", maxsize=aj._MAX_QUEUE, handle=never)
+    q = LoopBoundQueue(name="answer-judge-test", maxsize=aj._MAX_QUEUE, handle=never, traced=True)
     monkeypatch.setattr(aj, "_q", q)
     yield q
     await q.stop_worker()

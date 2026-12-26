@@ -49,9 +49,10 @@ def _chunk_candidates_sql(limit: int, agent_pred: str, *, with_writer: bool = Fa
     """Stage 1 of the chunk leg: the one query shape the codes-first read
     serves — a bare `ORDER BY cosineDistance LIMIT` over the table with no
     FINAL and no JOIN — returning only the chunk identity, its parent key and
-    its distance. `agent_pred` carries the namespace condition
-    (`_chunk_identity_pred`); stage 2 re-reads each candidate under FINAL with it, so a
-    version this read keeps and FINAL replaces is not served.
+    its distance. `agent_pred` carries the whole namespace condition
+    (`_chunk_identity_pred`), not the names alone, so a chunk the condition hides takes no
+    candidate place; stage 2 re-reads each candidate under FINAL with it, so a version
+    this read keeps and FINAL replaces is not served.
 
     The codec's shortlist over-fetch inherits the vector multiplier (3): 1
     changed the 180-candidate set on the largest tenant (Jaccard 0.636

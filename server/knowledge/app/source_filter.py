@@ -119,7 +119,7 @@ def _kept(
     carries whatever a profile declares, is a source kind, keeping the sources of that
     kind. Sent both, a source must hold both."""
     every = frozenset[str]().union(*declared.values()) - ROW_KINDS
-    key_kinds = tuple(k for k in kinds if k in every)
+    key_kinds = tuple(dict.fromkeys(k for k in kinds if k in every))
     of_kind = {k for k in kinds if k not in every}
     declaring = {source for source, held in declared.items() if not held.isdisjoint(key_kinds)}
     kept = [

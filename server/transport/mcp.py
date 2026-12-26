@@ -223,10 +223,24 @@ def _connection_listing(request: Any) -> tuple[dict[str, str | None], str]:
     return listing, resolve_toolset(listing["toolset"], settings.mcp_toolset)
 
 
+# The tools no `Operation` backs whose name a call's span carries. A tuple, not a set: a
+# client's tool name can be any JSON value, an unhashable one included.
+_META_TOOLS = (_LOOM_ACTIVATE_TOOL_NAME, LOOM_OP_TOOL_NAME)
+
+
 def _call_label(params: dict[str, Any]) -> str:
     """A `tools/call` span's label until the call resolves its op (`invocation.name_call`)."""
     name = params.get("name")
-    return name if name in (_LOOM_ACTIVATE_TOOL_NAME, LOOM_OP_TOOL_NAME) else "tools/call"
+    return name if name in _META_TOOLS else "tools/call"
+
+
+def _called_tool(params: dict[str, Any]) -> str:
+    """The tool a `tools/call` names, when a tool of that name exists: a name the client
+    made up could carry any text, so it stays off the span."""
+    name = params.get("name")
+    if not isinstance(name, str):
+        return ""
+    return name if name in TOOLS_BY_NAME or name in _META_TOOLS else ""
 
 
 # JSON-RPC errors that refuse a malformed or unsupported request.
@@ -293,7 +307,14 @@ async def _gate_and_observe(
     params = payload.get("params")
     params = params if isinstance(params, dict) else {}
     operation = _call_label(params)
-    with invocation.mcp_call(params, headers=headers, operation=operation, toolset=toolset) as span:
+    with invocation.mcp_call(
+        params,
+        headers=headers,
+        operation=operation,
+        toolset=toolset,
+        request_id=payload.get("id"),
+        tool=_called_tool(params),
+    ) as span:
         otel.stamp_token_identity(auth, operation)
         result = refusal if refusal is not None else await dispatch(payload)
         if result is not None:

@@ -843,6 +843,63 @@ async def test_the_pack_counts_the_copies_its_knowledge_section_withheld_alone(
     assert out.coverage.withheld == {"unverified_copy": 1}
 
 
+@pytest.mark.parametrize(
+    ("noted", "knowledge"),
+    [("memory_stack", ("searched", None)), ("knowledge", ("partial", "audience"))],
+)
+async def test_the_pack_knowledge_leg_reads_partial_only_for_what_its_own_reads_left_uncounted(
+    monkeypatch: pytest.MonkeyPatch, noted: str, knowledge: tuple[str, str | None]
+) -> None:
+    """Fails when the labelled rows the audience cut from the memory stack's read mark the
+    pack's knowledge leg, or when those its own read cost leave it searched: the knowledge
+    section counts its own reads (`coverage_tally.collect`), and a label scope that costs
+    rows no read counts marks the count open around the read that takes it."""
+    from types import SimpleNamespace as NS
+
+    from server.auth import reach
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.app.context_pack import handle_context_pack
+
+    async def stack(_input: Any) -> Any:
+        # As `request_scope` notes a scope whose label sets name a namespace the audience cut.
+        if noted == "memory_stack":
+            reach.note_uncounted()
+        return NS(entries=[], tokens_used=0, tokens_budget=100, truncated=False)
+
+    async def knowledge_read(_input: Any) -> Any:
+        if noted == "knowledge":
+            reach.note_uncounted()
+        hit = _SearchHit(
+            namespace="ns",
+            source_uri="doc://1",
+            content="deploy on fridays",
+            score=0.9,
+            chunk_idx=0,
+            tags=[],
+            distance=0.1,
+            similarity=0.9,
+        )
+        return NS(results=[hit])
+
+    install_pack_stack(monkeypatch, stack)
+    install_pack_knowledge(monkeypatch, knowledge_read)
+    # Bound as a request is, so a mark that every leg of the request reads would land.
+    with reach.bound(reach.Reach(org="o")):
+        out = await handle_context_pack(
+            ContextPackInput(
+                org="o",
+                namespace="ns",
+                agent="a",
+                query="deploy",
+                include_knowledge=True,
+                only_sections=["memory_stack", "knowledge"],
+            )
+        )
+    assert out.coverage is not None
+    legs = {leg.leg: (leg.state, leg.reason) for leg in out.coverage.legs}
+    assert legs["knowledge"] == knowledge
+
+
 def test_the_pack_counts_the_namespaces_withheld_for_their_label_apart_from_the_copies() -> None:
     """Fails when the namespaces the request withheld for their default label are added
     to, or replace, the knowledge section's count of copies: a namespace and its copies

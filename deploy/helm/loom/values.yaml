@@ -343,6 +343,18 @@ alerts:
     # to about 1.5 times or less never does (docs/operations/alerts.md).
     answerTrailShiftRatio: 1.5
     answerTrailMinAnswers: 50
+    # LoomTraceOrphans: orphan trace roots one process may export in an hour before the
+    # warning. 0 warns on the first one; raise it while a known orphan waits for its fix.
+    traceOrphansThreshold: 0
+    # LoomStuckWork: the age-to-budget ratio of the oldest request (Loom time against the
+    # largest budget its op holds it to, its base budget or a shape's), answer (against
+    # LOOM_ASSISTANT_ANSWER_TTL_S) or live leg (against its run's deadline), held for
+    # stuckWorkFor. At 2 and 10m, an answer that reaches twice its time-to-live fires
+    # within 10 minutes plus one LOOM_OTEL_METRICS_EXPORT_INTERVAL_S period and one rule
+    # evaluation interval: the export that first reads it there also writes the process's
+    # stuck line.
+    stuckWorkBudgetFactor: 2
+    stuckWorkFor: 10m
 
 autoscaling:
   # Rate-limit shares resize by themselves as pods come and go.

@@ -68,7 +68,7 @@ describe("a GitHub add's body", () => {
     ]);
   });
 
-  it("shows the problems of a form that holds only an ignore list", () => {
+  it("counts a form holding only an ignore list as touched", () => {
     const form = { ...emptySourceForm(), kind: "github" as const };
     expect(sourceFormTouched(form)).toBe(false);
     for (const list of ["ignoreLabels", "ignoreIssueAuthors", "ignoreCommentAuthors"] as const) {

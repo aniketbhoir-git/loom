@@ -1012,7 +1012,7 @@ def test_the_drills_reconcile_ends_each_restored_connection_asking_no_provider(
     monkeypatch.setattr(restore, "_record_restore", nothing)
     # Under the authority: the steps before the cleanup, and the legal holds' after it,
     # whose refusal ends the run there.
-    monkeypatch.setattr(restore, "_listed", AsyncMock(return_value=([], [], [], 0)))
+    monkeypatch.setattr(restore, "_listed", AsyncMock(return_value=([], [], [], [], 0)))
     monkeypatch.setattr(restore, "_print_republication", nothing)
     monkeypatch.setattr(restore, "_code_repos_mirror", nothing)
     monkeypatch.setattr(restore, "_access_heads", nothing)

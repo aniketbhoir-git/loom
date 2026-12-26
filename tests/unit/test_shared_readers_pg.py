@@ -28,19 +28,18 @@ from server.memory.app.search import term_leg
 from server.memory.app.search.payload import _expand_unit_bodies
 from server.memory.domain.memory_types import DEFINITION
 from server.memory.domain.promotion_source import promotion_source
-from server.memory.domain.sealed_memory import seal_row
 from server.memory.store import learnings as learnings_repo
 from server.memory.store import pg_shared
 from server.memory.store import shared as shared_repo
 from server.memory.store.rows import SHARED_PERSISTED_COLS
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.memory_rows import CONTENT_KEY, sealed
 
 pytestmark = pytest.mark.asyncio
 
 NOW = datetime(2026, 10, 1)
 ENTRY = "o/n/agent/alice/-/k"
-KEY = b"k" * 32
 
 
 def _row(key: str, value: Any, *, version: int = 3, **over: Any) -> dict[str, Any]:
@@ -90,8 +89,8 @@ def _shared_hit(key: str, excerpt: str) -> _MemorySearchHit:
 
 
 class Heads:
-    """Postgres's shared heads, each row sealed under `KEY`, behind a fake that answers
-    pg_shared's reads by their statements, recording each."""
+    """Postgres's shared heads, each row sealed under `CONTENT_KEY`, behind a fake that
+    answers pg_shared's reads by their statements, recording each."""
 
     def __init__(self) -> None:
         self.heads: dict[tuple[str, str, str], dict[str, Any]] = {}
@@ -100,7 +99,7 @@ class Heads:
     def put(self, *rows: dict[str, Any]) -> None:
         for row in rows:
             key = (row["org"], row["namespace"], row["memory_key"])
-            self.heads[key] = seal_row(pg_shared.encode_row(row), KEY)
+            self.heads[key] = sealed(pg_shared.encode_row(row))
 
     def _live(self, key: tuple[str, str, str]) -> bool:
         return key in self.heads and self.heads[key]["tombstoned_at"] is None
@@ -123,7 +122,7 @@ class Heads:
                     "namespace": ns,
                     "memory_key": k,
                     "row": self.heads[(org, ns, k)],
-                    "content_key": KEY,
+                    "content_key": CONTENT_KEY,
                 }
                 for ns, k in zip(nss, keys, strict=True)
                 if (org, ns, k) in self.heads
@@ -133,7 +132,7 @@ class Heads:
             return [{"memory_key": k} for k in keys if self._live((org, ns, k))]
         if sql == pg_shared._DEFINITIONS:
             return [
-                {"memory_key": row["memory_key"], "row": row, "content_key": KEY}
+                {"memory_key": row["memory_key"], "row": row, "content_key": CONTENT_KEY}
                 for row in self._definitions(args)
             ]
         if sql.startswith("SELECT org, namespace, count(*) AS n FROM "):
@@ -152,7 +151,7 @@ class Heads:
             "row": row,
             "content_sha256": "",
             "source_class": "user",
-            "content_key": KEY,
+            "content_key": CONTENT_KEY,
         }
 
 

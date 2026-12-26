@@ -436,9 +436,8 @@ class SymbolsMixin(CodeRepoBase):
     ) -> list[dict[str, Any]]:
         """Exact/suffix symbol lookup, both tiers. `name` may be bare
         (`insert`), qualified (`DB::IColumn::insert`), or partially
-        qualified (`IColumn::insert`). The bare-name equality predicate is
-        index-served (ngrambf on name); qualification filters app-visible
-        rows. An explicit `path` binds both candidate and live reads before ranking.
+        qualified (`IColumn::insert`). The name index supplies the live read's
+        keys. An explicit `path` binds both candidate and live reads before ranking.
         Callers prefer tier='scip' per (qualified_name, symbol_id)."""
         # Python surface form: agents write Cls.method / module.fn with
         # dots, the index stores :: — normalize before matching. Module
@@ -477,15 +476,30 @@ class SymbolsMixin(CodeRepoBase):
         # (ClickHouse string literals eat backslashes). The path, the line
         # and the id close the order: overloads share a qualified name and a
         # span, and the caller serves the first rows.
-        # Key discovery from the name-keyed side table (code_symbol_names,
-        # a point read by (org, namespace, name)), or the main table
-        # when a filename constrains discovery, then the live read by full key.
-        async def candidates(condition: str) -> list[dict[str, Any]]:
-            candidate_table = "loom.code_symbols" if condition else "loom.code_symbol_names"
-            return await self._ch.query_all(
-                f"""
+        # Include the written last component for names that contain dots.
+        key_limit = 4000
+        params: dict[str, Any] = {
+            "org": org,
+            "ns": ns,
+            "names": sorted({bare, written.split("::")[-1]}),
+            "bare": bare,
+            "full": name,
+            "suffix": "::" + name,
+            "sql_suffix": "::" + written,
+            "dot_suffix": "." + bare,
+            "path": path,
+            "path_prefix": path_prefix,
+            "noise": SYMBOL_NOISE_PATH_RE,
+            "generated": SYMBOL_GENERATED_PATH_RE,
+            "limit": limit,
+            "key_limit": key_limit,
+        }
+
+        def candidates(condition: str) -> str:
+            table = "loom.code_symbols" if condition else "loom.code_symbol_names"
+            return f"""
                 SELECT DISTINCT tier, qualified_name, symbol_id
-                FROM {candidate_table}
+                FROM {table}
                 WHERE org = {{org:String}} AND namespace = {{ns:String}}
                   AND name IN {{names:Array(String)}}
                   {condition}
@@ -493,68 +507,44 @@ class SymbolsMixin(CodeRepoBase):
                        OR endsWith(qualified_name, {{suffix:String}})
                        OR endsWith(qualified_name, {{sql_suffix:String}})
                        {bare_clause} {sql_clause})
-                """,
-                # `names`: the bare name after the dot normalisation AND the
-                # written last component — a symbol whose OWN name carries dots
-                # (a Helm define `chart.fullname`; a dbt model
-                # `schema.model`) is stored under that dotted name, and the
-                # normalisation above would otherwise look it up as `fullname`
-                {
-                    "org": org,
-                    "ns": ns,
-                    "names": sorted({bare, written.split("::")[-1]}),
-                    "bare": bare,
-                    "full": name,
-                    "suffix": "::" + name,
-                    "sql_suffix": "::" + written,
-                    "dot_suffix": "." + bare,
-                    "path": path,
-                    "path_prefix": path_prefix,
-                },
-            )
+            """
 
-        # The name index has no path. Only names that would overflow the
-        # keyed read need a path-constrained lookup before the key cut.
-        key_limit = 4000
-        cand = await candidates(path_filter if path else "")
-        if path_prefix and not path and len(cand) > key_limit:
-            cand = await candidates(path_filter)
-        # The candidates come in no order and the read takes 4,000 keys. Sorted, the cut
-        # keeps the compiler tier's keys first, the tier the ranking prefers, then the
-        # parser tier's, each in qualified-name order: a name with more keys than that
-        # loses its last parser-tier definitions on every request.
-        keys = sorted((str(r["tier"]), str(r["qualified_name"]), str(r["symbol_id"])) for r in cand)
+        # The name index has no path. A prefix needs path-scoped key discovery
+        # only if the index overflows the cut. Otherwise reuse the probe's keys.
+        keys = ""
+        if path_prefix and not path:
+            probe = await self._ch.query_all(
+                candidates("") + " LIMIT {probe_limit:UInt32}",
+                {**params, "probe_limit": key_limit + 1},
+            )
+            if not probe:
+                return []
+            if len(probe) <= key_limit:
+                keys = "{keys:Array(Tuple(String, String, String))}"
+                params["keys"] = [(r["tier"], r["qualified_name"], r["symbol_id"]) for r in probe]
         if not keys:
-            return []
+            # The compiler tier (scip = 2) precedes the parser (treesitter = 1).
+            keys = f"""(
+                {candidates(path_filter)}
+                ORDER BY tier DESC, qualified_name, symbol_id LIMIT {{key_limit:UInt32}}
+            )"""
         rows = await self._ch.query_all(
-            """
+            f"""
             SELECT * FROM loom.code_symbols FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND (tier, qualified_name, symbol_id)
-                  IN {keys:Array(Tuple(String, String, String))}
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND (tier, qualified_name, symbol_id) IN {keys}
               AND tombstoned_at IS NULL
-            """
-            + path_filter
-            + """
-            ORDER BY match(path, {noise:String}) ASC,
-                     match(path, {generated:String}) ASC,
+              {path_filter}
+            ORDER BY match(path, {{noise:String}}) ASC,
+                     match(path, {{generated:String}}) ASC,
                      kind IN ('suite', 'statement', 'section') ASC,
                      kind IN ('field', 'method') ASC,
                      tier DESC,
                      kind IN ('class', 'struct', 'enum') DESC,
                      end_line - start_line DESC, qualified_name, path, start_line, symbol_id
-            LIMIT {limit:UInt32}
+            LIMIT {{limit:UInt32}}
             """,
-            {
-                "org": org,
-                "ns": ns,
-                "keys": keys[:key_limit],
-                "limit": limit,
-                "path": path,
-                "path_prefix": path_prefix,
-                "noise": SYMBOL_NOISE_PATH_RE,
-                "generated": SYMBOL_GENERATED_PATH_RE,
-            },
+            params,
         )
         return _prefer_scip(rank_named(rows, name))
 
@@ -816,6 +806,38 @@ class SymbolsMixin(CodeRepoBase):
             with_revision=with_revision,
         )
 
+    async def _tagged_chunk_hashes(self, org: str, ns: str, ids: list[str]) -> dict[str, str]:
+        """The earliest live tagged chunk per id. One id needs no array expansion
+        or grouping. An empty aggregate must leave the id for the line lookup."""
+        if len(ids) == 1:
+            rows = await self._ch.query_all(
+                """
+                SELECT argMin(content_hash, start_line) AS h
+                FROM loom.code_chunks FINAL
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND tombstoned_at IS NULL AND has(symbol_ids, {id:String})
+                HAVING count() > 0
+                """,
+                {"org": org, "ns": ns, "id": ids[0]},
+            )
+            return {ids[0]: _hex(rows[0]["h"])} if rows and rows[0].get("h") else {}
+        tagged = await self._ch.query_all(
+            """
+            SELECT sid, argMin(content_hash, start_line) AS h
+            FROM (
+                SELECT arrayJoin(symbol_ids) AS sid, content_hash, start_line
+                FROM loom.code_chunks FINAL
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND tombstoned_at IS NULL
+                  AND hasAny(symbol_ids, {ids:Array(String)})
+            )
+            WHERE sid IN {ids:Array(String)}
+            GROUP BY sid
+            """,
+            {"org": org, "ns": ns, "ids": ids},
+        )
+        return {str(r["sid"]): _hex(r["h"]) for r in tagged if r.get("h")}
+
     async def chunk_hashes_for_symbols(
         self,
         org: str,
@@ -841,25 +863,7 @@ class SymbolsMixin(CodeRepoBase):
         ids = [s for s in symbol_ids if s][:200]
         if not ids:
             return {}
-        out: dict[str, str] = {}
-        tagged = await self._ch.query_all(
-            """
-            SELECT sid, argMin(content_hash, start_line) AS h
-            FROM (
-                SELECT arrayJoin(symbol_ids) AS sid, content_hash, start_line
-                FROM loom.code_chunks FINAL
-                WHERE org = {org:String} AND namespace = {ns:String}
-                  AND tombstoned_at IS NULL
-                  AND hasAny(symbol_ids, {ids:Array(String)})
-            )
-            WHERE sid IN {ids:Array(String)}
-            GROUP BY sid
-            """,
-            {"org": org, "ns": ns, "ids": ids},
-        )
-        for r in tagged:
-            if r.get("h"):
-                out[str(r["sid"])] = _hex(r["h"])
+        out = await self._tagged_chunk_hashes(org, ns, ids)
         pending = [
             r
             for r in (rows or [])
@@ -1300,37 +1304,7 @@ class SymbolsMixin(CodeRepoBase):
         `code_symbol_ids` (the same pattern as `symbols_by_name`, fed by a
         materialized view on every `code_symbols` insert) and the FINAL read
         then takes the main table by full key."""
-        if not symbol_ids:
-            return []
-        ids = symbol_ids[:500]
-        keys = await self._ch.query_all(
-            """
-            SELECT DISTINCT tier, qualified_name, symbol_id
-            FROM loom.code_symbol_ids
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND symbol_id IN {ids:Array(String)}
-            """,
-            {"org": org, "ns": ns, "ids": ids},
-        )
-        if not keys:
-            return []
-        rows = await self._ch.query_all(
-            """
-            SELECT * FROM loom.code_symbols FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND (tier, qualified_name, symbol_id)
-                  IN {keys:Array(Tuple(String, String, String))}
-              AND tombstoned_at IS NULL
-            """,
-            {
-                "org": org,
-                "ns": ns,
-                "keys": [
-                    (str(k["tier"]), str(k["qualified_name"]), str(k["symbol_id"])) for k in keys
-                ],
-            },
-        )
-        return _prefer_scip(rows) if collapse else rows
+        return await self._rows_by_ids(org, ns, symbol_ids, spans=False, collapse=collapse)
 
     async def symbol_spans_by_ids(
         self,
@@ -1341,17 +1315,26 @@ class SymbolsMixin(CodeRepoBase):
         source_only: bool = False,
         collapse: bool = True,
     ) -> list[dict[str, Any]]:
-        """`symbols_by_ids` for a caller that needs only where each symbol
-        is (code.grep's unit spans): the columns
-        `_prefer_scip` reads and nothing else, and the side-table key
-        discovery folded into the main read as an IN subquery on the sort
-        key — one round trip where `symbols_by_ids` makes two. Same rows,
-        same collapse. Source-only readers get parser extents with their revisions.
-        `collapse=False` keeps every row: each file either tier defines a symbol in, where
-        the collapse keeps one row per symbol whatever files its rows are in."""
+        """Read only the span and the fields needed for the same tier collapse as
+        `symbols_by_ids`. Source-only readers get parser extents with their revisions.
+        `collapse=False` keeps every row."""
+        return await self._rows_by_ids(
+            org, ns, symbol_ids, spans=True, source_only=source_only, collapse=collapse
+        )
+
+    async def _rows_by_ids(
+        self,
+        org: str,
+        ns: str,
+        symbol_ids: list[str],
+        *,
+        spans: bool,
+        collapse: bool,
+        source_only: bool = False,
+    ) -> list[dict[str, Any]]:
         if not symbol_ids:
             return []
-        cols = "tier, qualified_name, symbol_id, name, path, start_line, end_line"
+        cols = "tier, qualified_name, symbol_id, name, path, start_line, end_line" if spans else "*"
         tier_filter = "AND tier = 'treesitter'" if source_only else ""
         if source_only:
             cols += ", toString(indexed_commit) AS extent_commit"

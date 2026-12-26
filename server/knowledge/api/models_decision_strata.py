@@ -1,14 +1,15 @@
-"""Wire models of `knowledge.suites.decision_sample` (handler in
-server/knowledge/app/decision_strata.py, the rule and its sentence in
-server/knowledge/domain/decision_strata.py)."""
+"""Wire models of `knowledge.suites.decision_sample` and `knowledge.suites.decision_label`
+(handlers in server/knowledge/app/decision_strata.py and decision_labels.py, the rule, the
+gold shape and the labels' agreement in server/knowledge/domain/decision_strata.py)."""
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, Field, model_validator
 
+from server.core.input_bounds import ClosedModel
 from server.knowledge.domain.decision_strata import SEED_MAX, Origin
 
 
@@ -67,6 +68,11 @@ class OriginProgress(BaseModel):
     documents_drawn: int = 0
     # Documents a link of a sampled document joined to its set.
     linked_drawn: int = 0
+    # Items a labeller holds, items both labellers labelled, and items a third labeller
+    # adjudicated.
+    claimed: int = 0
+    labelled_twice: int = 0
+    adjudicated: int = 0
     # Items whose address holds no live document now.
     left: int = 0
     # How many fewer than the rule asked the draw found.
@@ -118,4 +124,118 @@ class DecisionSampleOutput(BaseModel):
     # The page's items your read does not admit.
     hidden_items: int = 0
     # Pass as `cursor` for the next page; '' on the last.
+    next_cursor: str = ""
+
+
+# A label holds references only: spans, pointers and dates, never an item's words. Each of
+# its objects refuses a key it does not declare, so a text sent beside them is refused, not
+# dropped.
+
+
+class SpanIn(ClosedModel):
+    # The 1-based turn of the item's turn map; 0 for an item with no turn map.
+    turn: int = Field(default=0, ge=0, le=100_000)
+    # Characters [start, end) of the turn's text, or of the item's text at turn 0; both -1
+    # (the default) mark the whole turn, which for a person means its speaker.
+    start: int = Field(default=-1, ge=-1, le=10_000_000)
+    end: int = Field(default=-1, ge=-1, le=10_000_000)
+
+
+class PointerIn(ClosedModel):
+    # Another item of the same set, which states the same decision at `span`.
+    item_id: str = Field(max_length=64)
+    span: SpanIn
+
+
+class GoldDecisionIn(ClosedModel):
+    # The decision's reference within the label: 1 to 40 of a-z, 0-9, _ and -.
+    ref: str = Field(pattern=r"^[a-z0-9_-]{1,40}$")
+    # Where the item states or confirms the decision (1-8 spans).
+    support: list[SpanIn] = Field(min_length=1, max_length=8)
+    # Where the item names who decided, and who carries it out; unset when it names no one.
+    maker: SpanIn | None = None
+    owner: SpanIn | None = None
+    # The due date the item states, as a calendar date; unset when it states none.
+    due: date | None = None
+    # Where other items of the set state the same decision (at most 8).
+    same_as: list[PointerIn] = Field(default_factory=list, max_length=8)
+
+
+class DecisionLabelInput(BaseModel):
+    """Claim, read, label, adjudicate or give back the sampled items of a namespace's
+    decision sample, as a labeller."""
+
+    org: str
+    namespace: str
+    # The task; '' (the default) names the namespace's open task.
+    task_id: str = Field(default="", max_length=64)
+    # `list` your claimed items, `claim` new ones, `get` one, `label` it, `adjudicate` two
+    # labels of it that disagree, or `release` its set.
+    action: Literal["list", "claim", "get", "label", "adjudicate", "release"]
+    # With `list` and `claim`: documents to label, or mined decisions to review.
+    item_kind: Literal["labelling", "precision"] = "labelling"
+    # With `claim`: how many sets (documents) or items (decisions) to take (1-10).
+    count: int = Field(default=5, ge=1, le=10)
+    # With `list`: sets per page (1-50).
+    limit: int = Field(default=20, ge=1, le=50)
+    # With `list` and `claim`: the `next_cursor` of the call before, to read on from where
+    # it stopped.
+    cursor: str = Field(default="", max_length=64)
+    # Required with `get`, `label`, `adjudicate` and `release`: the item.
+    item_id: str = Field(default="", max_length=64)
+    # With `label` and `adjudicate`: the item's gold decisions (at most 50); a refusal
+    # names the first decision that does not validate.
+    decisions: list[GoldDecisionIn] = Field(default_factory=list, max_length=50, fail_fast=True)
+    # With `label` and `adjudicate`: the revision each item the decisions are read from
+    # was read at, by item id, as `get` and `list` answer it: the item's own, and that of
+    # every item a `same_as` pointer names (at most 8).
+    revisions: dict[str, int] = Field(default_factory=dict, max_length=8, fail_fast=True)
+    # With `label` and `adjudicate`: the version of the label or adjudication it replaces,
+    # 0 for the first; a label is replaced only until the item's other label is in.
+    if_version: int = Field(default=0, ge=0)
+
+    @model_validator(mode="after")
+    def _item_with_item_actions(self) -> DecisionLabelInput:
+        if self.action not in ("list", "claim") and not self.item_id:
+            raise ValueError(f"`item_id` is required with the `{self.action}` action")
+        return self
+
+
+class LabelItemOut(SampledItemOut):
+    # Where the item stands for you: `claimed`, `labelled` (your label is in), `agreed`,
+    # `needs_adjudication`, `adjudicated`, `reviewed` (a decision with a person's standing
+    # review) or `drifted` (its document changed after it was labelled; out of every
+    # figure).
+    state: Literal[
+        "claimed",
+        "labelled",
+        "agreed",
+        "needs_adjudication",
+        "adjudicated",
+        "reviewed",
+        "drifted",
+    ]
+    # The turns of the item's pinned revision; 0 for an item with no turn map.
+    turns: int = 0
+    # With `get`, `label` and `adjudicate`: your label, or the item's adjudication when you
+    # hold its set to adjudicate.
+    label: list[GoldDecisionIn] = Field(default_factory=list)
+    # The version of that label or adjudication; 0 before the first.
+    label_version: int = 0
+    # To the adjudicator, while the item needs adjudication: the two labels, in their order.
+    other_labels: list[list[GoldDecisionIn]] = Field(default_factory=list)
+
+
+class DecisionLabelOutput(BaseModel):
+    # The task acted on; '' with `task_state` `none`.
+    task_id: str = ""
+    # `none`: the namespace has no open task and none was named.
+    task_state: Literal["open", "closed", "none"]
+    # The items the action read or claimed, by reference.
+    items: list[LabelItemOut] = Field(default_factory=list)
+    # With `claim`: it took nothing and read every set left past `cursor`, so nothing there
+    # is left that you may take now.
+    none_left: bool = False
+    # Pass as `cursor` to read on, '' once nothing is left: with `list`, the next page;
+    # with `claim`, the sets past the one it stopped at.
     next_cursor: str = ""

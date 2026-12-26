@@ -20,8 +20,9 @@ from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS
 from server.memory.domain.search_types import RowKey
-from server.memory.store import pg_memory
-from tests.unit.memory_rows import CONTENT_KEY, sealed
+from server.memory.store import pg_memory, reads
+from server.memory.store.rows import Identity
+from tests.unit.memory_rows import CONTENT_KEY, projection_row, sealed
 
 NUL = "a\x00b"
 OWN_SESSION = ReadFilters(scope="own_session", user_id="u", session_id="s")
@@ -1050,3 +1051,35 @@ async def test_live_keys_stop_at_the_first_head_of_each_key(
     assert await pg_memory.live_keys("o", ["n"], [NUL], deleted=deleted) == set()
     assert await pg_memory.live_keys(NUL, ["n"], ["a"], deleted=deleted) == set()
     assert fake.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_writes_label_reads_a_cited_heads_label_columns_from_the_authority(
+    fake: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the authority's head loses a label column on its way to the label: a
+    cited memory's namespaces would then leave the write's label, which reads too open."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    head = projection_row(
+        org="o",
+        namespace="n",
+        agent="a",
+        user_id="u",
+        session_id="s",
+        memory_key="k",
+        input_namespaces=["finance"],
+        reach_removed=["legal#2:public"],
+    )
+    fake.rows = [_record(head)]
+    identity = Identity(org="o", namespace="n", agent="a", user_id="u", session_id="s")
+    rows = await reads.label_heads_by_keys(identity, ["k"], scope=WHOLE_NAMESPACE)
+    assert rows == [
+        {
+            "memory_key": "k",
+            "namespace": "n",
+            "input_namespaces": ["finance"],
+            "reach_removed": ["legal#2:public"],
+        }
+    ]
+    sql, args = fake.only()
+    assert args[1] == ["k"] and "tombstoned_at' IS NULL" in sql

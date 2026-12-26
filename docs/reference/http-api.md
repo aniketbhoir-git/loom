@@ -897,7 +897,7 @@ however often it is sent with its key:
   holds the full list, and the admissions a handler decides itself and records.
 - The stored answer of a call addressed by a row's id (`memory.update_by_id`,
   `memory.apply_everywhere`, `memory.verify`, `memory.redact`, `blacklist.remove`,
-  `decision.review`) records the namespace that held the row. A retry gets it once
+  `decision.review`, `assistant.feedback.close`) records the namespace that held the row. A retry gets it once
   its caller holds the op's role on that namespace, wherever the row is by then.
   Otherwise the call runs as one sent with no key: the handler answers, as for an
   id no namespace holds where the caller does not reach the row, with no
@@ -912,6 +912,12 @@ however often it is sent with its key:
   a mirrored document before it is sent stores no answer either and runs again when
   repeated: a list of held values (`knowledge.source.held`) that holds such a document is
   one.
+- A call of an op that is not a content write stores no answer when it served an item
+  whose namespace could not be read: the stored answer would record less than the call
+  served, so a call repeated with the key runs again and marks its run incomplete again
+  ([run reads](../features/runs.md#run-reads-and-parent-runs)). A content write
+  (`memory.set`, `task.create`) stores its answer all the same, since running it again
+  would apply the write a second time.
 
 The TypeScript SDK sends a fresh key with every call of an idempotent op that is
 not read-only. The Python SDK sends one with every op call, except a call of a

@@ -109,7 +109,6 @@ DIRECTORY_ROWS = {
 }
 _RETRY = {"tier": "treesitter", "qualified_name": "retry", "symbol_id": "s:retry"}
 SYMBOL_ROWS = {
-    "SELECT DISTINCT tier, qualified_name, symbol_id": [_RETRY],
     "SELECT * FROM loom.code_symbols FINAL": [
         {
             **_RETRY,

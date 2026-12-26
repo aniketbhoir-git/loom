@@ -71,6 +71,7 @@ def test_record_run_defaults_steps_to_the_path_and_writes_cost(
             agent=inp.agent,
             user_id=inp.user_id,
             session_id=inp.session_id,
+            source_class="asserted",
         )
 
     async def _record(**kw: Any) -> Any:
@@ -143,6 +144,7 @@ def _evolve_fixture(
             agent=inp.agent,
             user_id=inp.user_id,
             session_id=inp.session_id,
+            source_class="asserted",
         )
 
     async def _set(inp: Any) -> Any:

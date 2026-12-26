@@ -258,10 +258,10 @@ FILL_UPTO = (
 # a retired version's too, which a restore serves again with no copy row of its own
 # (`chunk_writes`), with the chunk's own retention stamps, in the fresh tier (`set_id`,
 # `cid` and `band` 0), which every read probes and the `ivf` turns place. A statement run
-# twice copies nothing more. The target's columns are spelled out, those the copy has at
-# migration 441, which the fill precedes: a column a later migration adds keeps its
-# default here, and that migration fills it
-# (tests/unit/test_copy_fill_before_migration.py).
+# twice copies nothing more. The target's columns are spelled out, those of the copy at
+# migration 441 that the fill writes (`part_key` takes its default), which the fill
+# precedes: a column a later migration adds keeps its default here, and that migration
+# fills it (tests/unit/test_copy_fill_before_migration.py).
 FILL_COPY = (
     "INSERT INTO loom.chunk_ivf (org, namespace, embedding_model, set_id, cid, band, "
     "source_uri, chunk_idx, doc_version, hidden, agent, user_id, session_id, label_set_id, "

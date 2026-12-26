@@ -552,6 +552,25 @@ async def test_read_ops_and_abstain(code_env, monkeypatch) -> None:
     )
     assert s.definitions and s.definitions[0].body  # whole unit, not a window
 
+    location = await handle_code_symbol(
+        CodeSymbolInput(
+            org=org,
+            namespace=ns,
+            name="DB::Squasher::flush",
+            include_body=False,
+            include_history=False,
+            include_examples=False,
+            include_lessons=False,
+            include_relationships=False,
+            lead=False,
+        )
+    )
+    assert location.trace_run_id and location.ambiguous == s.ambiguous
+    assert [(u.unit_id, u.pointer, u.body_hash) for u in location.definitions] == [
+        (u.unit_id, u.pointer, u.body_hash) for u in s.definitions
+    ]
+    assert not {"hierarchy", "registrations", "documented_in"} & location.model_dump().keys()
+
     c = await handle_code_callers(
         CodeCallersInput(org=org, namespace=ns, name="DB::Squasher::squashImpl")
     )

@@ -401,7 +401,7 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> 
         lane.admitted.append(uri)
         raise Answered("unchanged", source_uri=uri)
     # As a put answers it: a copy past retention is left to the governance pass.
-    if await turns.kept_by_controls(turn, upload.date, holds_copy=functools.partial(lane.holds, i)):
+    if await turns.kept_by_controls(turn, upload.date, copy_held=functools.partial(lane.holds, i)):
         lane.admitted.append(uri)
         raise Answered("unchanged", source_uri=uri)
     if textual:
@@ -413,8 +413,7 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> 
         fmt = document_formats.format_of_media_type(entry.mime_type)
         if not fmt:
             raise Answered("no_extractor")
-        text, hidden, size = await _extracted(data, fmt, entry.mime_type, upload.title)
-        lane.count_text(size)
+        text, hidden = await _extracted(lane, data, fmt, entry.mime_type, upload.title)
     tags, metadata = turns.upload_fields(
         turn, entry, upload, uri, await lane.wanted(), ingested_format=fmt
     )
@@ -469,15 +468,16 @@ def _holds_bytes(
 
 
 async def _extracted(
-    data: bytes, fmt: str, media_type: str, title: str
-) -> tuple[str, hidden_text.HiddenMarks, int]:
+    lane: _Lane, data: bytes, fmt: str, media_type: str, title: str
+) -> tuple[str, hidden_text.HiddenMarks]:
     """The extractor's reading of a document type's bytes as Markdown, with the passages
-    the original hid and its size in UTF-8 bytes, as a source's sync reads a file
-    (`extractors.read_source_file`): no_extractor when no extractor of the deployment
-    converts it or the one it goes to refuses the server's credential, both the
-    deployment's configuration, which no wait mends; extraction_failed with the
-    extractor's code; too_large past the live text bound. An extractor that cannot take it
-    now raises (ExtractorUnavailable)."""
+    the original hid, as a source's sync reads a file (`extractors.read_source_file`),
+    its size in UTF-8 bytes counted against the call's text bound (`_Lane.count_text`):
+    no_extractor when no extractor of the deployment converts it or the one it goes to
+    refuses the server's credential, both the deployment's configuration, which no wait
+    mends; extraction_failed with the extractor's code; too_large past the live text
+    bound, counted up to that bound as an inflated text is. An extractor that cannot take
+    it now raises (ExtractorUnavailable)."""
     try:
         read = await extractors.read_source_file(
             data, name=title or fmt, fmt=fmt, media_type=media_type
@@ -486,9 +486,11 @@ async def _extracted(
         raise Answered("no_extractor") from None
     except extractors.ExtractionFailed as e:
         raise Answered("extraction_failed", reason=e.code) from None
-    if (size := len(read.content.encode("utf-8"))) > MAX_LIVE_TEXT_BYTES:
+    size = len(read.content.encode("utf-8"))
+    lane.count_text(min(size, MAX_LIVE_TEXT_BYTES))
+    if size > MAX_LIVE_TEXT_BYTES:
         raise Answered("too_large")
-    return read.content, read.hidden, size
+    return read.content, read.hidden
 
 
 async def _screened(lane: _Lane, planned: list[Planned]) -> list[screening.Screened]:

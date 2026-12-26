@@ -832,7 +832,11 @@ the server from the token (`writer_actor`, `source_class_for(default="asserted")
 from the body: a maintainer's change names the maintainer, added evidence the reporter.
 `written_by` holds the person that token stands for, folded as the reporter is, so a
 service account's version names its creator while its `actor` names the account. With
-auth off the writer is the agent that filed the report, or `-` for an update.
+auth off the writer is the agent that filed the report, or `-` for an update. A review
+draft, which a person's `wrong` label on an assistant answer files, carries the server's
+own `actor` `process:answer-feedback` with `source_class` `derived`, while its reporter
+and `written_by` name the labeler
+([review drafts](assistant.md#review-drafts-and-answer-reports)).
 
 ## Read scope
 

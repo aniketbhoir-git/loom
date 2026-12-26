@@ -2751,3 +2751,50 @@ describe("a question asked from the search", () => {
     expect(sent.at(-1)).toHaveLength(2);
   });
 });
+
+describe("answer feedback", () => {
+  /** An answer whose completion says its run takes a label. */
+  const labelled = (text: string) =>
+    new Response(
+      new ReadableStream<Uint8Array>({
+        start(c) {
+          const id = `assistant-${"1".repeat(32)}`;
+          const citations = { object: "loom.citations", id, choices: [], citations: [], support: "none" };
+          const run = { run_id: id, duration_ms: 900, feedback_recorded: true, feedback_note_chars: 500 };
+          const last = { object: "loom.done", id, completion: run };
+          c.enqueue(enc.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`));
+          c.enqueue(enc.encode(`data: ${JSON.stringify(citations)}\n\n`));
+          c.enqueue(enc.encode(`data: ${JSON.stringify(last)}\n\n`));
+          c.enqueue(enc.encode("data: [DONE]\n\n"));
+          c.close();
+        },
+      }),
+      { status: 200, headers: { "Content-Type": "text/event-stream" } },
+    );
+
+  it("shows the thumbs under a docked answer, and its dialog sits over the panel and gives the focus back", async () => {
+    signIn("viewer");
+    const { container } = show();
+    chat.push(() => labelled("Ada."));
+    const user = await askIt("Who owns billing?");
+    const thumbsDown = await screen.findByRole("button", { name: "Bad answer, answer 1" });
+    expect(screen.getByRole("button", { name: "Good answer, answer 1" })).toBeInTheDocument();
+
+    await user.click(thumbsDown);
+    const box = await screen.findByRole("dialog", { name: "What was wrong with this answer?" });
+    // The dialog layer, over the panel, and not inside it.
+    expect(box).toHaveClass("z-50");
+    expect(container).not.toContainElement(box);
+    await user.click(within(box).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(thumbsDown).toHaveFocus());
+
+    // The pressed thumbs-down opens it again, sending nothing; Escape closes it.
+    await user.click(thumbsDown);
+    await screen.findByRole("dialog", { name: "What was wrong with this answer?" });
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(thumbsDown).toHaveFocus());
+    expect(paths.filter((p) => p === "/v1/assistant.feedback.submit")).toHaveLength(1);
+  });
+});

@@ -270,3 +270,58 @@ async def test_a_writers_type_rows_and_clears_leave_with_a_user_erasure(ch: Any)
     with erasure_mutations.step_scope("graph_links.delete"):
         await steps_graph.delete_graph_links_by_user(org, "alice", ch=ch)
     assert await held() == bobs
+
+
+async def test_the_entity_extractors_type_rows_leave_with_a_user_erasure(ch: Any) -> None:
+    """The entity extractor's type rows carry the identity of the memory row they type, as
+    a writer's do, so the user erasure's graph step deletes alice's and leaves bob's."""
+    from server.erasure.store import steps_graph
+    from server.identity.api.models_namespace_catalog import NamespaceRegisterOntologyInput
+    from server.identity.app import namespace_ontology
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app import after_write
+    from server.memory.app.write import handle_memory_set
+    from server.memory.store import entities as entity_store
+    from server.memory.workers import entity_extractor as ee
+
+    org = unique_org("etypes")
+    await namespace_ontology.handle_namespace_register_ontology(
+        NamespaceRegisterOntologyInput(
+            org=org, namespace="ns", kind="entity_type", name="service", status="accepted"
+        )
+    )
+    for user_id in ("alice", "bob"):
+        await handle_memory_set(
+            MemorySetInput(
+                org=org,
+                namespace="ns",
+                agent="a",
+                user_id=user_id,
+                memory_key=f"k-{user_id}",
+                value=f"The billing svc of {user_id} runs on web-01.",
+            )
+        )
+    await after_write.drain()
+    read = await entity_store.find_unentitied_memories(
+        batch_size=10, org_filter=org, exclude_orgs=frozenset()
+    )
+    updates = [ee._entity_update(r, ["billing svc"], {"billing svc": "service"}) for r in read]
+    snapshots = {(org, "ns"): await namespace_ontology.load_snapshot(org, "ns")}
+    type_rows = await ee._type_rows(updates, snapshots)
+    written = await entity_store.apply_entities_batch(updates, type_rows=type_rows, ch=ch)
+    assert written["entity_type_rows"] == 2
+
+    async def held() -> list[tuple[str, str, str, datetime]]:
+        rows = await ch.query_all(
+            "SELECT user_id, entity, entity_type, typed_at FROM loom.entity_type_rows FINAL "
+            "WHERE org = {org:String} ORDER BY user_id" + _SEQ,
+            params={"org": org},
+        )
+        return [(r["user_id"], r["entity"], r["entity_type"], r["typed_at"]) for r in rows]
+
+    epoch = datetime(1970, 1, 1)
+    bobs = [("bob", "billing svc", "service", epoch)]
+    assert await held() == [("alice", "billing svc", "service", epoch), *bobs]
+    with erasure_mutations.step_scope("graph_links.delete"):
+        await steps_graph.delete_graph_links_by_user(org, "alice", ch=ch)
+    assert await held() == bobs

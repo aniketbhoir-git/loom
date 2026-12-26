@@ -23,6 +23,7 @@ from server.insights.app import doc_sets
 from server.knowledge.api.models_docset import DocSetSpec
 from server.knowledge.app import hit_documents
 from server.observability import degradations
+from tests.unit import _decision_reads as decision_reads
 from tests.unit._assistant_script import Turn, run_answer
 
 HOME = "acme-handbook"
@@ -79,6 +80,7 @@ EVERY_FIELD = {
     "parameter_digest": "",
     "fetched_at": None,
     "row_count": None,
+    "decision": None,
 }
 # Every field a verified citation may carry beyond the check itself, as an unread one has it.
 EMPTY = {
@@ -429,17 +431,130 @@ def test_an_unverified_citation_carries_no_field_even_beside_a_verified_one_of_i
     assert read.verified and read.title == "Title of handbook/oncall.md"
 
 
-def test_a_memory_citation_has_no_title_or_link(reads: Reads) -> None:
+def test_a_memory_citation_that_is_no_decision_has_no_title_link_or_decision(
+    reads: Reads,
+) -> None:
     rows = [{"value": "Deploys freeze on Fridays.", "version": 3, "tags": ["policy"]}]
     receipt = _receipt("memory.history", {"rows": rows}, memory_key="policy/deploys")
     (cited,), _ = _checked("[memory:policy/deploys@v3]", [receipt])
-    assert cited.verified and (cited.title, cited.link) == ("", "")
+    assert cited.verified and (cited.title, cited.link, cited.decision) == ("", "", None)
     assert (cited.snippet, cited.tags, cited.namespace) == (
         "Deploys freeze on Fridays.",
         ["policy"],
         HOME,
     )
     assert reads.row_reads == []
+
+
+DECISION_KEY = "decision:0a1b2c"
+SAID = "2026-03-04T10:12:34+00:00"
+RECORDING = "https://media.example.com/r/planning"
+QUOTE = decision_reads.quote(
+    text="We ship the rollout on Monday.",
+    speaker="Ana Diaz",
+    said_at=SAID,
+    offset_start_ms=754_000,
+    link=RECORDING,
+    link_kind="recording",
+    time_precision="turn",
+)
+# A decision row as memory.get serves it: its origin, quote, valid_at and people.
+GOT = decision_reads.got(
+    version=7,
+    value="Ship the rollout on Monday.",
+    origin="meeting",
+    quote=QUOTE,
+    valid_at="2026-03-09T08:00:00Z",
+    created_at=CREATED,
+    decision_maker="Ana Diaz",
+    decision_maker_basis="stated",
+    owner="Bo Chen",
+    owner_basis="asserted",
+)
+
+
+def test_a_decision_row_read_by_key_cites_its_quote_at_its_offset_said_time_and_people(
+    reads: Reads,
+) -> None:
+    receipt = _receipt("memory.get", GOT, memory_key=DECISION_KEY)
+    (cited,), _ = _checked(f"[memory:{DECISION_KEY}@v7]", [receipt])
+    assert cited.verified and cited.decision is not None
+    assert (cited.title, cited.link) == ("", f"{RECORDING}#t=754")
+    assert (cited.date, cited.date_kind, cited.created_at) == (SAID, "modified", CREATED)
+    assert cited.decision.model_dump() == {
+        "origin": "meeting",
+        "source_title": "",
+        "speaker": "Ana Diaz",
+        "said_at": SAID,
+        "offset_ms": 754_000,
+        "recording_file": 0,
+        "decision_maker": "Ana Diaz",
+        "decision_maker_basis": "stated",
+        "decision_maker_resolved": False,
+        "owner": "Bo Chen",
+        "owner_basis": "asserted",
+        "owner_resolved": False,
+        "version": "7",
+        "line": (
+            'Decision, meeting, said by "Ana Diaz" on 4 Mar 2026 (at 12:34); '
+            'decided by "Ana Diaz"; owner "Bo Chen" (unconfirmed)'
+        ),
+    }
+    # The locator stays the item's own: the decision's origin is `decision.origin`.
+    assert cited.origin is None
+
+
+def test_a_decision_with_no_quote_is_dated_when_it_was_made(reads: Reads) -> None:
+    receipt = _receipt("memory.get", {**GOT, "quote": None}, memory_key=DECISION_KEY)
+    hit = decision_reads.search_hit(
+        memory_key=DECISION_KEY, version=7, origin="meeting", valid_at=SAID
+    )
+    search = _receipt("memory.search", {"results": [hit]}, query="rollout")
+    for read, made in ((receipt, "2026-03-09T08:00:00+00:00"), (search, SAID)):
+        (cited,), _ = _checked(f"[memory:{DECISION_KEY}@v7]", [read])
+        assert cited.decision is not None and cited.decision.said_at == made
+        assert (cited.date, cited.date_kind, cited.link) == (made, "modified", "")
+
+
+# Where GOT's quote was said, as a search.query memory hit serves it: with its source's
+# title, without how precisely its time is known.
+FOUND = decision_reads.searched(
+    quote={
+        "source_title": "Weekly planning",
+        "speaker": "Ana Diaz",
+        "said_at": SAID,
+        "offset_start_ms": 754_000,
+        "link": RECORDING,
+        "link_kind": "recording",
+    },
+    memory_key=DECISION_KEY,
+    version=7,
+    origin="meeting",
+    valid_at="2026-03-09T08:00:00Z",
+)
+
+
+def _found(*hits: dict[str, Any]) -> Receipt:
+    return _receipt("search.query", {"memory": {"results": list(hits)}}, query="rollout")
+
+
+def test_a_decision_found_by_search_query_cites_its_quote_and_source_title(reads: Reads) -> None:
+    (cited,), _ = _checked(f"[memory:{DECISION_KEY}@v7]", [_found(FOUND)])
+    assert cited.verified and cited.decision is not None
+    # The hit states no time precision, so its recording link opens at the start.
+    assert (cited.title, cited.link, cited.date) == ("Weekly planning", RECORDING, SAID)
+    assert (cited.decision.speaker, cited.decision.offset_ms) == ("Ana Diaz", 754_000)
+
+
+def test_a_decision_read_after_its_search_hit_cites_the_rows_quote(reads: Reads) -> None:
+    hit = decision_reads.search_hit(memory_key=DECISION_KEY, version=7, origin="meeting")
+    searched = _receipt("memory.search", {"results": [hit]}, query="rollout")
+    got = _receipt("memory.get", GOT, memory_key=DECISION_KEY)
+    for first, title in ((_found(FOUND), "Weekly planning"), (searched, "")):
+        (cited,), _ = _checked(f"[memory:{DECISION_KEY}@v7]", [first, got])
+        assert cited.decision is not None and cited.decision.speaker == "Ana Diaz"
+        assert (cited.title, cited.link, cited.date) == (title, f"{RECORDING}#t=754", SAID)
+        assert (cited.decision.source_title, cited.decision.owner) == (title, "Bo Chen")
 
 
 def test_a_help_citation_carries_no_item_field(reads: Reads) -> None:

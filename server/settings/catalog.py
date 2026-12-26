@@ -28,6 +28,7 @@ from email.utils import getaddresses
 from types import MappingProxyType
 from typing import Annotated, Any, Final, Literal, get_args
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 import idna
@@ -585,6 +586,12 @@ class AuthSettings(BaseModel):
     # This cell's name (1 to 32 of a-z, 0-9, '-') behind a router, "" = not a cell; set,
     # the process serves only while its cell's rows accept it (docs/architecture/cells.md).
     cell: str = ""
+    # This cell's number in the fleet (1 to 32767), unique among the fleet's cells: the high
+    # bits of every content org and namespace id the cell issues under the Postgres
+    # authority, so no two cells issue one id (docs/architecture/content-directory.md). An
+    # org moved to another cell keeps its ids. 0 = no router (LOOM_CELL unset): with
+    # LOOM_CELL set, the cell issues no content id while this is 0.
+    cell_number: int = Field(default=0, ge=0, le=32767)
     # The port of the probe listener, which answers the deployment id and the values under
     # `loom cell prepare`'s nonce keys (docs/architecture/cells.md); 0 = off.
     cell_probe_port: int = Field(default=0, ge=0, le=65535)
@@ -1456,8 +1463,8 @@ class ClickHouseSettings(BaseModel):
     vector_scan_concurrent_read_min_rows: Annotated[int, LIVE] = Field(
         default=1024, ge=0, le=10_000_000
     )
-    # Milliseconds of server time at which one statement of a document search's vector leg
-    # names the leg's read cold (`tier: cold` in coverage).
+    # Milliseconds of server time at which one statement of a document search's vector or
+    # literal leg names the leg's read cold (`tier: cold` in coverage).
     vector_cold_read_ms: Annotated[int, LIVE] = Field(default=150, ge=1, le=60_000)
     # Seconds between re-reads of which vector columns are coded and which
     # coded tables carry patch parts. A write that embeds reads again on its own
@@ -3070,6 +3077,9 @@ class ContextSettings(BaseModel):
     # Deliverable vocabulary terms a namespace compiles, in kind and name order; a term past
     # it is not delivered, and the pack's meta and namespace.list_ontology count it.
     vocabulary_entries_max: Annotated[int, LIVE] = Field(default=5_000, ge=100, le=20_000)
+    # Live terms a namespace's vocabulary holds, every kind together (a seed relation's row
+    # counts unless hidden); a write that would add one past it is refused.
+    namespace_ontology_entries_max: Annotated[int, LIVE] = Field(default=5_000, ge=100, le=100_000)
     # Bytes of compiled vocabularies each server process keeps, least recently used dropped
     # first; read when the cache is first used, so a change takes effect at the next restart.
     vocabulary_cache_bytes: int = Field(default=64 << 20, ge=8 << 20, le=1 << 30)
@@ -3559,23 +3569,36 @@ class KnowledgeSettings(BaseModel):
     vector_method_default_memory: Annotated[Literal["exact", "codes_first", "hnsw"], LIVE] = (
         "codes_first"
     )
-    # The default vector search method of a code branch's chunks, summaries and answers:
-    # `exact` or `codes_first` (exact on a table without a codec). No search reads it.
-    vector_method_default_code: Annotated[Literal["exact", "codes_first"], LIVE] = "codes_first"
-    # The default vector search method of conversations and session summaries: `exact` or
-    # `codes_first` (exact on a table without a codec). No search reads it.
-    vector_method_default_conversations: Annotated[Literal["exact", "codes_first"], LIVE] = (
+    # The default vector search method of a code branch's chunks and file cards: `exact`,
+    # `codes_first` (exact on a table without a codec) or `hnsw`. A code search ranks a
+    # namespace with no `method` row by it, and `hnsw` by the scan: a graph is built only
+    # for a namespace whose `method` row says `hnsw`.
+    vector_method_default_code: Annotated[Literal["exact", "codes_first", "hnsw"], LIVE] = (
         "codes_first"
     )
-    # The default vector search method of entities: `exact` or `codes_first` (exact on a
-    # table without a codec). No search reads it.
-    vector_method_default_entities: Annotated[Literal["exact", "codes_first"], LIVE] = "codes_first"
-    # The default vector search method of tracker items: `exact` or `codes_first` (exact on
-    # a table without a codec). No search reads it.
-    vector_method_default_tracker: Annotated[Literal["exact", "codes_first"], LIVE] = "codes_first"
-    # The default vector search method of categories and query nodes: `exact` or
-    # `codes_first` (exact on a table without a codec). No search reads it.
-    vector_method_default_other: Annotated[Literal["exact", "codes_first"], LIVE] = "codes_first"
+    # The default vector search method of conversation turns and session summaries:
+    # `exact`, `codes_first` (exact on a table without a codec) or `hnsw`, read as the
+    # code default is.
+    vector_method_default_conversations: Annotated[
+        Literal["exact", "codes_first", "hnsw"], LIVE
+    ] = "codes_first"
+    # The default vector search method of entity vectors: `exact`, `codes_first` (exact
+    # on a table without a codec) or `hnsw`, read as the code default is; entity
+    # summaries are always scanned.
+    vector_method_default_entities: Annotated[Literal["exact", "codes_first", "hnsw"], LIVE] = (
+        "codes_first"
+    )
+    # The default vector search method of tracker items: `exact`, `codes_first` (exact on
+    # a table without a codec) or `hnsw`, read as the code default is.
+    vector_method_default_tracker: Annotated[Literal["exact", "codes_first", "hnsw"], LIVE] = (
+        "codes_first"
+    )
+    # The default vector search method of categories and query nodes: `exact`,
+    # `codes_first` (exact on a table without a codec) or `hnsw`, read as the code default
+    # is; query nodes are always scanned.
+    vector_method_default_other: Annotated[Literal["exact", "codes_first", "hnsw"], LIVE] = (
+        "codes_first"
+    )
     # Clusters an `ivf` read probes besides the fresh tier, 1 to 4,096, until a build's
     # recall check raises it for the namespace.
     vector_ivf_probes: Annotated[int, LIVE] = Field(default=64, ge=1, le=4096)
@@ -3771,6 +3794,24 @@ class KnowledgeSettings(BaseModel):
     # sets no secret policy: redact masks it, hold seals it apart and leaves a placeholder that
     # agent reads never serve, refuse stores no such document.
     knowledge_secret_policy_default: Annotated[Literal["redact", "hold", "refuse"], LIVE] = "redact"
+
+    # ---- outbound screen (answers bound for an audience wider than the asker) ----
+    # Screen assistant answers bound for an audience wider than the asker, with the email,
+    # phone and card detectors and the org's terms, before their first byte leaves. Off:
+    # answers are not screened; content.screen still answers. Turn it on once every replica
+    # runs this release: an older one serves shared answers unscreened.
+    outbound_screen_enabled: Annotated[bool, LIVE] = False
+    # Most terms one org's outbound screen list may hold; a set that grows the list past it
+    # is refused 422, and a stored list past it (the limit lowered) withholds every screened
+    # answer until removes bring it under.
+    outbound_screen_terms_max: Annotated[int, LIVE] = Field(default=10000, ge=1, le=100000)
+    # Most characters one screen reads, what an answer's citations show included; past it
+    # content.screen is refused 422 screen_text_too_long and an answer is withheld. Nothing
+    # is screened in part.
+    outbound_screen_max_chars: Annotated[int, LIVE] = Field(default=200000, ge=1000, le=2000000)
+    # Milliseconds a screen may take, its term read and classifier included; one that has
+    # not finished withholds the answer (content.screen answers 503).
+    outbound_screen_timeout_ms: Annotated[int, LIVE] = Field(default=2000, ge=100, le=30000)
 
     # ---- server-side ingestion (knowledge.upload, knowledge.ingest) ----
     # Largest file POST /v1/knowledge.upload accepts, in bytes; a larger body is refused with
@@ -4286,6 +4327,16 @@ class KnowledgeSettings(BaseModel):
     knowledge_links_traverse_max_nodes: Annotated[int, LIVE] = Field(
         default=2_500, ge=100, le=20_000
     )
+    # The most hops one links read walks, 1 to 4; a deeper `depth` is read at this one
+    # and named in `applied`.
+    knowledge_links_traverse_max_hops: Annotated[int, LIVE] = Field(default=3, ge=1, le=4)
+    # The most items one links read starts from, 1 to 200 (the wire bound of `items`); a
+    # `knowledge.get` with `links` and more `items` is refused with 422 `limit_exceeded`
+    # naming this setting. A step of a derived rule from more items stops the rule's walk
+    # with warning `seeds`.
+    knowledge_links_traverse_max_seeds: Annotated[int, LIVE] = Field(
+        default=50, ge=1, le=FETCH_ITEMS_CEILING
+    )
     # The most linked items one search hit carries under `expand.links`, 0 to 100; a larger
     # request `limit` is served at this value and named in `applied`, and 0 turns expansion
     # off.
@@ -4322,16 +4373,6 @@ class KnowledgeSettings(BaseModel):
     # Seconds the entity suggestion pass waits, instead of its interval, after a pass that
     # left a namespace a full window or stopped at its deadline (1 to 300).
     knowledge_entity_resolution_behind_interval_seconds: int = Field(default=15, ge=1, le=300)
-    # The most hops one links read walks, 1 to 4; a deeper `depth` is read at this one
-    # and named in `applied`.
-    knowledge_links_traverse_max_hops: Annotated[int, LIVE] = Field(default=3, ge=1, le=4)
-    # The most items one links read starts from, 1 to 200 (the wire bound of `items`); a
-    # `knowledge.get` with `links` and more `items` is refused with 422 `limit_exceeded`
-    # naming this setting. A step of a derived rule from more items stops the rule's walk
-    # with warning `seeds`.
-    knowledge_links_traverse_max_seeds: Annotated[int, LIVE] = Field(
-        default=50, ge=1, le=FETCH_ITEMS_CEILING
-    )
     # The most relation steps a derived rule's path holds, 1 to 4; a longer path is
     # refused at register with 422 `derived_path_too_long`, and a rule stored longer
     # before the limit was lowered is skipped at read with warning `rule_too_long`.
@@ -6547,7 +6588,9 @@ class ModelSettings(BaseModel):
     # of, a second call of the model reads the report and the text of the first three
     # picks and states the cause in one sentence. The provider's smallest model is the
     # one the pick was measured on. The coding-agent plugins ask for it on every
-    # issue-shaped prompt they search. "" = off: such a request keeps the plain ranking.
+    # issue-shaped prompt they search, and on none under their
+    # `LOOM_PROMPT_PLAN=compact`, where a search names `rerank: "none"` and a prompt
+    # gets at most one pointer. "" = off: such a request keeps the plain ranking.
     code_search_pick_model: str = ""
     # code.bisect_candidates' one-call rerank of the fused top 20.
     code_bisect_llm_rerank_model: str = "gpt-6-luna"
@@ -6572,6 +6615,12 @@ class ModelSettings(BaseModel):
     # The online answer judge's model, which its fingerprint names; "" = no judge. Pick a
     # family other than the answering model's: a same-family judge measures agreement.
     answer_judge_model: Annotated[str, LIVE] = ""
+
+    # --- outbound screen --------------------------------------------------------
+    # The model that may also block an answer bound for an audience wider than its asker
+    # (outbound_screen_enabled); "" = none: detectors and terms only. It can only block:
+    # a failure or a reply that is not a clear verdict withholds the answer.
+    outbound_screen_classifier_model: Annotated[str, LIVE] = ""
 
     @model_validator(mode="after")
     def _check_assistant_provider(self) -> ModelSettings:
@@ -6898,7 +6947,8 @@ class ObservabilitySettings(BaseModel):
     # (/oauth/, /v1/connect/ and /worker-connect/), which are always left out: their
     # URLs carry codes.
     # Call spans (an HTTP op or an MCP `tools/call`) are still recorded on an
-    # excluded path.
+    # excluded path; any other span that would start a trace there, such as an
+    # outbound call, is dropped.
     otel_excluded_urls: str = "/v1/health"
 
     # Scales every op's p99 budget (OP_BUDGETS_P99_MS in server/settings/catalog.py,
@@ -8411,6 +8461,10 @@ class RuntimeSettings(BaseModel):
     # without an override for the pair. '' runs no check, which each source's tier_check
     # reports (docs/architecture/security.md#environment-tiers).
     environment_tier: Annotated[Literal["", "production", "staging", "development"], LIVE] = ""
+    # The deployment's time zone, an IANA name such as Europe/Berlin: a relative due date
+    # quoted in a mined conversation ("tomorrow", "by Friday") is read on the day it was
+    # said there.
+    deployment_time_zone: str = "UTC"
 
     # Flush cadence of the loom.events queue (budget violations); also the
     # visibility delay of those rows and the loss window on a process crash.
@@ -8614,6 +8668,19 @@ class RuntimeSettings(BaseModel):
     # true: endpoint settings' hosts, the inference gateway's and an approved live source's are
     # listed too. false: only the allowlist and loopback are; waits until every process reads it.
     outbound_hosts_implicit: Annotated[bool, LIVE] = True
+
+    @field_validator("deployment_time_zone")
+    @classmethod
+    def _check_time_zone(cls, v: str) -> str:
+        """A name the time zone database holds; UTC needs none."""
+        if v != "UTC":
+            try:
+                ZoneInfo(v)
+            except (ValueError, ZoneInfoNotFoundError) as e:
+                raise ValueError(
+                    f"deployment_time_zone: {v!r} is no time zone; name one such as Europe/Berlin"
+                ) from e
+        return v
 
     @field_validator("outbound_hosts_allowlist")
     @classmethod
@@ -9688,6 +9755,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # Two reads of one namespace's labels in the window and a cached gate check per
     # namespace the page names.
     "assistant.feedback.list": 1000,
+    # A keyed read of the label, a cached gate check per namespace the answer read, an
+    # erasure-ledger read per namespace whose erasure deletes the label (eight at once)
+    # and one insert.
+    "assistant.feedback.close": 400,
     # A keyed read of the answer row, the labeler's checks and one insert.
     "assistant.feedback.submit": 400,
     "audit.list": 200,
@@ -9919,6 +9990,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "conflicts.resolve": 500,
     # Per-item current-revision and audit checks, bounded to 100 suggestions.
     "conflicts.bulk_accept": 5000,
+    # One screen of a host's text: the term list's probe, a reload when it changed, the
+    # detectors over up to outbound_screen_max_chars, and the classifier when one is set.
+    "content.screen": 2500,
+    # Reads the live list, then one synchronous insert of the changes.
+    "content.screen_terms.set": 2000,
+    "content.screen_terms.list": 500,
     "consolidations.list": 200,
     "context.fetch": 150,
     "context.offload": 300,
@@ -10310,6 +10387,18 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # (`documents.admitted_at`) and one access check of its per-item copies
     # (`known_documents`). Not measured.
     "knowledge.suites.decision_sample": 5000,
+    # A labelling action reads the task, the caller's sets (one statement, by their items'
+    # ids in the sort key), their items' heads per item namespace, a checked list read per
+    # eight per-item addresses and the sets' turn maps, and reads a document's text only
+    # where two labels mark a person at different spans or a label's spans need an item
+    # with no turn map; a write first reads the erasure ledger per namespace it names. A
+    # claim first scans the task's items and claims of the kind, then reads at most 256 of
+    # the sets it may take, in up to four rounds of 64: each round reads the rows of the
+    # sets two hold to label (and the names comparing their labels needs) or the reviews
+    # of its free precision items, then the heads and the caller's checked read of the
+    # sets with a seat. It then reads the chosen sets, writes its claims in one insert and
+    # reads them again. Not measured.
+    "knowledge.suites.decision_label": 5000,
     # The row read, with the document's open marks and parse record read beside it; a
     # document with an open code mark then reads its repositories' code reads and check
     # states, never its tracking sections. A meeting or chat document's read is the
@@ -10769,6 +10858,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # Four reads (plain tags, categories, guide, key prefixes), then at most 20 writes,
     # a category write with its embedding call.
     "namespace.tune_apply": 5000,
+    # A plan's work under the vocabulary claim, then one insert of every row written, its
+    # audit rows and the applied version's row.
+    "namespace.apply_ontology": 3000,
     "namespace.browse": 120,
     "namespace.cancel_request": 80,
     # One entry read and two two-step refs reads around a lease take, then one insert. A
@@ -10803,6 +10895,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # The snapshot (cached) and one grouped read of the namespace's triple rows, capped as
     # the tune report's verb read is.
     "namespace.ontology_verbs": 400,
+    # A 1,000-term file parsed, the namespace's rows read once, the file planned against
+    # them and each row it writes checked as a register checks it.
+    "namespace.plan_ontology": 2000,
     "namespace.register": 30,
     "namespace.register_category": 400,
     # Up to 8 code ref resolutions in parallel, each one key-range read of the index's
@@ -11121,6 +11216,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
 # Budgets for the request shapes an op prices separately: a handler that notes a
 # shape (`server.observability.budget_shape`) is held to that shape's budget.
 OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
+    # "drafts": a person's `wrong` on an answer that cited an item to draft on, which after
+    # the label's own work files up to 16 review drafts one after another: a reach check
+    # per namespace, and for each draft a read of the cited item, the report's claim and
+    # read, and a fenced insert (an erasure-ledger read and the insert). The namespaces'
+    # history rules are a wait the budget does not price. Not measured.
+    "assistant.feedback.submit": {"drafts": 1500},
     # "change": a change diagram, which reads a merged PR's diff, drift and lines since the
     # merge on the mirror, or an open PR's overlay, then the touched rows, two one-hop walks
     # and the coverage reads. Three cold-process runs each on an index of 11,557 files: a
@@ -11646,6 +11747,8 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
 # input stays a formula at its call.
 
 LLM_MAX_TOKENS: dict[str, int] = {
+    # The outbound screen's classifier: one JSON boolean.
+    "outbound_screen_classify": 20,
     # The private metric definition drafted from eligible gap or query-history evidence.
     "definition_draft": 1600,
     # namespace.tune's entity types: at most 8, each a name, a sentence and up to 12
@@ -11710,6 +11813,10 @@ LLM_MAX_TOKENS: dict[str, int] = {
     "decision_evidence": 600,
     # the entity extractor: one memory's entities.
     "entity_extract": 160,
+    # the entity extractor in a namespace with entity types: one memory's entities, each an
+    # object of its name and a listed type, about 12 tokens more than the name alone, so 8
+    # long names (paths, URLs) pass the untyped budget and their JSON would be cut off.
+    "entity_extract_typed": 320,
     # memory.search HyDE: the hypothetical answer embedded in place of the query.
     "hyde": 128,
     # knowledge.synthesize with datasets: the knowledge.query plan proposed as JSON.

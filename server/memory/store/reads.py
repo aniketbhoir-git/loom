@@ -1074,6 +1074,32 @@ async def label_heads_by_identity_keys(
     return {identity_key(r): r for r in rows}
 
 
+async def live_ids_by_identity_keys(
+    keys: Sequence[IdentityKey], *, ch: _CHClient | None = None
+) -> dict[IdentityKey, str]:
+    """The memory id of the live head of each of N exact identity keys, read as
+    `label_heads_by_identity_keys` reads the head, and nothing else of it. Keyed by the
+    six-tuple; a key with no live head is absent. Under Postgres, the authority's heads."""
+    if not keys:
+        return {}
+    if pg.enabled():
+        return await pg_memory.live_ids_by_keys(keys)
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        f"""SELECT org, namespace, agent, user_id, session_id, memory_key,
+               toString(memory_id) AS mid
+        FROM loom.memory FINAL
+        PREWHERE (org, namespace, agent, user_id, session_id, memory_key)
+                 IN {{keys:{_IDENTITY_KEY_TUPLE}}}
+        WHERE tombstoned_at IS NULL
+        {_SEQUENTIAL}
+        """,
+        {"keys": list(keys)},
+        "keys",
+    )
+    return {identity_key(r): str(r["mid"]) for r in rows}
+
+
 _GUIDANCE_COLUMNS = (
     "memory_id",
     "memory_type",

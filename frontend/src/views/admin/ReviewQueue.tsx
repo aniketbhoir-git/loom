@@ -402,7 +402,7 @@ const DECIDE: readonly { tab: QueueTab; kinds: readonly string[]; icon: IconName
   { tab: "document_drafts", kinds: ["document_draft"], icon: "document" },
   { tab: "duplicates", kinds: ["duplicate"], icon: "copy" },
   { tab: "definitions", kinds: ["definition_dispute"], icon: "book" },
-  { tab: "reports", kinds: ["report", "correction"], icon: "flag" },
+  { tab: "reports", kinds: ["report", "correction", "answer_report"], icon: "flag" },
   { tab: "upstream", kinds: ["upstream_changed", "names_replaced"], icon: "tree-structure" },
   { tab: "entity_suggestions", kinds: [ENTITY_SUGGESTION_KIND], icon: "connect" },
   { tab: "meetings_chat", kinds: ["discussion_decision"], icon: "chat", own: "decision.review" },
@@ -562,6 +562,14 @@ export function tabWork(work: Work, kinds: readonly string[]): "hidden" | "unkno
   const n = counted.reduce((sum, k) => sum + k.n, 0);
   const capped = counted.length < shown.length || counted.some((k) => k.capped);
   return n === 0 && capped ? "unknown" : { n, capped, settleRole: "" };
+}
+
+/** Whether the Reports tab's count is answer reports alone: the knowledge reports are
+ *  counted, exactly, as none. A count that failed, is unknown or is a floor may hide some. */
+export function onlyAnswerReports(work: Work): boolean {
+  if (work === null || work === "failed") return false;
+  const reports = work.counts.report;
+  return reports?.n === 0 && !reports.capped && (work.counts.answer_report?.n ?? 0) > 0;
 }
 
 /** Whether a To decide tab's count says something waits in it. */
@@ -794,6 +802,10 @@ export function ReviewQueue() {
   const tabScope = useRef(scopeKey);
   const [autoOpened, setAutoOpened] = useState(false);
   const [keptOpen, setKeptOpen] = useState<string | null>(null);
+  // The namespace whose first count opened Reports on answer reports alone: there Reports
+  // opens on its Answers view. Held by namespace, so a switch opens the next one's Reports
+  // as its own count says, from the first draw.
+  const [answersFirst, setAnswersFirst] = useState<string | null>(null);
   useEffect(() => {
     if (tabScope.current === scopeKey) return;
     tabScope.current = scopeKey;
@@ -801,6 +813,7 @@ export function ReviewQueue() {
     setReadFor(null);
     setMoved("");
     setAutoOpened(false);
+    setAnswersFirst(null);
     for (const key of ["tab", "check_state", "upstream", "audit_source", "audit_extractor"]) setViewParam(key, null);
   }, [scopeKey]);
 
@@ -824,7 +837,7 @@ export function ReviewQueue() {
   // A To decide tab shows while something of it waits, or while its count is not known to
   // a role not known to be refused it.
   const readable = (d: { tab: QueueTab }) => !roleKnown || reads[d.tab] !== false;
-  const reports = tabWork(work, ["report"]);
+  const reports = tabWork(work, ["report", "answer_report"]);
   const corrections = tabWork(work, ["correction"]);
   const offered = (d: (typeof DECIDE)[number]) => {
     const w = workOf(d.kinds);
@@ -878,7 +891,8 @@ export function ReviewQueue() {
     if (!choose && (tab !== null || first === null)) return;
     setChoose(false);
     setTab(first);
-  }, [choose, tab, work, counted, first, queueRole.loading]);
+    setAnswersFirst(first === "reports" && onlyAnswerReports(work) ? scopeKey : null);
+  }, [choose, tab, work, counted, first, queueRole.loading, scopeKey]);
   const group =
     tab !== null && browse.some((b) => b.tab === tab) && !decide.some((d) => d.tab === tab) ? "browse" : "decide";
   // The open tab moving to the other group, as a decision or a later count moves it, is
@@ -926,6 +940,7 @@ export function ReviewQueue() {
   const pick = (t: QueueTab | null) => {
     setChoose(false);
     setTab(t);
+    setAnswersFirst(null);
     setMarkedFirst(t === "meetings_chat" && browse.some((b) => b.tab === t));
     // Every pick is written: a reload keeps it.
     setViewParam("tab", t);
@@ -1321,7 +1336,7 @@ export function ReviewQueue() {
                   </Suspense>
                 ) : (
                   <Suspense fallback={<TableSkeleton label="Loading reports" />}>
-                    <ReportsPanel key={scopeKey} />
+                    <ReportsPanel key={scopeKey} startView={answersFirst === scopeKey ? "answers" : undefined} />
                   </Suspense>
                 )}
               </>

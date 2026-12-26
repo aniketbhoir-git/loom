@@ -441,7 +441,8 @@ async def handle_knowledge_links_confirm(
             for r in owned.get(input.finding, {}).values()
             if not r.removed and same_triple(r, a)
         )
-    if counts.written:  # a repeat that writes nothing confirms nothing new
+    written = counts.written > 0
+    if written:  # a repeat that writes nothing confirms nothing new
         metrics.record_finding("confirmed", n.relation)
     return KnowledgeLinksConfirmOutput(
         finding=input.finding,
@@ -450,7 +451,7 @@ async def handle_knowledge_links_confirm(
         to_address=n.to_address,
         authority=authority,
         asserters=asserters,
-        written=counts.written > 0,
+        written=written,
     )
 
 

@@ -201,20 +201,29 @@ async def _step_fetch_namespace_categories(
 
 
 async def _read_ontology(state: WorkflowState) -> None:
-    """Fill the namespace's accepted entity types and verbs (`load_ontology`, cached). A
-    failed read is noted and offers none: the extraction runs without the block."""
-    from server.identity.app.namespace_ontology import load_ontology
+    """Fill the namespace's cached ontology snapshot, which offers each extraction call its
+    entity types and verbs (`_offer_blocks`). A failed read is noted and offers none: the
+    extraction runs without the block."""
+    from server.identity.app.namespace_ontology import load_snapshot
 
     try:
-        entries = await load_ontology(state.org, state.namespace)
+        state.ontology = await load_snapshot(state.org, state.namespace)
     except Exception as e:  # noqa: BLE001 — the ontology only steers the prompt; the ingest stands
         degradations.partial("memory.set_from_messages", "entity_types_unread", e)
         log.warning("set_from_messages: ontology unread (%s); extracting without types", e)
-        return
-    state.namespace_entity_types = [
-        (e.name, e.description) for e in entries if e.kind == "entity_type"
-    ]
-    state.namespace_verbs = [e.name for e in entries if e.kind == "relation_verb"]
+
+
+async def _offer_blocks(state: WorkflowState, messages: list[dict[str, Any]]) -> tuple[str, str]:
+    """The entity-types block of an extraction call over `messages` (`offer_blocks`): every
+    type and verb while they fit the offer, else those these messages name first, so each
+    segment of a long ingest is offered the types it names (`extraction_offer`)."""
+    from server.identity.app.vocabulary import extraction_offer
+    from server.memory.app.extract.prompts import offer_blocks
+
+    if state.ontology is None:
+        return "", ""
+    text = "\n".join(str(m.get("content", "") or "") for m in messages)
+    return offer_blocks(await extraction_offer(state.ontology, text))
 
 
 async def _write_snapshot(state: WorkflowState, facts: list[dict[str, Any]]) -> SnapshotView | None:
@@ -358,7 +367,6 @@ async def _step_llm_extract(
         _use_compact_prompt,
         extract_from_messages,
     )
-    from server.memory.app.extract.prompts import entity_types_block
 
     if settings.llm_disabled():
         # No extractor: a session capture is read as with its model calls off.
@@ -402,6 +410,7 @@ async def _step_llm_extract(
         await _read_ontology(state)
 
     async def _one(seg_messages: list[dict[str, Any]], last: list[dict[str, Any]] | None) -> Any:
+        types_block, types_input = await _offer_blocks(state, seg_messages)
         return await extract_from_messages(
             seg_messages,
             max_tokens=state.max_tokens,
@@ -412,7 +421,8 @@ async def _step_llm_extract(
             operator_policy=state.operator_policy,
             judge=judge_enabled,
             namespace_categories=state.namespace_categories or None,
-            types_block=entity_types_block(state.namespace_entity_types, state.namespace_verbs),
+            types_block=types_block,
+            types_input=types_input,
             coverage_sweep=sweep_override,
             speaker_attribution=not _is_coding_capture(state),
             coverage_sweep_source=(

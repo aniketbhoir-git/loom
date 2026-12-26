@@ -794,7 +794,7 @@ export const AnswerChart = memo(function AnswerChart({ chart }: { chart: Chart }
   );
 });
 
-/** Why the server left a chart out, in words (server/assistant/app/charts.py's reasons). */
+/** Why the server left a chart out, in words (`DropReason` in server/assistant/api/models.py). */
 export const REASON_WORDS: Readonly<Record<string, string>> = {
   unknown_receipt: "it named a query this answer did not run",
   missing_column: "it named a column the query did not return",
@@ -803,6 +803,7 @@ export const REASON_WORDS: Readonly<Record<string, string>> = {
   too_many_series: "it had more series than one chart may draw",
   too_many_charts: "the answer already had its most charts",
   rows_cut: "the query's rows were cut, so it would have missed some",
+  screened: "it showed something your organization keeps out of shared conversations",
 };
 
 /** One muted line per chart the answer left out, with its reason in words. */

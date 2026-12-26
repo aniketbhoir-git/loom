@@ -235,10 +235,13 @@ def proposed_graph(item: Mapping[str, Any]) -> ProcedureGraph:
         raise _bad_graph(item["item"], "nodes and edges are lists of objects") from e
 
 
-def _rejected_at(value: Mapping[str, Any], digest: str) -> Any | None:
-    """The revision at which the procedure's evaluation rejected the topology `digest`,
-    None when it rejected none such or when `digest` is the accepted graph of the
-    revision under test, which proposing again withdraws."""
+def _rejected_entry(value: Mapping[str, Any], digest: str) -> dict[str, Any] | None:
+    """The rejected revision of the procedure whose topology is `digest`, as
+    `procedure.revise` reads it (`procedure.rejected_revisions`: the fields Loom writes
+    there, so a `revision` only where the row holds an integer). None when its evaluation
+    rejected none such or when `digest` is the accepted graph of the revision under test,
+    which proposing again withdraws."""
+    from server.memory.app.procedure import rejected_revisions
     from server.memory.app.procedure_evolve import pending_revision
 
     under_test = pending_revision(dict(value))
@@ -246,10 +249,7 @@ def _rejected_at(value: Mapping[str, Any], digest: str) -> Any | None:
         accepted = ProcedureGraph.model_validate(under_test.get("graph") or {})
         if graph_digest(accepted) == digest:
             return None
-    for rejected in value.get("rejected") or []:
-        if isinstance(rejected, dict) and rejected.get("digest") == digest:
-            return rejected.get("revision")
-    return None
+    return next((r for r in rejected_revisions(dict(value)) if r.get("digest") == digest), None)
 
 
 async def _procedure_target(
@@ -277,13 +277,16 @@ async def _procedure_target(
             reason="no_change",
             item=name,
         )
-    revision = _rejected_at(found.value, digest)  # type: ignore[arg-type]
-    if revision is not None:
+    rejected = _rejected_entry(found.value, digest)  # type: ignore[arg-type]
+    if rejected is not None:
+        # The refusal names the revision by the integer Loom wrote there alone.
+        named = {"revision": rejected["revision"]} if "revision" in rejected else {}
+        at = f" at revision {named['revision']}" if named else ""
         raise ValidationError(
-            f"item {name!r}: this topology was rejected at revision {revision}",
+            f"item {name!r}: this topology was rejected{at}",
             reason="rejected_topology",
             item=name,
-            revision=revision,
+            **named,
         )
     await _refuse_sensitive(item, found)
     scope = {part: target[part] for part in ("agent", "user_id", "session_id")}

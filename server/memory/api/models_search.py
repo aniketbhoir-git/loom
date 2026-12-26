@@ -1166,6 +1166,11 @@ class MemorySearchOutput(AudienceEcho, HoldsPrivateNotes):
     # search): a reply budget's cut of the page parks its dropped rows under them. Private,
     # never on the wire.
     _page_filters: PageFilters | None = None
+    # How the search's own pass applied `entity_type`, as its pages answer it, a reply
+    # budget's cut included: the reads beside the pass add to `type_check` afterwards
+    # (`finish_beside`), and none of their rows is on a later page. None without a type.
+    # Private, never on the wire.
+    _pass_type_check: TypeCheck | None = None
     # A page of the hits a reply budget cut from an earlier answer, whose call recorded them
     # as served (False for a search or a page of its ranked tail). Private, never on the wire.
     _reply_cut: bool = False

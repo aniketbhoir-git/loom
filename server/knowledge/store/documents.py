@@ -1803,6 +1803,21 @@ async def heads_owed_at(org: str, namespace: str, uris: Collection[str]) -> set[
     return {uri for uri, head in heads.items() if head.owed}
 
 
+async def head_versions(org: str, namespace: str, uris: Collection[str]) -> dict[str, int]:
+    """The version of the head of each of `uris` under the Postgres authority
+    (`pg_documents.heads`), live or deleted, owed to ClickHouse or not, read without a
+    title or text; a source with no head is absent. None under the ClickHouse authority,
+    where a source has no head."""
+    from server.core import pg
+
+    if not pg.enabled() or not uris:
+        return {}
+    from server.knowledge.store import pg_documents
+
+    heads = await pg_documents.heads(org, namespace, list(uris), columns=_SOURCE_VERSION)
+    return {uri: int(head.row["version"]) for uri, head in heads.items()}
+
+
 class DocumentOwnerRow(TypedDict):
     """A document's address, whether it is retired, what decides where its text is
     changed (`text_owner`), and who protected it, which decides whether an agent may."""

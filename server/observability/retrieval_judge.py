@@ -459,7 +459,8 @@ async def _judge_counted(item: dict[str, Any]) -> None:
     _judged += 1
 
 
-_q = LoopBoundQueue(name="retrieval-judge", maxsize=_MAX_QUEUE, handle=_judge_counted)
+# Traced: each judgement is a paid model call whose generation needs a trace.
+_q = LoopBoundQueue(name="retrieval-judge", maxsize=_MAX_QUEUE, handle=_judge_counted, traced=True)
 
 
 async def stop() -> None:

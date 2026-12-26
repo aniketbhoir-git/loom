@@ -7,6 +7,9 @@ A cheap presence read comes first, so a namespace without vocabulary reads nothi
 A register or confirm in this process moves the namespace's generation (`forget`), so the
 next read rebuilds and a build that raced the write is not kept; another replica's write,
 and a ref state the follow changed, reach this one within the TTL.
+
+`extraction_offer` reads what memory extraction offers an input of a snapshot's types and
+verbs, within the same limits on the matching done on the event loop.
 """
 
 from __future__ import annotations
@@ -31,8 +34,9 @@ from server.identity.api.models_vocabulary import (
     VocabularyManifestEntry,
 )
 from server.identity.app.code_refs import readable_repo_ids
-from server.identity.domain import type_tree
+from server.identity.domain import ontology_offer, type_tree
 from server.identity.domain import vocabulary_render as render
+from server.identity.domain.ontology_layers import OntologySnapshot
 from server.identity.domain.vocabulary_compile import (
     DESCRIPTION_READ,
     CompiledVocabulary,
@@ -357,6 +361,20 @@ async def find_matches(v: CompiledVocabulary, text: str) -> list[Match]:
     else:
         scan = v.matcher.scan(cut)
     return list(scan.found)
+
+
+async def extraction_offer(snap: OntologySnapshot, *texts: str) -> ontology_offer.Offer:
+    """What memory extraction offers an input of `texts` (`ontology_offer.offer`). An offer
+    that reads the texts does so in a thread when they are longer together than the plugins
+    send, as `find_matches` does, or when the vocabulary is one a compile builds in a
+    thread, since a snapshot's first such offer folds every spelling into its matchers."""
+    able = snap.offerable
+    if able.per_input() and (
+        sum(map(len, texts)) > _MATCH_INLINE_CHARS
+        or len(able.types) + len(able.verbs) > _OFF_LOOP_ENTRIES
+    ):
+        return await asyncio.to_thread(ontology_offer.offer, snap, *texts)
+    return ontology_offer.offer(snap, *texts)
 
 
 @dataclass(frozen=True, slots=True)

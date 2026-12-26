@@ -312,6 +312,68 @@ async def test_each_hit_reads_relations_as_its_namespace_registers_them(
     assert "linked" not in tracked[0] and _others(tracked[1]) == [Q]
 
 
+async def test_a_hit_whose_namespace_lacks_a_relation_is_neither_placed_nor_scoped(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a hit that carries nothing is read anyway: its item placed by a head read
+    and its namespace added to the scope's source plan and extractor checks, inside the
+    op's remaining budget."""
+    a, z = "docs/a.md", "docs/z.md"
+    world.reach |= {"team", "zeta"}
+    world.registries["team"] = relations.index(
+        (relations.RelationDef("tracks", inverse="tracked_by"),)
+    )
+    world.doc(a, ns="team")
+    world.doc(Q, ns="team")
+    world.doc(z, ns="zeta")
+    world.link(Q, Q, a, ns="team", relation="tracks")
+    world.head_reads.clear()
+    scope_for, also = item_links_read.scope_for, []
+
+    async def scoped(org: str, namespace: str, **kw: Any) -> Any:
+        also.append(sorted(kw.get("also", ())))
+        return await scope_for(org, namespace, **kw)
+
+    monkeypatch.setattr(item_links_read, "scope_for", scoped)
+    expand = {"links": {"relations": ["tracked_by"]}}
+    hits = [_hit(a, ns="team"), _hit(z, ns="zeta")]
+    team, zeta = (await _knowledge(monkeypatch, hits, expand=expand))["results"]
+
+    assert _others(team) == [Q] and "linked" not in zeta
+    assert [ns for ns, _uris in world.head_reads if ns == "zeta"] == []
+    assert also == [["team"]]
+
+
+async def test_a_page_whose_namespaces_lack_the_relations_builds_no_scope(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an expansion none of whose hits' namespaces registers the relations sent
+    still builds the links scope (its fan-out, source plan, label scope and audit
+    downgrade) or reads links, or answers its leg otherwise than searched with no hit
+    expanded."""
+    z = "docs/z.md"
+    world.reach |= {"team", "zeta"}
+    world.registries["team"] = relations.index(
+        (relations.RelationDef("tracks", inverse="tracked_by"),)
+    )
+    world.doc(z, ns="zeta")
+    world.head_reads.clear()
+    built: list[str] = []
+
+    async def unbuilt(*_a: Any, **_k: Any) -> Any:
+        built.append("scope")
+        raise AssertionError("an expansion that follows no relation built a scope")
+
+    monkeypatch.setattr(item_links_read, "scope_for", unbuilt)
+    expand = {"links": {"relations": ["tracked_by"]}}
+    answer = await _knowledge(monkeypatch, [_hit(z, ns="zeta")], expand=expand)
+
+    [zeta] = answer["results"]
+    assert "linked" not in zeta and built == [] and world.head_reads == []
+    leg = _leg(answer)
+    assert leg is not None and (leg["state"], leg["hits"]) == ("searched", 0)
+
+
 async def test_expansion_and_fetch_read_the_same_authority_rows(
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1253,14 +1315,16 @@ async def test_a_search_at_a_past_time_refuses_expand(
     assert read == []
 
 
-@pytest.mark.parametrize("model", [SearchInput, KnowledgeSearchInput])
-def test_a_build_without_expand_names_it_ignored(model: Any) -> None:
+@pytest.mark.parametrize("name", ["search.query", "knowledge.search"])
+def test_a_build_without_expand_names_it_ignored(name: str) -> None:
+    op = OPERATIONS_BY_NAME[name]
     fields: dict[str, Any] = {
-        name: (f.annotation, f) for name, f in model.model_fields.items() if name != "expand"
+        f: (info.annotation, info)
+        for f, info in op.input_model.model_fields.items()
+        if f != "expand"
     }
     before = create_model("Before", **fields)  # type: ignore[call-overload]
     args = {"org": ORG, "namespace": "pub", "query": "q", "expand": {"links": {}}}
-    op = next(o for o in OPERATIONS_BY_NAME.values() if o.input_model is model)
     older = dataclasses.replace(op, input_model=before)
 
     assert ignored_block(older, args)["ignored_args"] == ["expand"]

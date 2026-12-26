@@ -286,12 +286,8 @@ async def find_chunks_by_identifier(
     params: dict[str, Any] = {"org": org, "lim": int(limit)}
     for i, v in enumerate(ids):
         params[f"id{i}"] = v
-    where = [
-        "org = {org:String}",
-        await label_scope.where(params, org=org, targets=[namespace]),
-        "tombstoned_at IS NULL",
-        "embedding_dim > 0",
-    ]
+    condition, names = await label_scope.terms(params, org=org, targets=[namespace])
+    where = ["tombstoned_at IS NULL", "embedding_dim > 0"]
     if scope == "private" and agent not in ("*", "-"):
         where.append("agent = {agent:String}")
         params["agent"] = agent
@@ -315,9 +311,11 @@ async def find_chunks_by_identifier(
     # later month), which background merges never collapse, so the rows are read
     # under FINAL — keyed: the subquery finds the matching chunk identities
     # without FINAL (every version, the planner moving position() ahead of the
-    # wide columns), and the outer read re-applies the predicate to those keys
-    # only, where the tombstone of a retired chunk wins.
-    where_sql = " AND ".join(where)
+    # wide columns) by the namespace's names alone, and the outer read re-applies the
+    # predicate to those keys only, with the whole namespace condition, where the
+    # tombstone of a retired chunk wins.
+    where_sql = " AND ".join(["org = {org:String}", condition, *where])
+    keyed_sql = " AND ".join(["org = {org:String}", names, *where])
     return await ch.query_all(
         f"""
         SELECT concat('chunk:', session_id, ':', toString(chunk_index)) AS memory_key,
@@ -330,7 +328,7 @@ async def find_chunks_by_identifier(
         FROM loom.memory_chunks FINAL
         WHERE {where_sql}
           AND ({_CHUNK_KEY}) IN (
-              SELECT DISTINCT {_CHUNK_KEY} FROM loom.memory_chunks WHERE {where_sql}
+              SELECT DISTINCT {_CHUNK_KEY} FROM loom.memory_chunks WHERE {keyed_sql}
           )
         ORDER BY {order_by}
         LIMIT {{lim:UInt32}}
@@ -377,19 +375,25 @@ async def find_chunks_by_session_date(
     # The session digests hold no label column: they take the namespace names alone, and
     # the chunks they date take the whole condition.
     digests = f"org = {{org:String}} AND {label_scope.key_sql(label, params)}"
+    chunk_terms = ["c.tombstoned_at IS NULL", "c.embedding_dim > 0"]
+    if scope == "private" and agent not in ("*", "-"):
+        chunk_terms.append("c.agent = {agent:String}")
+        params["agent"] = agent
+    if user_id is not None:
+        chunk_terms.append("c.user_id = {user_id:String}")
+        params["user_id"] = user_id
     where = [
         "c.org = {org:String}",
         label_scope.namespaces_sql(label, params, alias="c"),
-        "c.tombstoned_at IS NULL",
-        "c.embedding_dim > 0",
+        *chunk_terms,
         "toDate(ss.session_date) BETWEEN toDate({d0:String}) AND toDate({d1:String})",
     ]
-    if scope == "private" and agent not in ("*", "-"):
-        where.append("c.agent = {agent:String}")
-        params["agent"] = agent
-    if user_id is not None:
-        where.append("c.user_id = {user_id:String}")
-        params["user_id"] = user_id
+    # The subquery runs before FINAL: the chunks' names alone, and no digest's date.
+    chunk_where = [
+        "c.org = {org:String}",
+        label_scope.key_sql(label, params, alias="c"),
+        *chunk_terms,
+    ]
     qv = [float(x) for x in (query_embedding or []) if isinstance(x, (int, float))]
     if qv:
         params["qv"] = qv
@@ -399,7 +403,6 @@ async def find_chunks_by_session_date(
     # Read under FINAL, keyed to the identities the subquery finds without it
     # (see find_chunks_by_identifier); the subquery keeps to the sessions with
     # a digest dated in range, a superset of the join's max(valid_at) rule.
-    chunk_where = [w for w in where if not w.startswith("toDate(ss.")]
     return await ch.query_all(
         f"""
         SELECT concat('chunk:', c.session_id, ':', toString(c.chunk_index)) AS memory_key,

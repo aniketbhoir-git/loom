@@ -385,6 +385,22 @@ def test_the_base_is_the_newest_full_backup_within_seven_days_at_this_destinatio
     assert base() == world.completed[0]
 
 
+@pytest.mark.parametrize("group", ["governance", "content"])
+def test_a_backup_names_this_builds_layout_and_takes_the_label_settings_with_both_groups(
+    world: _World, monkeypatch: pytest.MonkeyPatch, group: str
+) -> None:
+    async def existing(ch: Any) -> dict[str, str]:
+        return {**ENGINES, "loom.namespace_label_settings": "MergeTree"}
+
+    monkeypatch.setattr(backup, "_existing_tables", existing)
+    out = world.run(group)
+    assert out.status == "completed" and parse_path(out.path).layout == bg.LAYOUT
+    assert f"Z-m{HEAD}-g{bg.LAYOUT}" in out.path
+    (statement,) = world.backups()
+    assert "TABLE loom.namespace_label_settings" in statement
+    assert "loom.namespace_label_settings" in world.rows[-1].detail["tables"]
+
+
 def test_full_takes_a_backup_with_no_base(world: _World) -> None:
     world.completed = [_full(NOW - timedelta(days=1))]
     out = world.run(full=True)
@@ -849,10 +865,17 @@ def test_a_failed_key_retirement_keeps_the_exit_code_and_logs_one_warning(
 # -- restore --------------------------------------------------------------------------------
 
 
-def _path(group: str, minutes: int, *, since: int | None = None, head: int = HEAD) -> str:
+def _path(
+    group: str,
+    minutes: int,
+    *,
+    since: int | None = None,
+    head: int = HEAD,
+    layout: int = bg.LAYOUT,
+) -> str:
     point = NOW - timedelta(minutes=minutes)
     in_flight = NOW - timedelta(minutes=since) if since is not None else None
-    return backup_path(group, point, head, in_flight, retake=False)  # type: ignore[arg-type]
+    return backup_path(group, point, head, in_flight, retake=False, layout=layout)  # type: ignore[arg-type]
 
 
 def _never(*args: Any, **kwargs: Any) -> Any:
@@ -908,6 +931,11 @@ def offline(world: _World, monkeypatch: pytest.MonkeyPatch) -> _World:
         (
             [("memory", _path("memory", 5, head=GONE))],
             f"this build's migrations no longer hold {GONE}: restore with a Loom build that does",
+        ),
+        (
+            [("memory", _path("memory", 5, layout=bg.LAYOUT + 1))],
+            f"names backup layout {bg.LAYOUT + 1}, newer than this build's {bg.LAYOUT}: restore "
+            "with a Loom build that writes it",
         ),
         ([], "loom backup restore: name the path of each group (--from <group>=<path>)"),
     ],
@@ -984,6 +1012,75 @@ def test_a_restore_migrates_to_the_head_restores_each_group_then_migrates_on(
         "after 2026-06-01T11:40:00.000Z"
     ) in out
     assert "memory: mutations were in flight from 2026-06-01T11:40:00.000Z" in out
+
+
+LABELS = "loom.namespace_label_settings"
+
+
+@pytest.mark.parametrize(
+    ("governance_layout", "content_layout", "source"),
+    [
+        (0, 0, "content"),
+        (bg.LAYOUT, bg.LAYOUT, "governance"),
+        # Paths of one head written by builds on either side of the move.
+        (bg.LAYOUT, 0, "governance"),
+        (0, bg.LAYOUT, "content"),
+    ],
+)
+def test_a_restore_takes_the_label_settings_from_the_path_whose_layout_holds_them(
+    offline: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    governance_layout: int,
+    content_layout: int,
+    source: str,
+) -> None:
+    """They joined the governance group at layout 1 and stayed in the content group: a
+    governance path with no layout lacks them, and every content path holds them. Each set
+    of one head restores them once, from the governance path where it holds them, and their
+    retention ledger entries are cut at the point of that path's group."""
+
+    async def existing(ch: Any) -> dict[str, str]:
+        return {**ENGINES, LABELS: "ReplacingMergeTree"}
+
+    monkeypatch.setattr(backup, "_existing_tables", existing)
+    paths = {
+        "governance": _path("governance", 10, layout=governance_layout),
+        "content": _path("content", 5, layout=content_layout),
+    }
+    assert backup.restore_groups(list(paths.items()), apply=True) == 0
+    sent = _shown(offline.ch.sent)
+    restored = [
+        group
+        for s in sent
+        if s.startswith("RESTORE ") and " AS " not in s
+        for group, path in paths.items()
+        if s.endswith(f"'{path}/')") and f"TABLE {LABELS}" in s
+    ]
+    assert restored == [source]
+    assert sent.count(f"TRUNCATE TABLE {LABELS}") == 1
+    (reset, *_) = [sql for sql in offline.ch.sent if sql in retention_state.RESTORE_RESETS]
+    assert (LABELS in offline.ch.params[reset]["governance_tables"]) == (source == "governance")
+
+
+def test_the_dry_run_names_the_label_settings_under_the_path_that_holds_them(
+    world: _World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The dry run reads the tables of the backup's head from this build's migrations: a
+    governance path with no layout restores the label settings from the content path."""
+    monkeypatch.setattr(backup, "run_restore_step", _never)
+    monkeypatch.setattr(backup, "_migrate", _never)
+    governance, content = _path("governance", 10, layout=0), _path("content", 5, layout=0)
+    pairs = [("governance", governance), ("content", content)]
+    assert backup.restore_groups(pairs, apply=False) == 0
+    restores = [
+        line
+        for line in capsys.readouterr().out.splitlines()
+        if line.startswith("would send: RESTORE ") and "structure_only" not in line
+    ]
+    assert [(f"TABLE {LABELS}," in line, f"'{governance}/'" in line) for line in restores] == [
+        (False, True),
+        (True, False),
+    ]
 
 
 def _cut(minutes: int) -> datetime:
@@ -1092,8 +1189,8 @@ def test_a_failed_final_migrate_names_the_head_and_both_ways_on(
     assert (
         f"loom migrate failed after the restore. The database is complete at migration head "
         f"{HEAD}, with its views running. Run loom migrate again. If a migration's precheck "
-        f"refused: with the Loom build whose newest migration is {HEAD}, run the step above, "
-        "then serve"
+        f"refused: with a Loom build whose newest migration is {HEAD} and that reads every "
+        "restored path, run the step above, then serve"
     ) in err
     assert offline.ch.sent[-1] == "migrate None"
 
@@ -1346,9 +1443,10 @@ def test_the_dry_run_prints_the_statements_and_connects_to_nothing(
         "would record each restored running row of loom.backup_points as failed",
         *(f"would send: TRUNCATE TABLE {t}" for t in memory_tables),
         *restores[1],
-        "would reset each retention ledger entry written after the cut of its table's group "
-        "(governance 2026-06-01T11:54:00.000Z, memory 2026-06-01T11:54:00.000Z, content "
-        "2026-06-01T11:54:00.000Z), so the workers apply it again",
+        "would reset each retention ledger entry written after the cut of the group its "
+        "table was restored from (governance 2026-06-01T11:54:00.000Z, memory "
+        "2026-06-01T11:54:00.000Z, content 2026-06-01T11:54:00.000Z), so the workers apply "
+        "it again",
         "would send, for each refreshable view: SYSTEM START VIEW loom.<view> (SYSTEM START "
         "REPLICATED VIEW on a Replicated or Shared database)",
         "next: loom reconcile --restored clickhouse --point governance=2026-06-01T11:50:00.000Z "

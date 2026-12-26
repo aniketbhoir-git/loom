@@ -56,15 +56,17 @@ KEYS = 3000
 MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
 
 # `n` keys from the `first`th at `version`, half of them the user u-1's and half u-2's, their vectors
-# pseudo-random and distinct, `days` old. No index row goes in with them: what a write
-# that had not yet read the method leaves.
+# distinct and `days` old. Groups of 50 share half their coordinates so the exact
+# neighbours stand out from unrelated keys even after one user's rows are erased.
+# No index row goes in with them, as for a write that had not read the method.
 _INSERT = (
     "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id, scope, "
     "memory_key, memory_type, embedding_model, embedding_dim, embedding, version, status, "
     "created_at, memory_key_embedding) "
     "SELECT {org:String}, {ns:String}, 'writer', if(number % 2 = 0, 'u-1', 'u-2'), '-', "
     "'private', concat('k-', leftPad(toString(number), 5, '0')), 'semantic', {model:String}, "
-    "{dim:UInt16}, arrayMap(i -> toFloat32(cityHash64(number, i, {version:UInt64}) % 2000) "
+    "{dim:UInt16}, arrayMap(i -> toFloat32(cityHash64("
+    "if(i % 2 = 0, intDiv(number, 50), number), i, {version:UInt64}) % 2000) "
     "/ 1000 - 1, range({dim:UInt16})), {version:UInt64}, 'active', "
     "now() - toIntervalDay({days:UInt32}), arrayMap(i -> toFloat32(0), range({dim:UInt16})) "
     "FROM numbers({first:UInt32}, {n:UInt32})"

@@ -804,15 +804,6 @@ _RETIRE_SCAN_KEY = "retire_scan_after"
 _RETIRE_DONE_KEY = "retire_scan_done_at"
 
 
-def _owed_head(state: dict[str, Any], head: str) -> str:
-    """A retry must use the same revision as the commit walk, even if the
-    mirror has moved on. An unversioned record belongs to the indexed head."""
-    from server.code.app.index.dependents import owed_revision
-    from server.code.domain.index.compiler_tiers import state_value
-
-    return owed_revision(state) or state_value(state, "git_head") or head
-
-
 async def _retry_owed(
     repo: Any,
     cfg: Any,
@@ -845,11 +836,11 @@ async def _settle_retired_dependents(
     keep: Any,
     after: str,
 ) -> bool:
-    """The dependents step of the retirement scan; False when it failed and the scan
-    stops for this pass. A held model call stops it: the owed record stays in storage,
-    `keep` saves `after`, the position of the page the scan was on, and the hold is
-    raised so the repository waits. Any other failure, including the read of the
-    current symbol keys, is recorded here in `result.errors`, leaves the record in
+    """The dependents step of the retirement scan; False when it failed and the scan stops
+    for this pass. A held model call stops it: the owed record stays in storage, `keep`
+    saves `after`, the position of the page the scan was on, and the hold is raised so the
+    repository waits. Any other failure, including the read of the current symbol keys, is
+    recorded here in `result.errors` and as the ingest tier's failure, leaves the record in
     storage for the next pass, and saves `after` as a hold does."""
     try:
         await _retry_owed(repo, cfg, head, owed, result, budget)
@@ -860,6 +851,7 @@ async def _settle_retired_dependents(
         result.errors.append(
             f"{cfg.label}: retire: dependents: {type(e).__name__}: {caller_text(e)}"
         )
+        result.tier_failed(cfg, "ingest", f"retire: dependents: {caller_text(e)}")
         logger.warning("code_ingest: retirement dependents failed for %s: %s", cfg.label, e)
         await keep(after)
         return False
@@ -926,7 +918,7 @@ async def _retire_refused(
     and before the dependents step left that record with no refused path to find, so the
     record is settled first, ahead of the scan."""
     try:
-        from server.code.app.index.dependents import owed_in
+        from server.code.app.index.dependents import owed_head, owed_in
         from server.code.app.index.reconcile import owe_dependents
         from server.code.domain.index.compiler_tiers import state_value
 
@@ -951,7 +943,7 @@ async def _retire_refused(
             if await _retire_spent(budget, keep, after, result, cfg, f"retire@0/{len(owed)}"):
                 return
             if not await _settle_retired_dependents(
-                repo, cfg, _owed_head(state, head), owed, result, budget, keep, after
+                repo, cfg, owed_head(state, head), owed, result, budget, keep, after
             ):
                 return
             owed = {}
@@ -1096,7 +1088,7 @@ async def _maybe_reconcile(
         detail = _reconcile_detail(prev)
         if time.time() - float(detail.get("at") or 0) < settings.code_reconcile_interval_seconds:
             return
-        from server.code.app.index.dependents import owed_in
+        from server.code.app.index.dependents import owed_head, owed_in
         from server.code.app.index.reconcile import (
             find_stale_paths,
             heal,
@@ -1109,9 +1101,9 @@ async def _maybe_reconcile(
         owed = owed_in(prev)
         if owed:
             # The drain leg freed what room it could before the walk (`_drain_leg`). No new
-            # writes before the retry: they could change the target groups and make the
-            # saved checkpoint unusable.
-            await _retry_owed(repo, cfg, _owed_head(prev, head), owed, result, budget)
+            # writes before the retry: a write that changes a lookup's targets makes the
+            # retry save that lookup again.
+            await _retry_owed(repo, cfg, owed_head(prev, head), owed, result, budget)
             return
         found = await find_stale_paths(
             repo,
@@ -1490,6 +1482,7 @@ async def _maybe_rechunk(
     if not settings.code_extractor_rechunk_enabled:
         return
     try:
+        from server.code.app.index.dependents import owed_in
         from server.code.domain.extract.extractor_stamp import (
             LANGUAGE_FAMILIES,
             STAGES,
@@ -1500,7 +1493,8 @@ async def _maybe_rechunk(
 
         current, current_stages = extractor_stamp(), stage_stamps()
         current_langs = language_stamps()
-        prev = await repo.all_state(cfg.org, cfg.namespace)
+        with own_write_reads():  # a commit's record may sit on another replica
+            prev = await repo.all_state(cfg.org, cfg.namespace)
         row = prev.get("extractor_stamp") or {}
         value = str(row.get("value") or row.get("state_value") or "")
         try:
@@ -1532,6 +1526,8 @@ async def _maybe_rechunk(
             return
         if action != "heal":
             return  # converged
+        if owed_in(prev):
+            return  # an owed step lists its lookups from the rows a heal rewrites
         # Only the files whose language family's modules moved
         langs = _heal_languages(detail, recorded_langs, current_langs)
         hashes = await repo.live_file_hashes(cfg.org, cfg.namespace)

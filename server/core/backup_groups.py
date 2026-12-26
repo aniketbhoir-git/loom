@@ -1,28 +1,47 @@
 """The table groups a native backup takes, their recovery points, and the statements
 `loom backup run` and `loom backup restore` send (`server/cli/backup.py`).
 
-Every MergeTree table of the schema belongs to one group: `governance` (grants, holds,
-revocations, the audit log, rules, the erasure ledger) and `memory` (live memory, its
-versions and read receipts) are backed up every 30 minutes, `content` (every other table,
-so a new one is backed up the day it lands) once a day. A restore takes one path per group,
-all of one migration head (`restorable_set`). KeeperMap tables and the migration runner's
-`_` tables hold coordination state no restore brings back (`NOT_BACKED_UP`). A rebuild's
-twin `<t>_rebuild` and rollback copy `<t>_pre_rebuild` (`server/core/schema/table_rebuild.py`)
-are left out too: a restore restores only the tables the migrations create, and the rollback
-copy is the rebuild tool's to keep or drop.
+Every MergeTree table of the schema is in one group, and a declared move (`MOVES`) adds a
+second: `governance` (grants, holds, revocations, the audit log, rules, the erasure ledger)
+and `memory` (live memory, its versions and read receipts) are backed up every 30 minutes,
+`content` (every other table, so a new one is backed up the day it lands) once a day. A
+restore takes one path per group, all of one migration head (`restorable_set`). KeeperMap
+tables and the migration runner's `_` tables hold coordination state no restore brings
+back (`NOT_BACKED_UP`). A rebuild's twin `<t>_rebuild` and rollback copy
+`<t>_pre_rebuild` (`server/core/schema/table_rebuild.py`) are left out too: a restore
+restores only the tables the migrations create, and the rollback copy is the rebuild tool's
+to keep or drop.
 
 The retention ledgers (`loom.retention_restamps`, `loom.retention_backfills`,
 `loom.retention_tables`) are content tables that record writes to the tables of every
 group, each backed up at its own point. A restore therefore resets each ledger entry
-written after the point of its table's group, so none records a write the restored rows
-lack, and the workers apply it again (`retention_state.reset_after_restore`).
+written after the point of the group it took the entry's table from, so none records a
+write the restored rows lack, and the workers apply it again
+(`retention_state.reset_after_restore`).
 
 A table joins a group in the change that creates it and never leaves it, even once a
-migration drops it. A restore takes each group's tables from the lists of the build that
-runs it, so a table that moved would be named in the `RESTORE` of a group whose older
-backups lack it, and the backups of its old group would restore it nowhere. A dropped table
-stays listed because a restore of a backup taken before the drop migrates to that backup's
-head, where the table exists again (`tests/unit/test_backup_groups.py` pins the lists).
+migration drops it: a backup taken before a change still holds the table where its group
+put it, and a dropped table stays listed because a restore of a backup taken before the
+drop migrates to that backup's head, where the table exists again
+(`tests/unit/test_backup_groups.py` pins the lists). A table that a later change must back
+up more often joins a second group under a backup layout (`MOVES`): from that layout on,
+`loom backup run` backs it up with both groups and names the layout in each path it writes
+(`-g<layout>`). A restore takes each table from one path, read from the layouts its paths
+name (`Restore`): from the group the table is in now where that group's path holds it, else
+from the group it joined first, whose backups keep it. So every set of paths of one head
+holds each moved table, whichever build wrote each path.
+
+The layout is the writing build's own, never read from the schema. During a rolling upgrade
+build N-1 runs `loom backup run` on N's schema: the path it writes names N's migration head
+but no layout, and holds N-1's lists, which is what a restore reads from it. A build refuses
+a path whose layout is newer than its own before any statement, and a build that predates
+the tag refuses every tagged path the same way, since its path pattern does not match.
+
+A table a change creates straight into `governance` or `memory` is no move, and its
+rolling upgrade leaves a known gap: N-1 backs it up with the content group, whose list is
+every table in neither of its own lists, so a governance or memory path N-1 writes at N's
+head lacks it, and N's restore of that path fails at its `RESTORE` with `Table ... not
+found in backup`. A restore of that group takes a path N wrote.
 
 Pure: nothing here talks to ClickHouse.
 """
@@ -76,6 +95,9 @@ GOVERNANCE_TABLES: Final[frozenset[str]] = frozenset(
     {
         "loom.namespaces",
         "loom.namespace_grants",
+        # A namespace's label settings, whose restrictive changes a restore must not lose
+        # past the hour (`MOVES`).
+        "loom.namespace_label_settings",
         "loom.namespace_invites",
         "loom.namespace_policies",
         "loom.collections",
@@ -158,6 +180,28 @@ NOT_BACKED_UP: Final[Mapping[str, str]] = {
 }
 
 
+@dataclass(frozen=True)
+class Move:
+    """A table that joined group `to` at backup layout `layout`, after it was in `first`: a
+    backup of `to` holds it from that layout on, and every backup of `first` holds it
+    still."""
+
+    table: str
+    first: Group
+    to: Group
+    layout: int
+
+
+MOVES: Final[tuple[Move, ...]] = (
+    # Governed (`governance_fields.GOVERNED_FIELDS`), and a content table since before native
+    # backups began.
+    Move("loom.namespace_label_settings", "content", "governance", 1),
+)
+# The backup layout `loom backup run` writes: the newest move's. Layout 0 is a path with no
+# tag, as every build before the first move wrote.
+LAYOUT: Final = max((m.layout for m in MOVES), default=0)
+
+
 def group_of(table: str) -> Group:
     """The group of `loom.<name>`: content unless a list names it."""
     if table in GOVERNANCE_TABLES:
@@ -165,23 +209,74 @@ def group_of(table: str) -> Group:
     return "memory" if table in MEMORY_TABLES else "content"
 
 
-def tables_of(group: Group, existing: Iterable[str]) -> list[str]:
-    """The tables of `group` among `existing`, the schema's MergeTree-family tables
-    (`system.tables`, as `loom.<name>`), in name order. Content is every table in neither
-    list: a new table is backed up the day it lands. A rebuild's twin `<t>_rebuild` and
-    rollback copy `<t>_pre_rebuild` are in no group: every twin a rebuild fills and exchanges
-    in takes its name from these suffixes, and no migration creates a table under either
+def holds(group: Group, table: str, layout: int = LAYOUT) -> bool:
+    """Whether a backup of `group` written at backup layout `layout` holds `table`, where
+    the schema has it: a moved table in the group it joined first at every layout, and in
+    the group it joined later from that move's layout on."""
+    for move in MOVES:
+        if move.table == table and group in (move.first, move.to):
+            return group == move.first or layout >= move.layout
+    return group_of(table) == group
+
+
+def groups_holding(table: str) -> tuple[Group, ...]:
+    """Every group whose backups hold `table` at this build's layout, in `GROUPS` order.
+    Every group a backup of any layout holds it under is among these, since a moved table's
+    first group holds it at every layout."""
+    return tuple(g for g in GROUPS if holds(g, table))
+
+
+def tables_of(group: Group, existing: Iterable[str], layout: int = LAYOUT) -> list[str]:
+    """The tables of `group` at backup layout `layout` among `existing`, the schema's
+    MergeTree-family tables (`system.tables`, as `loom.<name>`), in name order. Content is
+    every table in neither list, and each moved table it held first: a new table is backed
+    up the day it lands. A rebuild's twin `<t>_rebuild` and rollback copy `<t>_pre_rebuild`
+    are in no group: every twin a rebuild fills and exchanges in takes its name from these
+    suffixes, and no migration creates a table under either
     (`tests/unit/test_backup_groups.py` checks the second). No `loom._` table is in any group
     either: the migration runner's tables, a provider change's copies and a restore's
     structure copies."""
     return sorted(
         t
         for t in set(existing)
-        if group_of(t) == group
+        if holds(group, t, layout)
         and t not in NOT_BACKED_UP
         and not t.startswith("loom._")
         and not t.endswith((TWIN_SUFFIX, PRE_SUFFIX))
     )
+
+
+@dataclass(frozen=True)
+class Restore:
+    """A restore of one path per group of `layouts`, each with the backup layout its path
+    names."""
+
+    layouts: Mapping[Group, int]
+
+    def source(self, table: str) -> Group:
+        """The group whose path the restore takes `table` from: the group it is in now where
+        that path holds it, else the other group whose path does. A table no path holds
+        keeps what the migrate wrote, as the tables of a group with no path do: one of its
+        groups that has no path, which it always has, since a path of a moved table's first
+        group holds it at every layout."""
+        named = [g for g in groups_holding(table) if g in self.layouts]
+        found = [g for g in named if holds(g, table, self.layouts[g])]
+        if found:
+            return group_of(table) if group_of(table) in found else found[0]
+        return next(g for g in groups_holding(table) if g not in named)
+
+    def tables(self, group: Group, existing: Iterable[str]) -> list[str]:
+        """The tables of `existing` the restore takes from the path of `group`."""
+        return [
+            t for t in tables_of(group, existing, self.layouts[group]) if self.source(t) == group
+        ]
+
+    def listed(self, group: Group) -> list[str]:
+        """The tables a list or a move names whose rows the restore takes from `group`, or
+        would were it given a path: a retention ledger entry of any other table is cut at
+        the content point."""
+        named = GOVERNANCE_TABLES | MEMORY_TABLES | {m.table for m in MOVES}
+        return sorted(t for t in named if self.source(t) == group)
 
 
 # `backup_destination`: a named collection on the deployment's bucket, or a backup disk.
@@ -241,11 +336,12 @@ def restore_statement(tables: list[str], dest: str, *, restore_id: str) -> str:
 
 
 # A backup's path names what a restore needs and the backup cannot hold: its group, its
-# point, the migration head it was taken at, the oldest mutation in flight, and a retake.
+# point, the migration head it was taken at, the backup layout of the build that wrote it
+# (none for layout 0), the oldest mutation in flight, and a retake.
 STAMP: Final = "%Y%m%dT%H%M%S%f"
 PATH_RE: Final = re.compile(
     r"^(?P<group>governance|memory|content)/(?P<point>\d{8}T\d{9})Z-m(?P<head>\d+)"
-    r"(?:-i(?P<in_flight>\d{8}T\d{9})Z)?(?P<retake>-r1)?$"
+    r"(?:-g(?P<layout>[1-9]\d*))?(?:-i(?P<in_flight>\d{8}T\d{9})Z)?(?P<retake>-r1)?$"
 )
 # What every reason a restore's paths are refused for starts with (`parse_path`,
 # `server.cli.backup.restore_refusal`).
@@ -259,12 +355,18 @@ class BackupPath:
     head: int
     in_flight_since: datetime | None
     retake: bool = False
+    layout: int = LAYOUT
 
     @property
     def path(self) -> str:
         """The path this was parsed from."""
         return backup_path(
-            self.group, self.point, self.head, self.in_flight_since, retake=self.retake
+            self.group,
+            self.point,
+            self.head,
+            self.in_flight_since,
+            retake=self.retake,
+            layout=self.layout,
         )
 
     @property
@@ -279,11 +381,19 @@ def _stamp(t: datetime) -> str:
 
 
 def backup_path(
-    group: Group, point: datetime, head: int, in_flight_since: datetime | None, *, retake: bool
+    group: Group,
+    point: datetime,
+    head: int,
+    in_flight_since: datetime | None,
+    *,
+    retake: bool,
+    layout: int = LAYOUT,
 ) -> str:
-    """`<group>/<point>Z-m<head>[-i<in_flight_since>Z][-r1]`, from server times and an
-    integer only, so no caller text reaches a statement."""
+    """`<group>/<point>Z-m<head>[-g<layout>][-i<in_flight_since>Z][-r1]`, from server times
+    and integers only, so no caller text reaches a statement. Layout 0 names none."""
     path = f"{group}/{_stamp(point)}Z-m{head}"
+    if layout:
+        path += f"-g{layout}"
     if in_flight_since is not None:
         path += f"-i{_stamp(in_flight_since)}Z"
     return path + ("-r1" if retake else "")
@@ -305,6 +415,7 @@ def parse_path(path: str) -> BackupPath:
         head=int(m["head"]),
         in_flight_since=_parsed_stamp(in_flight) if in_flight else None,
         retake=m["retake"] is not None,
+        layout=int(m["layout"] or 0),
     )
 
 

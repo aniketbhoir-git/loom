@@ -35,7 +35,7 @@ import asyncio
 import dataclasses
 import functools
 import logging
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime
@@ -1083,7 +1083,7 @@ async def apply_refines(
     refused: list[str] | None = None,
     replaced: list[ConflictPeer] | None = None,
     flagged: set[str] | None = None,
-    by_decision: bool = False,
+    decided: Collection[str] = (),
 ) -> int:
     """The `refines` verdict, after the new row is in: every non-pinned peer
     the new row replaces is superseded (status, superseded_by = the new row,
@@ -1105,10 +1105,10 @@ async def apply_refines(
     A peer whose standing is above the new row's (`server.memory.domain.standing`) is
     not retired: the pair is flagged for review, unless stored in a derived shadow, and
     recorded (`auto_resolution.refuse_outranked`), its id is added to `refused`, and the
-    new row's id to `flagged` when the flag landed on it. With
-    `by_decision` (a writer's keep in review of the rows it was shown it replaces),
-    standing is not read: no row outranks a writer's decision. A pin, a lock or a row
-    judged alone (a definition, requirement, hypothesis or experiment) still refuses."""
+    new row's id to `flagged` when the flag landed on it. The standing of a peer
+    `decided` names (a writer's keep in review of the rows it was shown it replaces) is
+    not read: no row outranks a writer's decision. A pin, a lock or a row judged alone (a
+    definition, requirement, hypothesis or experiment) still refuses."""
     from server.core.ch import sequential_reads
     from server.memory.store import get_by_id, supersede_duplicates
 
@@ -1151,7 +1151,6 @@ async def apply_refines(
     ]
     n = 0
     if victims:
-        from server.memory.app import standing as row_standing
         from server.memory.app.auto_resolution import (
             NEWEST_WINS_CONTRADICTION,
             RetirementTracker,
@@ -1160,19 +1159,11 @@ async def apply_refines(
             refuse_outranked,
             settle_retirements,
         )
-        from server.memory.domain import standing
         from server.memory.domain.lock import refuses_cross_key_retirement
 
         # A peer whose standing is above the new row's is left live and sent to review,
-        # unless its writer decided the retirement itself. Each victim is named: the
-        # tracker judges an unnamed one against the lowest standing, which any row outranks.
-        behind = (
-            dict.fromkeys((str(v["memory_id"]) for v in victims), standing.DECIDED)
-            if by_decision
-            else await row_standing.behind(
-                org, namespace, victims, ch=ch, known=[] if new_row is None else [new_row]
-            )
-        )
+        # unless its writer decided the retirement itself.
+        behind = await _victims_behind(org, namespace, victims, decided, new_row, ch)
         tracker = RetirementTracker(
             lambda row: (
                 refuses_cross_key_retirement(row) or (skip_peer is not None and skip_peer(row))
@@ -1221,6 +1212,34 @@ async def apply_refines(
                 intent=intent,
             )
     return n
+
+
+async def _victims_behind(
+    org: str,
+    namespace: str,
+    victims: list[dict[str, Any]],
+    decided: Collection[str],
+    new_row: Any,
+    ch: Any,
+) -> dict[str, float]:
+    """The standing of each of `victims` against `new_row` (`standing.behind`): a peer
+    `decided` names stands at `standing.DECIDED` unread, every other is read. Each victim
+    is named: the tracker judges an unnamed one against the lowest standing, which any row
+    outranks."""
+    from server.memory.app import standing as row_standing
+    from server.memory.domain import standing
+
+    chosen = {str(i) for i in decided}
+    judged = [v for v in victims if str(v["memory_id"]) not in chosen]
+    behind: dict[str, float] = dict.fromkeys(
+        (str(v["memory_id"]) for v in victims if str(v["memory_id"]) in chosen),
+        standing.DECIDED,
+    )
+    if judged:
+        behind |= await row_standing.behind(
+            org, namespace, judged, ch=ch, known=[] if new_row is None else [new_row]
+        )
+    return behind
 
 
 async def check_against_shared(

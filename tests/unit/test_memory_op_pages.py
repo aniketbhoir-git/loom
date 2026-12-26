@@ -460,7 +460,9 @@ def _procedure_rows(monkeypatch: pytest.MonkeyPatch, names: list[str]) -> dict[s
 
     async def by_keys(_ident: Any, keys: list[str], **_: Any) -> list[Any]:
         return [
-            SimpleNamespace(memory_key=k, value=rows[k], expires_at=None) for k in keys if k in rows
+            SimpleNamespace(memory_key=k, value=rows[k], expires_at=None, source_class="asserted")
+            for k in keys
+            if k in rows
         ]
 
     async def goal_sims(org: str, goal: str, keys_by_ns: dict[str, list[str]]) -> Any:

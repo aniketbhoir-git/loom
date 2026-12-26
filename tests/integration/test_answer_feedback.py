@@ -17,10 +17,18 @@ An admin of the home namespace lists its labelled answers: each with the label i
 a note only for an admin who reads every namespace the answer read, and cited items only
 in namespaces the admin reads. A token bound to an audience is refused: the list cannot
 keep people's notes to one.
+
+A person's `wrong` files one open review draft on each verified item the answer cited
+that still holds the cited version, in a namespace the labeler reads, and a repeat files
+none. A person's thumbs-down with
+a note waits in the home namespace's worklist until an admin who reads every namespace
+the answer read closes it; a newer label waits again, and a user erasure of the labeler
+takes their reports.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -35,15 +43,22 @@ import httpx
 import pytest
 
 from server.assistant.domain.feedback import CitedItem, LabelRow, effective_label
+from server.memory.domain.provenance import ANSWER_FEEDBACK_ACTOR
+from server.settings import settings
+from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
+from tests.integration import _knowledge_reports
 from tests.integration._answer_fixtures import (
     RETENTION_DAYS,
+    answer_reports,
     answer_row_of,
+    close_label,
     finished_answer,
     label_of,
     list_answers,
     rows_of,
     seed_answer,
     seed_rows,
+    stored_label,
     submit_label,
 )
 from tests.integration._audience_world import audience_world, person_token
@@ -52,6 +67,7 @@ from tests.integration._eventually import (
     eventually,
     overrides_adopted,
 )
+from tests.integration._op_timing import timed_post
 from tests.integration._resources import auth_on, past_rate_limit, unique_org
 
 pytestmark = pytest.mark.asyncio
@@ -783,3 +799,318 @@ async def test_assistant_feedback_list_out_of_reach_answers_as_missing(
     assert answer.run_id not in theirs.text
     own = w.person(_email("admin"), [w.home], role="admin")
     assert (await _listed(w, own, answer.run_id))["effective"]["label"] == "wrong"
+
+
+async def _call(w: World, token: str, op: str, /, **body: Any) -> dict[str, Any]:
+    """`op` on the home namespace, as `token`; it must answer 200."""
+    sent = {"org": w.org, "namespace": w.home, **body}
+    headers = {"Authorization": f"Bearer {token}"}
+    r = await past_rate_limit(lambda: w.client.post(f"/v1/{op}", json=sent, headers=headers))
+    assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:400]}"
+    return dict(r.json())
+
+
+async def _document(w: World, token: str, uri: str) -> CitedItem:
+    """A document written at `uri` in the home namespace, cited as a verified read of it."""
+    await _call(w, token, "knowledge.add", source_uri=uri, title="Refunds", content=NOTE)
+    doc = await _call(w, token, "knowledge.get", source_uri=uri)
+    return CitedItem("document", w.home, uri, doc["revision"], -1, True, doc["doc_id"])
+
+
+_DRAFT_COLUMNS = (
+    "namespace, target_kind, target_key, target_version, kind, state, reporter, actor,"
+    " source_class, run_id"
+)
+
+
+async def _drafts(ch_client: Any, w: World, count: int) -> list[tuple[Any, ...]]:
+    """The org's reports, in every namespace, once it holds at least `count`."""
+
+    async def filed() -> list[tuple[Any, ...]]:
+        rows = await _knowledge_reports.held(ch_client, w.org, _DRAFT_COLUMNS)
+        return rows if len(rows) >= count else []
+
+    return await eventually(filed, description=f"{count} reports to be held")
+
+
+async def test_a_persons_wrong_files_a_draft_on_each_cited_item_still_at_its_version(
+    world: World, ch_client: Any
+) -> None:
+    """Of a verified document, a verified memory, an unverified memory, a version the
+    memory is not at, a document revised since the answer cited it and a memory in a
+    namespace the asker does not read, a person's `wrong` files the first two as open
+    drafts under the server's own actor with the labeler as reporter; a repeat files
+    nothing new, and automation's `wrong` files none."""
+    w = world
+    writer = w.person(_email("writer"), [w.home, w.read], role="writer")
+    document = await _document(w, writer, f"kb://acme/refunds-{uuid.uuid4().hex[:6]}.md")
+    revised = await _document(w, writer, f"kb://acme/billing-{uuid.uuid4().hex[:6]}.md")
+    await _call(
+        w, writer, "knowledge.add", source_uri=revised.item_key, title="Refunds", content="Revised."
+    )
+    key = "refunds/window"
+    await _call(w, writer, "memory.set", agent="support", memory_key=key, value=NOTE)
+    fact = await _call(w, writer, "memory.get", agent="support", memory_key=key)
+    memory = CitedItem("memory", w.home, key, fact["version"], -1, True)
+    unverified = CitedItem("memory", w.home, "refunds/annual", 1, -1, False)
+    moved = CitedItem("memory", w.home, key, fact["version"] + 1, -1, True)
+    there = {"namespace": w.read, "agent": "support", "memory_key": key}
+    await _call(w, writer, "memory.set", **there, value=NOTE)
+    elsewhere = await _call(w, writer, "memory.get", **there)
+    unread = CitedItem("memory", w.read, key, elsewhere["version"], -1, True)
+    cited = [document, memory, unverified, moved, revised, unread]
+    answer = finished_answer(w.org, w.home, read=[w.read], citations=cited)
+    seed_answer(ch_client, answer, asker=w.asker)
+    asker = w.person(w.asker, [w.home])
+
+    first = await submit_label(w.client, asker, w.org, answer.run_id, "wrong")
+    assert first.status_code == 200, first.text[:400]
+    assert (first.json()["drafts_opened"], first.json()["answer_report"]) == (2, False)
+    draft = ("incorrect", "open", w.asker, ANSWER_FEEDBACK_ACTOR, "derived", answer.run_id)
+    # Nothing on the revised document, and nothing in the namespace the asker does not read.
+    expected = [
+        (w.home, "document", document.item_key, document.version, *draft),
+        (w.home, "memory", key, memory.version, *draft),
+    ]
+    assert await _drafts(ch_client, w, 2) == expected
+
+    again = await submit_label(w.client, asker, w.org, answer.run_id, "wrong", NOTE)
+    assert again.status_code == 200, again.text[:400]
+    assert (again.json()["drafts_opened"], again.json()["answer_report"]) == (2, True)
+    bot = w.mint(org=w.org, namespaces=[w.home, w.read], roles=["viewer"], subject="triage-bot")
+    automation = await submit_label(w.client, bot, w.org, answer.run_id, "wrong", NOTE)
+    assert automation.status_code == 200, automation.text[:400]
+    assert (automation.json()["drafts_opened"], automation.json()["answer_report"]) == (0, False)
+    assert await _drafts(ch_client, w, 2) == expected
+
+
+async def test_a_wrong_on_an_answer_citing_the_most_items_stays_in_its_budget(
+    world: World, ch_client: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A person's `wrong` on an answer that cited sixteen items, eight documents and eight
+    memories, files sixteen drafts inside the submit's `drafts` budget: twenty labels, each
+    on a run of its own so each files all sixteen, the slowest of them the p99. Two labels
+    sent first are not timed: they warm the caches a first call pays for, which would
+    otherwise decide the slowest of twenty. The timings print on a pass too, so a run's
+    log holds the figure the drafts' cap is judged by."""
+    w = world
+    writer = w.person(_email("writer"), [w.home], role="writer")
+    cited = [await _document(w, writer, f"kb://acme/page-{i}.md") for i in range(8)]
+    for i in range(8):
+        key = f"refunds/rule-{i}"
+        await _call(w, writer, "memory.set", agent="support", memory_key=key, value=NOTE)
+        fact = await _call(w, writer, "memory.get", agent="support", memory_key=key)
+        cited.append(CitedItem("memory", w.home, key, fact["version"], -1, True))
+    asker = w.person(w.asker, [w.home])
+    warm_up, measured = 2, 20
+    taken = []
+    for n in range(warm_up + measured):
+        answer = finished_answer(w.org, w.home, citations=cited)
+        seed_answer(ch_client, answer, asker=w.asker)
+        body = {"org": w.org, "run_id": answer.run_id, "label": "wrong"}
+        # Only the send that was served is timed: a rate limit's wait is not the op's.
+        r, ms = await timed_post(w.client, asker, "assistant.feedback.submit", body)
+        assert r.status_code == 200, r.text[:400]
+        assert r.json()["drafts_opened"] == 16, r.json()
+        if n >= warm_up:
+            taken.append(ms)
+    drafts_ms = OP_SHAPE_BUDGETS_P99_MS["assistant.feedback.submit"]["drafts"]
+    with capsys.disabled():
+        print(f"\na wrong filing 16 drafts took {sorted(round(t) for t in taken)} ms")
+    assert max(taken) <= drafts_ms * settings.latency_budget_multiplier, taken
+
+
+def _waiting(body: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """The answer reports a worklist answer lists, each (run id, labeler, label)."""
+    return [
+        (e["target_key"], e["ref"], e["label"])
+        for e in body["entries"]
+        if e["kind"] == "answer_report"
+    ]
+
+
+async def _worklist(w: World, token: str, want: int, **body: Any) -> dict[str, Any]:
+    """The home namespace's answer reports, once `want` of them wait."""
+
+    async def read() -> dict[str, Any] | None:
+        r = await answer_reports(w.client, token, w.org, w.home, **body)
+        assert r.status_code == 200, r.text[:400]
+        [kind] = r.json()["kinds"]
+        return r.json() if kind["total"] == want else None
+
+    return await eventually(read, description=f"{want} answer reports to wait")
+
+
+async def test_a_thumbs_down_with_a_note_waits_until_an_admin_closes_it(
+    world: World, ch_client: Any
+) -> None:
+    w = world
+    answer = finished_answer(w.org, w.home, read=[w.read])
+    seed_answer(ch_client, answer, asker=w.asker)
+    asker = w.person(w.asker, [w.home])
+    sent = await submit_label(w.client, asker, w.org, answer.run_id, "partly_correct", NOTE)
+    assert sent.status_code == 200, sent.text[:400]
+    assert (sent.json()["drafts_opened"], sent.json()["answer_report"]) == (0, True)
+
+    admin = w.person(_email("admin"), [w.home, w.read], role="admin")
+    listed = await _worklist(w, admin, 1)
+    assert _waiting(listed) == [(answer.run_id, w.asker, "partly_correct")]
+    [kind] = (await _worklist(w, admin, 1, count_only=True))["kinds"]
+    assert (kind["settle_op"], kind["listing_role"]) == ("assistant.feedback.close", "admin")
+    item = await _listed(w, admin, answer.run_id, open_only=True)
+    assert item["labels"][0]["waiting"] is True
+
+    opened = stored_label(ch_client, w.org, answer.run_id, w.asker)
+    assert opened is not None
+    closed = await close_label(w.client, admin, w.org, answer.run_id, w.asker)
+    assert closed.status_code == 200, closed.text[:400]
+    assert closed.json() == {"closed": True}
+    assert _waiting(await _worklist(w, admin, 0)) == []
+
+    async def closed_copy() -> dict[str, Any] | None:
+        row = stored_label(ch_client, w.org, answer.run_id, w.asker)
+        return row if row is not None and row["version"] != opened["version"] else None
+
+    # The close copies every column of the label, its `ts` too, at the next version.
+    copy = await eventually(closed_copy, description="the closed copy to be stored")
+    changed = ("closed_at", "version")
+    assert {k: v for k, v in copy.items() if k not in changed} == {
+        k: v for k, v in opened.items() if k not in changed
+    }
+    assert copy["version"] == opened["version"] + 1
+    assert copy["closed_at"] > opened["closed_at"]
+    twice = await close_label(w.client, admin, w.org, answer.run_id, w.asker)
+    assert (twice.status_code, twice.json()) == (200, {"closed": False})
+    item = await _listed(w, admin, answer.run_id, run_id=answer.run_id)
+    assert (item["labels"][0]["closed"], item["labels"][0]["waiting"]) == (True, False)
+    page = await list_answers(w.client, admin, w.org, w.home, open_only=True)
+    assert page.status_code == 200, page.text[:400]
+    assert answer.run_id not in {i["run_id"] for i in page.json()["items"]}
+
+    relabel = await submit_label(w.client, asker, w.org, answer.run_id, "unsure", "Not sure.")
+    assert relabel.status_code == 200, relabel.text[:400]
+    assert _waiting(await _worklist(w, admin, 1)) == [(answer.run_id, w.asker, "unsure")]
+
+
+async def test_a_waiting_answer_is_listed_past_the_default_window(
+    world: World, ch_client: Any
+) -> None:
+    """A thumbs-down with a note on a run answered 40 days ago is listed by the waiting
+    answers, and by the worklist, and not by the default list."""
+    w = world
+    answer = finished_answer(w.org, w.home)
+    row = seed_answer(ch_client, answer, asker=w.asker, ago=timedelta(days=40))
+    seed_rows(ch_client, [label_of(row, w.asker, "wrong", note=NOTE)])
+    admin = w.person(_email("admin"), [w.home], role="admin")
+    assert (await _listed(w, admin, answer.run_id, open_only=True))["labels"][0]["waiting"]
+    assert _waiting(await _worklist(w, admin, 1)) == [(answer.run_id, w.asker, "wrong")]
+    default = await list_answers(w.client, admin, w.org, w.home)
+    assert default.status_code == 200, default.text[:400]
+    assert answer.run_id not in {i["run_id"] for i in default.json()["items"]}
+
+
+async def test_a_user_erasure_of_the_labeler_takes_their_answer_reports(
+    world: World, ch_client: Any
+) -> None:
+    """After a user erasure of the labeler, none of their answer reports waits, and the
+    census counts none of their rows, the closed copy of a label included."""
+    w = world
+    labeler = _email("labeler")
+    waiting, closed = (finished_answer(w.org, w.home) for _ in range(2))
+    for answer in (waiting, closed):
+        row = seed_answer(ch_client, answer, asker=w.asker)
+        seed_rows(ch_client, [label_of(row, labeler, "unsure", note=NOTE)])
+    admin = w.person(_email("admin"), [w.home], role="admin")
+    assert len(_waiting(await _worklist(w, admin, 2))) == 2
+    shut = await close_label(w.client, admin, w.org, closed.run_id, labeler)
+    assert (shut.status_code, shut.json()) == (200, {"closed": True}), shut.text[:400]
+    assert _waiting(await _worklist(w, admin, 1)) == [(waiting.run_id, labeler, "unsure")]
+
+    ops = w.mint(org=w.org, namespaces=["*"], roles=["org_admin", "admin"], subject="ops")
+    erased = await past_rate_limit(
+        lambda: w.client.post(
+            "/v1/erasure.request",
+            json={
+                "org": w.org,
+                "scope_type": "user_id",
+                "scope_value": labeler,
+                "requester": "ops@example.com",
+            },
+            headers={"Authorization": f"Bearer {ops}"},
+            timeout=180.0,
+        )
+    )
+    assert erased.status_code == 200, erased.text[:400]
+    receipt = erased.json()
+    assert receipt["status"] == "completed", receipt
+    assert receipt["census"]["loom.answer_feedback"] == 0, receipt["census"]
+    assert _waiting(await _worklist(w, admin, 0)) == []
+    for answer in (waiting, closed):
+        assert [r["kind"] for r in rows_of(ch_client, w.org, answer.run_id)] == ["answer"]
+
+
+async def _cli_close(
+    w: World,
+    token: str,
+    run_id: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> tuple[int, str]:
+    """`loom call assistant.feedback.close` on the asker's label of `run_id` as `token`,
+    naming no namespace: its exit code and what it printed on standard error."""
+    from loom import cli
+
+    monkeypatch.setenv("LOOM_API_KEY", token)
+    capsys.readouterr()
+    argv = ["call", "assistant.feedback.close", f"run_id={run_id}", f"labeler={w.asker}"]
+    # The CLI runs its own event loop.
+    code = await asyncio.to_thread(cli.main, [*argv, "--org", w.org, "--server", w.url])
+    return code, capsys.readouterr().err
+
+
+def _said(response: httpx.Response) -> str:
+    """The line `loom call` prints for the refusal `response` answers."""
+    detail = response.json()["detail"]
+    return f"[{detail['code']}] {detail['message']}"
+
+
+async def test_a_close_needs_admin_of_the_home_namespace_and_the_notes_reach(
+    world: World,
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A viewer of every namespace the answer read, who holds admin on none, is refused by
+    the op's role gate with the same 403 for this run and for one that never ran. An admin
+    of the home namespace who does not read the other one is refused without the other
+    namespace's name, and a labeler with no label on the run answers as missing; an admin
+    of both closes it. `loom call`, which names no namespace, is answered as HTTP is. The
+    admins of another namespace or org are answered as missing in
+    test_cross_principal_leakage.py."""
+    w = world
+    answer = finished_answer(w.org, w.home, read=[w.read])
+    row = seed_answer(ch_client, answer, asker=w.asker)
+    seed_rows(ch_client, [label_of(row, w.asker, "wrong", note=NOTE)])
+    absent = f"assistant-{uuid.uuid4().hex}"
+
+    viewer = w.person(_email("viewer"), [w.home, w.read])
+    theirs = await close_label(w.client, viewer, w.org, answer.run_id, w.asker)
+    nobody = await close_label(w.client, viewer, w.org, absent, w.asker)
+    assert _missing(theirs, answer.run_id)[:2] == (403, "AUTH_INSUFFICIENT"), theirs.text[:400]
+    assert _missing(theirs, answer.run_id) == _missing(nobody, absent)
+
+    home_admin = w.person(_email("a-admin"), [w.home], role="admin")
+    refused = await close_label(w.client, home_admin, w.org, answer.run_id, w.asker)
+    assert refused.status_code == 403, refused.text[:400]
+    assert refused.json()["detail"]["reason"] == "note_unreadable"
+    assert w.read not in refused.text and NOTE not in refused.text
+    code, err = await _cli_close(w, home_admin, answer.run_id, monkeypatch, capsys)
+    assert code == 1 and _said(refused) in err and "reason: note_unreadable" in err, err
+    assert w.read not in err and NOTE not in err
+    no_label = await close_label(w.client, home_admin, w.org, answer.run_id, _email("nobody"))
+    assert no_label.status_code == 404, no_label.text[:400]
+
+    both = w.person(_email("admin"), [w.home, w.read], role="admin")
+    assert _waiting(await _worklist(w, both, 1)) == [(answer.run_id, w.asker, "wrong")]
+    closed = await close_label(w.client, both, w.org, answer.run_id, w.asker)
+    assert (closed.status_code, closed.json()) == (200, {"closed": True}), closed.text[:400]

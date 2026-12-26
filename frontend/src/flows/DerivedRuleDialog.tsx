@@ -7,6 +7,7 @@ import { listKnowledgeSources } from "../api/knowledgeSources";
 import {
   DERIVED_PATH_DEFAULT,
   registerDerivedRule,
+  termMoved,
   type DerivedStep,
   type OntologyEntry,
   type OntologyStatus,
@@ -19,6 +20,7 @@ import { ApiError } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { useIdentity } from "../lib/state";
+import { movedWords } from "../views/structure/MovedNotice";
 
 // The facet choice that projects nothing; a facet field is a lower_snake name, never this.
 const NO_FACET = "-";
@@ -65,7 +67,8 @@ export function pastLimit(steps: number, most: number): string | null {
  * direction and, after the first, whether the path may end before it, and the facet field
  * of the linked items to return, read from the namespace's sources, None first. An edit of
  * a retired rule stores it accepted again. A stored path longer than `maxPath` is shown
- * whole, with a line naming the steps past the limit, until the admin removes them.
+ * whole, with a line naming the steps past the limit, until the admin removes them. An
+ * edit of a rule changed since the list was read says who changed it and re-reads the list.
  */
 export function DerivedRuleDialog({
   rule,
@@ -135,7 +138,14 @@ export function DerivedRuleDialog({
       onSaved();
       onClose();
     } catch (e) {
-      if (mounted.current) setRefused(refusalOf(e));
+      if (!mounted.current) return;
+      // Changed since the list was read: a retry would send the same digest, so the list is
+      // read again and an Edit opens the rule as it stands now.
+      const moved = termMoved(e);
+      if (!moved) return setRefused(refusalOf(e));
+      toast(movedWords("ui.structure.moved_row", moved, trimmed), "info");
+      onSaved();
+      onClose();
     } finally {
       if (mounted.current) setBusy(false);
     }

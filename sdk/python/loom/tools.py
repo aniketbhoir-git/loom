@@ -416,7 +416,7 @@ class AgentTools:
                     del a["depth"]
                 else:
                     a["depth"] = _int(a, "depth")
-            op, body = code_request(a)
+            op, body = code_request(a, namespace=self.code_namespace)
             response = await self.agent.call_with_meta(
                 op,
                 {**body, "namespace": self.code_namespace},
@@ -432,6 +432,7 @@ class AgentTools:
                     "data": response.data,
                 },
                 self.max_result_chars,
+                preview_query=body["query"] if body.get("bodies") == "preview" else "",
             )
         out = await self._run(name, a)
         if name in ("loom_remember", "loom_recall", "loom_update"):

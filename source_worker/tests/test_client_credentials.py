@@ -224,6 +224,35 @@ async def test_a_refresh_the_token_endpoint_never_answers_keeps_the_token(
     assert len(login.site.requests) == 2
 
 
+async def test_a_token_that_expires_within_half_a_call_leaves_the_mint_the_whole_call(
+    tmp_path: Path,
+) -> None:
+    """Fails when a mint is cut at half the call while the token held expires before that
+    half ends: a token endpoint slower than half a call then never answers in time, and
+    the call ends `timeout` past the expiry."""
+    login = _Login("tok-1", "tok-2")
+    loop = asyncio.get_running_loop()
+    offset = [0.0]
+    tokens = TokenSource(
+        ClientCredentials(**_secret_block(tmp_path)),
+        transport=login.site,
+        resolve=login.site.resolve,
+        now=lambda: loop.time() + offset[0],
+        wall=lambda: 1_800_000_000.0,
+    )
+    assert await tokens(_soon()) == "tok-1"
+
+    answer = login.site.handle_async_request
+
+    async def slow(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0.6)  # past half of the call's second
+        return await answer(request)
+
+    login.site.handle_async_request = slow  # type: ignore[method-assign]
+    offset[0] += 3600 - 0.2  # the token held expires within half the call
+    assert await tokens(loop.time() + 1) == "tok-2"
+
+
 async def test_concurrent_callers_share_one_mint(tmp_path: Path) -> None:
     login = _Login("tok-1", "tok-2")
     tokens = login.source(ClientCredentials(**_secret_block(tmp_path)))

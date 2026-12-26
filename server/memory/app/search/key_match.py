@@ -299,7 +299,9 @@ async def _key_match_rows(
             params["pool_keys"] = keys
             params["limit"] = len(keys)
             params.pop("qv", None)  # no vector column is read: the vector literal stays home
-            sql = key_match_component_sql(" AND ".join(where), names)
+            sql = label_scope.fill(
+                key_match_component_sql(" AND ".join(where), names), label, params
+            )
             scan: contextlib.AbstractContextManager[None] = contextlib.nullcontext()
         else:
             # A keys-only pass first (no FINAL; lossless, every version of a row has the

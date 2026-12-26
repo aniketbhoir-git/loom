@@ -75,6 +75,15 @@ class AssistantOps:
             "_ops.AssistantAskOutput", await self._agent.call("assistant.ask", body, **options)
         )
 
+    async def feedback_close(
+        self, body: _ops.AssistantFeedbackCloseBody | None = None, /, **options: Any
+    ) -> _ops.AssistantFeedbackCloseOutput:
+        """`assistant.feedback.close`."""
+        return cast(
+            "_ops.AssistantFeedbackCloseOutput",
+            await self._agent.call("assistant.feedback.close", body, **options),
+        )
+
     async def feedback_list(
         self, body: _ops.AssistantFeedbackListBody | None = None, /, **options: Any
     ) -> _ops.AssistantFeedbackListOutput:
@@ -983,6 +992,42 @@ class ConsolidationsOps:
         return cast(
             "_ops.ConsolidationsListOutput",
             await self._agent.call("consolidations.list", body, **options),
+        )
+
+
+class ContentOps:
+    """The `content.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def screen(
+        self, body: _ops.ContentScreenBody | None = None, /, **options: Any
+    ) -> _ops.ContentScreenOutput:
+        """`content.screen`."""
+        return cast(
+            "_ops.ContentScreenOutput", await self._agent.call("content.screen", body, **options)
+        )
+
+    async def screen_terms_list(
+        self, body: _ops.ContentScreenTermsListBody | None = None, /, **options: Any
+    ) -> _ops.ContentScreenTermsListOutput:
+        """`content.screen_terms.list`."""
+        return cast(
+            "_ops.ContentScreenTermsListOutput",
+            await self._agent.call("content.screen_terms.list", body, **options),
+        )
+
+    async def screen_terms_set(
+        self, body: _ops.ContentScreenTermsSetBody | None = None, /, **options: Any
+    ) -> _ops.ContentScreenTermsSetOutput:
+        """`content.screen_terms.set`."""
+        return cast(
+            "_ops.ContentScreenTermsSetOutput",
+            await self._agent.call("content.screen_terms.set", body, **options),
         )
 
 
@@ -2908,6 +2953,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.suites.add_draft", body, **options),
         )
 
+    async def suites_decision_label(
+        self, body: _ops.KnowledgeSuitesDecisionLabelBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSuitesDecisionLabelOutput:
+        """`knowledge.suites.decision_label`."""
+        return cast(
+            "_ops.KnowledgeSuitesDecisionLabelOutput",
+            await self._agent.call("knowledge.suites.decision_label", body, **options),
+        )
+
     async def suites_decision_sample(
         self, body: _ops.KnowledgeSuitesDecisionSampleBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSuitesDecisionSampleOutput:
@@ -4105,6 +4159,15 @@ class NamespaceOps:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
+    async def apply_ontology(
+        self, body: _ops.NamespaceApplyOntologyBody | None = None, /, **options: Any
+    ) -> _ops.NamespaceApplyOntologyOutput:
+        """`namespace.apply_ontology`."""
+        return cast(
+            "_ops.NamespaceApplyOntologyOutput",
+            await self._agent.call("namespace.apply_ontology", body, **options),
+        )
+
     async def audit(
         self, body: _ops.NamespaceAuditBody | None = None, /, **options: Any
     ) -> _ops.NamespaceAuditOutput:
@@ -4296,6 +4359,15 @@ class NamespaceOps:
         return cast(
             "_ops.NamespaceOntologyVerbsOutput",
             await self._agent.call("namespace.ontology_verbs", body, **options),
+        )
+
+    async def plan_ontology(
+        self, body: _ops.NamespacePlanOntologyBody | None = None, /, **options: Any
+    ) -> _ops.NamespacePlanOntologyOutput:
+        """`namespace.plan_ontology`."""
+        return cast(
+            "_ops.NamespacePlanOntologyOutput",
+            await self._agent.call("namespace.plan_ontology", body, **options),
         )
 
     async def register(
@@ -5806,6 +5878,7 @@ _GROUPS: dict[str, Any] = {
     "conflicts": ConflictsOps,
     "connection": ConnectionOps,
     "consolidations": ConsolidationsOps,
+    "content": ContentOps,
     "context": ContextOps,
     "conversation": ConversationOps,
     "cost": CostOps,
@@ -5873,6 +5946,7 @@ class OpsClient:
     conflicts: ConflictsOps
     connection: ConnectionOps
     consolidations: ConsolidationsOps
+    content: ContentOps
     context: ContextOps
     conversation: ConversationOps
     cost: CostOps

@@ -32,9 +32,10 @@ is removed. A selected record is made again in the store that was restored:
 - an erasure through `erasure_replay.replay` under its `erasure.receipt`'s requester and
   times, then its residue census on a deployment with no Postgres authority, where a
   speaker erasure finds its decisions again (`discover`) from its preview record; one with
-  no receipt did not complete, and is left to the recovery worker (`erasure_replay.requeue`);
-  a redaction through `replay_redaction`; a `memory.clear` through `bulk_tombstone_scope`
-  bounded by the clear's time;
+  no receipt did not complete, and is left to the recovery worker (`erasure_replay.requeue`),
+  but for one the reconcile names for a new request, which is skipped; a redaction through
+  `replay_redaction`; a `memory.clear` through `bulk_tombstone_scope` bounded by the
+  clear's time;
 - under the Postgres authority after a ClickHouse restore, a removal whose ClickHouse rows
   are all projections the republication rewrites from their Postgres heads (`REPUBLISHED`)
   is carried by it;
@@ -84,7 +85,7 @@ from server.cli.restore_report import (
 )
 from server.core import governance_journal, governance_replay, pg
 from server.core import governance_journal_store as journal_store
-from server.core.backup_groups import GROUPS, Group, group_of
+from server.core.backup_groups import GROUPS, Group, groups_holding
 from server.core.ch import query_tag
 from server.core.datetimes import as_aware_utc
 from server.core.error_summary import error_with_code
@@ -241,13 +242,16 @@ def family(kind: str) -> Family | None:
 
 
 def groups_of(kind: str) -> tuple[Group, ...]:
-    """The table groups a record of `kind` changes; () for every group."""
+    """The table groups a record of `kind` changes; () for every group. A table that joined
+    a second group (`backup_groups.MOVES`) counts both: a restore takes it from either, by
+    the layouts its paths name, which the points do not."""
     if family(kind) == "field":
-        return (group_of(f"loom.{kind}"),)
+        return groups_holding(f"loom.{kind}")
     rule = governance_journal.REMOVAL_PATHS[kind]
     if governance_journal.ALL in rule.tables:
         return ()
-    return tuple(sorted({group_of(t) for t in rule.tables if not t.startswith("pg:")}))
+    tables = (t for t in rule.tables if not t.startswith("pg:"))
+    return tuple(sorted({g for t in tables for g in groups_holding(t)}))
 
 
 def cutoff(kind: str, points: Sequence[GroupPoint]) -> datetime:
@@ -515,6 +519,7 @@ class JournalRun:
         apply: bool,
         ch: Any,
         from_ledger: Iterable[str] = (),
+        to_request_again: Iterable[str] = (),
         ledger_redactions: Iterable[tuple[str, int]] = (),
         ahead: Mapping[str, Iterable[Mapping[str, Any]]] | None = None,
     ) -> int:
@@ -522,9 +527,11 @@ class JournalRun:
         change the restored store lacks listed, from the rows `read_widening_heads` read:
         how many failed. `from_ledger` and `ledger_redactions` are the erasures and
         redactions the reconcile's own steps run, which run once, from their richer
-        entries. `ahead` holds, by table, the rows an apply writes before its replay (the
-        legal holds written back): the listing reads them over the rows read before, and a
-        dry run's replay reads them as restored too, so both list what the apply does."""
+        entries. `to_request_again` are the erasures the reconcile names for a new
+        request, which nothing runs or leaves to the recovery worker. `ahead` holds, by
+        table, the rows an apply writes before its replay (the legal holds written back):
+        the listing reads them over the rows read before, and a dry run's replay reads
+        them as restored too, so both list what the apply does."""
         from server.cli import journal_widening
 
         if not self.replays:
@@ -540,6 +547,7 @@ class JournalRun:
             apply=apply,
             ch=ch,
             from_ledger=frozenset(from_ledger),
+            to_request_again=frozenset(to_request_again),
             ledger_redactions=frozenset(ledger_redactions),
             erased=self.erased,
             unplaced=self.unplaced,
@@ -1062,6 +1070,7 @@ class _Run:
     apply: bool
     ch: Any
     from_ledger: frozenset[str] = frozenset()
+    to_request_again: frozenset[str] = frozenset()
     ledger_redactions: frozenset[tuple[str, int]] = frozenset()
     erased: list[dict[str, Any]] = field(default_factory=list)
     unplaced: list[Unplaced] = field(default_factory=list)
@@ -1205,11 +1214,12 @@ class _Run:
     async def erasure(self, record: Opened) -> RecordOutcome:
         """An erasure's record, with its receipt when the journal holds one: run again as
         completed under the receipt's requester and times; with none, the saga did not
-        complete, and its entry is left to the recovery worker. On a deployment with no
-        Postgres authority, a speaker erasure finds its decisions again: the restore took
-        back the items its saga recorded, which no other store holds. Its saga erases by
-        the preview record, so one whose record is gone or too old to copy, with no copy
-        of the saga's, is listed for re-issue rather than run or left to the recovery
+        complete, and its entry is left to the recovery worker, but for one the reconcile
+        names for a new request, which is skipped. On a deployment with no Postgres
+        authority, a speaker erasure finds its decisions again: the restore took back the
+        items its saga recorded, which no other store holds. Its saga erases by the
+        preview record, so one whose record is gone or too old to copy, with no copy of
+        the saga's, is listed for re-issue rather than run or left to the recovery
         worker."""
         from server.erasure.app import replay as erasure_replay
         from server.erasure.app import speaker_saga
@@ -1230,6 +1240,8 @@ class _Run:
         completed = entry["completed_at"]
         if why := held_back(self.unplaced, record.org, completed):
             return "re-issue", why
+        if erasure_id in self.to_request_again:
+            return "skipped", "named by the reconcile for a new request"
         scope_type = entry["scope_type"]
         discover = scope_type == "speaker" and not pg.enabled()
         if discover and await speaker_saga.preview_lost(
@@ -1265,10 +1277,12 @@ class _Run:
             return "skipped", "run from the redaction records"
         if self.memory_store != self.restored:
             return "skipped", f"memory is in {self.memory_store}, which was not restored"
-        if self.memory_store == "clickhouse" and await _live_head(record.org, memory_id, version):
-            return "re-issue", REDACTED_HEAD
-        self.tallied["redactions"] += 1
         if not self.apply:
+            if self.memory_store == "clickhouse" and await _live_head(
+                record.org, memory_id, version
+            ):
+                return "re-issue", REDACTED_HEAD
+            self.tallied["redactions"] += 1
             return "would apply", f"memory {memory_id} v{version}"
         await self._read_registry()
         actor = str(record.doc.get("actor") or "")
@@ -1279,6 +1293,9 @@ class _Run:
             "redaction_reason": f"|{actor}",
         }
         state = await restore_reconcile.replay_redaction(entry, self.memory_store)
+        if state == "refused":
+            return "re-issue", REDACTED_HEAD
+        self.tallied["redactions"] += 1
         return "applied", f"memory {memory_id} v{version}: {state}"
 
     async def clear(self, record: Opened) -> RecordOutcome:
@@ -1334,7 +1351,8 @@ _REPLAYS: Final[Mapping[str, Callable[[_Run, Opened], Awaitable[RecordOutcome]]]
 
 async def _live_head(org: str, memory_id: str, version: int) -> bool:
     """Whether `version` of `memory_id` is its key's live head, which `memory.redact`
-    refuses (`curation.refuses_head`)."""
+    refuses (`curation.refuses_head`): a dry run's check, which an apply leaves to the
+    redaction replay's own."""
     import server.memory.store as memory_repo
     from server.memory.app import curation
 

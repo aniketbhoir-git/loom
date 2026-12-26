@@ -86,7 +86,8 @@ import {
   SourceGoneBanner,
 } from "./DecisionTrust";
 import { RevisionCompare } from "./RevisionCompare";
-import { keepOpenOnToasts, toast, toastError, toastWithId } from "./Toast";
+import { toast, toastError, toastWithId } from "./Toast";
+import { keepOpenOnToasts } from "./ui/Modal";
 import { committedAnyway, errorLine, toastCommitted } from "../lib/errorWords";
 import { IconButton } from "./IconButton";
 import { SkeletonText } from "./Skeleton";

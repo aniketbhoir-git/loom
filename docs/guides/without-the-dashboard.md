@@ -1147,7 +1147,7 @@ labelled_output: 1 waiting, settled by viewer (governance.declassify)
 names_replaced: 12 waiting on 1 decision, settled by writer (memory.verify)
   The memory names something a replaced or set-aside decision was about. Read the decision, then correct the memory; if a person says it still holds, confirm it with memory.verify.
   read one with `loom call memory.get_by_id memory_id=REF` (REF: a row's first cell, listed with `--kind names_replaced`; its names_replaced says what was replaced)
-nothing waiting in the other 3 kinds (-v prints each)
+nothing waiting in the other 4 kinds (-v prints each)
 $ loom worklist --namespace support --kind conflict --limit 2
 ...
 conflict: 2 of 12 listed

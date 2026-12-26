@@ -1518,12 +1518,15 @@ async def probe_providers(ch: Any) -> None:
     report, the vector capabilities and the similarity gates; none while the model work
     gate is closed."""
     from server.core.model_work_gate import get_model_work_gate
+    from server.observability import roots
 
     if get_model_work_gate().closed:
         return
-    await provider_report()
-    await probe_vector_capabilities(ch)
-    await calibrate_similarity_gates()
+    # One unit of boot work, whose model calls belong to no request.
+    with roots.background("provider_probe"):
+        await provider_report()
+        await probe_vector_capabilities(ch)
+        await calibrate_similarity_gates()
 
 
 async def provider_report() -> None:
@@ -1650,9 +1653,13 @@ async def start_cell_gate() -> list[asyncio.Task[None]]:
     loops = [cell.start_refresh_loop()]
     if settings.cell:
         from server.core import cell_router
+        from server.observability import roots
 
         # What the heartbeat's `router` key reports, and what a new org's recording reads.
-        loops.append(cell_router.start_reader())
+        # The reader's task copies this context: its router reads are plumbing and
+        # export no span.
+        with roots.untraced():
+            loops.append(cell_router.start_reader())
     return loops
 
 
@@ -2045,10 +2052,11 @@ async def leave_deployment(ch: Any, *, budget_s: float) -> None:
 
 
 async def _disconnect(ch: Any) -> None:
-    from server.core.ch import disconnect_analyst_client
+    from server.core.ch import disconnect_analyst_client, disconnect_content_shard_clients
 
     await ch.disconnect()
     await disconnect_analyst_client()
+    await disconnect_content_shard_clients()
 
 
 def _clickhouse_floor_check(ch: Any) -> Callable[[], Awaitable[Any]]:

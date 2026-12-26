@@ -30,6 +30,8 @@ DIM = 3072
 MEASURED_CHUNKS = 4096
 # Pages of `docs/` the real-text case chunks, and the chunks it keeps of them.
 REAL_PAGES, REAL_CHUNKS = 40, 1500
+# The table of the chunks' copy rows, as the query log names it.
+COPY = "loom.chunk_ivf"
 
 
 @pytest.fixture
@@ -69,6 +71,22 @@ def resolutions(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     seen: list[str] = []
     monkeypatch.setattr(lexical_leg, "_count", seen.append)
+    return seen
+
+
+@pytest.fixture
+def tie_fills(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    """For each page whose tie group the reference filled from the leg's page
+    (`lexical_reference._filled`), whether it holds another row than the key order's."""
+    seen: list[bool] = []
+    fill = lexical_reference._filled
+
+    def counted(top: list[Any], ranked: list[Any], served: list[Any]) -> list[Any]:
+        page = fill(top, ranked, served)
+        seen.append(page != top)
+        return page
+
+    monkeypatch.setattr(lexical_reference, "_filled", counted)
     return seen
 
 
@@ -224,12 +242,16 @@ def _real_rows(
 
 
 async def test_pages_equal_the_reference_on_real_text(
-    ch: Any, exact_group_order: None, resolutions: list[str]
+    ch: Any, exact_group_order: None, resolutions: list[str], tie_fills: list[bool]
 ) -> None:
     """Pages of this repository's `docs/`, chunked and embedded as a write does, asked
     for their own headings and for one and two words of them. Fails when a page differs
-    from the single statement's on text whose ties nobody arranged. Prints the share of
-    pages whose cut split a tie group, by the number of words asked."""
+    from the single statement's on text whose ties nobody arranged. The pages hold chunks
+    of one text and context, the padding of a wide table, which tie in score and in
+    distance: of those the group statement ordered at a cut, the page holds any
+    (`lexical_reference.page`). Prints the share of pages whose cut split a tie group, by
+    the number of words asked, and how many pages hold such a chunk that the key order
+    does not name."""
     from server.core.ch import set_query_tag
     from server.embedding.fake import FakeNGramEmbedder
     from server.knowledge.app import bm25 as knowledge_bm25
@@ -263,7 +285,8 @@ async def test_pages_equal_the_reference_on_real_text(
             for top_k in (5, 20):
                 q = await _query(ch, org, model, tokens, vector=vector, top_k=top_k)
                 page = await lexical_leg.rank(q, ch=ch)
-                assert page.hits == await lexical_reference.page(q, ch=ch), (tokens, top_k)
+                expected = await lexical_reference.page(q, ch=ch, beside=page)
+                assert page.hits == expected, (tokens, top_k)
                 seen[resolutions[-1]] += 1
         total = sum(seen.values())
         print(
@@ -271,6 +294,10 @@ async def test_pages_equal_the_reference_on_real_text(
             f"{seen['rows'] / total:.2f}, ordered by the group statement "
             f"{seen['shortlist'] / total:.2f}"
         )
+    print(
+        f"\nthe group statement ordered the tie group of {len(tie_fills)} pages, and "
+        f"{sum(tie_fills)} of them hold a tied chunk the key order does not name"
+    )
 
 
 async def test_a_tie_group_of_500_chunks_is_ordered_by_distance(
@@ -368,8 +395,9 @@ async def test_a_key_that_holds_several_rows_is_one_hit_of_a_page(
             assert resolutions[-1] == resolution, (key, top_k)
 
     # Twelve keys of one score, two rows each: the tie group runs past the ranked keys
-    # and one statement orders its rows by distance. A key's two rows are equally
-    # near, so the five nearest rows are three keys: the group's nearest, each once.
+    # and one statement orders its copy rows by distance. A key's two copy rows are
+    # equally near, and the statement reads spare rows past the page's five places
+    # (`CANDIDATE_SPARE_KEYS`), so the page is the group's five nearest keys, each once.
     org = unique_org("lexical-repeated")
     key = "intDiv(number, 2)"
     uri = f"concat('kb://repeated/', leftPad(toString({key}), 3, '0'))"
@@ -378,7 +406,7 @@ async def test_a_key_that_holds_several_rows_is_one_hit_of_a_page(
     q = await _query(ch, org, model, ["deploy"], vector=_vector(2.2), top_k=5)
     page = await lexical_leg.rank(q, ch=ch)
     assert page.shortlisted and resolutions[-1] == "shortlist"
-    assert page.hits == _one_a_key(await lexical_reference.hits(q, ch=ch, limit=24))[:3]
+    assert page.hits == _one_a_key(await lexical_reference.hits(q, ch=ch, limit=24))[:5]
 
 
 def _words_sql(row: str, n: str) -> str:
@@ -390,20 +418,20 @@ def _words_sql(row: str, n: str) -> str:
     )
 
 
-async def _logged(ch: Any, tag: str) -> list[dict[str, Any]]:
-    """The finished statements on `loom.chunks` a query tag sent, oldest first."""
+async def _logged(ch: Any, tag: str, *, table: str = "loom.chunks") -> list[dict[str, Any]]:
+    """The finished statements on `table` a query tag sent, oldest first."""
     await ch.execute("SYSTEM FLUSH LOGS query_log")
     return await ch.query_all(
         """
         SELECT query, read_rows, read_bytes, columns,
             ProfileEvents['OSCPUVirtualTimeMicroseconds'] AS cpu_us
         FROM system.query_log
-        WHERE type = 'QueryFinish' AND query_kind = 'Select' AND has(tables, 'loom.chunks')
+        WHERE type = 'QueryFinish' AND query_kind = 'Select' AND has(tables, {table:String})
           AND (log_comment = {tag:String} OR startsWith(log_comment, {tag_sp:String}))
           AND event_time > now() - INTERVAL 1 HOUR
         ORDER BY event_time_microseconds
         """,
-        params={"tag": tag, "tag_sp": f"{tag} "},
+        params={"tag": tag, "tag_sp": f"{tag} ", "table": table},
     )
 
 
@@ -424,7 +452,8 @@ async def test_the_ranking_reads_no_vector_column(
 ) -> None:
     """A namespace of `MEASURED_CHUNKS` chunks of 180 to 259 words. Fails when the
     ranking statement reads the vector or the stored text of a chunk, or more than
-    2.0 KB a chunk. Prints what each statement of the leg and the single statement
+    2.0 KB a chunk, or when a statement of the leg reads a chunk's own vector and not
+    its copy row's. Prints what each statement of the leg and the single statement
     read, and the CPU time each took, for a query of common words and one of rare
     words."""
     from server.core.ch import set_query_tag
@@ -469,11 +498,19 @@ async def test_the_ranking_reads_no_vector_column(
             # By the rows read: a granule at the namespace's edge holds its neighbours',
             # and the token guard lets the text indexes skip one that holds no query token.
             assert int(statement["read_bytes"]) / int(statement["read_rows"]) <= 2000
-        assert all("embedding" in _chunk_columns(statement) for statement in [*group, *rows])
+        # Every vector the leg reads is a copy row's: the group statement orders the
+        # copy rows of the group's keys, and the row read takes each row's distance from
+        # its copy row, in statements of the copy alone.
+        assert not any("embedding" in _chunk_columns(statement) for statement in leg)
+        copied = await _logged(ch, f"test.lexical_parity.{run}.{name}.leg", table=COPY)
+        distances = [s for s in copied if s not in group]
+        assert len(distances) >= runs
+        assert all(f"{COPY}.embedding" in statement["columns"] for statement in copied)
         print(
             f"\n{name} words, {MEASURED_CHUNKS} chunks, tie group: {resolutions[-1]}\n"
             f"  ranking: {_cost(ranking, runs)}, columns {sorted(_chunk_columns(ranking[0]))}\n"
-            f"  group statement: {_cost(group, runs)}\n  row read: {_cost(rows, runs)}"
+            f"  group statement: {_cost(group, runs)}\n  row read: {_cost(rows, runs)}\n"
+            f"  distance read: {_cost(distances, runs)}"
         )
         for label in single:
             logged = await _logged(ch, f"test.lexical_parity.{run}.{name}.{label}")

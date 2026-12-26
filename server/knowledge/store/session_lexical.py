@@ -12,7 +12,7 @@ every granule. The conversations index is on `lowerUTF8(content)`, the evidence 
 stored column `content_lc`.
 
 A read of recorded turns takes its namespace condition from the request's label scope,
-loaded once into `TurnFilter.label` (`with_label`); the projection's rows and the evidence
+loaded once into `TurnFilter.label` (`load_label`); the projection's rows and the evidence
 hold no label column and are named by the namespaces alone.
 """
 
@@ -109,12 +109,12 @@ class TurnFilter:
     partition_floor: str = ""
     # Only the rows of a named session: '' and '-' name none.
     named_session: bool = False
-    # What the request may read of `namespaces` (`with_label`): a read of recorded turns
+    # What the request may read of `namespaces` (`load_label`): a read of recorded turns
     # takes its namespace condition from it.
     label: label_scope.LabelScope | None = None
 
 
-async def with_label(f: TurnFilter) -> TurnFilter:
+async def load_label(f: TurnFilter) -> TurnFilter:
     """`f` with the request's label scope over its namespaces."""
     return replace(f, label=await label_scope.scope(f.org, f.namespaces))
 

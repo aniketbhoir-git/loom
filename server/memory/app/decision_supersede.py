@@ -125,7 +125,7 @@ async def supersede_keys(
     beside the new one and chose to retire (an accepted suggestion). Only they retire, and
     a key that holds any other live decision retires nothing and answers `not_permitted`;
     no row outranks that choice (`standing.DECIDED`, as
-    `conflicts.apply_refines(by_decision=True)`), while a pin, a lock or another person's
+    `conflicts.apply_refines(decided=...)`), while a pin, a lock or another person's
     row still stays live."""
 
     def retirable(r: Mapping[str, Any]) -> bool:

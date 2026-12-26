@@ -28,6 +28,7 @@ process's erasure and privacy purge have no step for the table.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import secrets
 from collections import defaultdict
@@ -68,6 +69,7 @@ from server.knowledge.domain.decision_strata import (
     WINDOW_DAYS_DEFAULT,
     WINDOW_DAYS_MAX,
     SampleRule,
+    progress_counts,
     rule_from_json,
     rule_text,
     rule_to_json,
@@ -203,6 +205,19 @@ def resolve_rule(asked: SampleRuleIn, names: Sequence[str]) -> SampleRule:
     )
 
 
+def written_by(*, default: str) -> dict[str, Any]:
+    """Who writes a row, from the request alone: its actor, its source class (`default`
+    unless the request declares a downgrade), and the user the token reads as."""
+    auth = current_auth()
+    return {
+        "actor": writer_actor(),
+        "source_class": source_class_for(default=default),
+        "agent": "-",
+        "user_id": (auth.read_user_id if auth is not None else "") or "-",
+        "session_id": "-",
+    }
+
+
 class _Draw:
     """The rows of one draw: its task row first, then one row per item. `exclude` is the
     term that leaves out the copies a read of the drawn namespaces withholds
@@ -213,17 +228,12 @@ class _Draw:
     ) -> None:
         self.org, self.namespace, self.rule, self.exclude = org, namespace, rule, exclude
         self.task_id = secrets.token_hex(16)
-        auth = current_auth()
         self.common = {
             **store.BLANK,
             "org": org,
             "namespace": namespace,
             "task_id": self.task_id,
-            "actor": writer_actor(),
-            "source_class": source_class_for(default="observed"),
-            "agent": "-",
-            "user_id": (auth.read_user_id if auth is not None else "") or "-",
-            "session_id": "-",
+            **written_by(default="observed"),
             "expires_at": naive_utc_now_seconds() + timedelta(days=TASK_DAYS),
         }
         self.rows: list[dict[str, Any]] = [
@@ -343,7 +353,7 @@ async def _labelling(
         if origin in rule.origins and len(taken[origin]) < rule.documents_per_origin:
             taken[origin].append(r)
     kept = _in_hash_order(r for rows in taken.values() for r in rows)
-    heads = await _heads(out.org, kept)
+    heads = await live_heads(out.org, kept)
     sampled: list[tuple[str, str]] = []
     for r in kept:
         head = heads.get((r["namespace"], r["source_uri"]))
@@ -379,17 +389,19 @@ async def _live_heads(
     return out
 
 
-async def _heads(
+async def live_heads(
     org: str, rows: Iterable[Mapping[str, Any]]
 ) -> dict[tuple[str, str], documents.RevisionHead]:
-    """The live head of each row's address, read per namespace under either authority."""
+    """The live head of each row's address, read per namespace under either authority, the
+    namespaces read together."""
     by_namespace: dict[str, list[str]] = defaultdict(list)
     for r in rows:
         by_namespace[r["namespace"]].append(r["source_uri"])
+    found = await asyncio.gather(*(_live_heads(org, ns, uris) for ns, uris in by_namespace.items()))
     return {
         (ns, uri): head
-        for ns, uris in by_namespace.items()
-        for uri, head in (await _live_heads(org, ns, uris)).items()
+        for ns, heads in zip(by_namespace, found, strict=True)
+        for uri, head in heads.items()
     }
 
 
@@ -464,7 +476,7 @@ async def _named_documents(
         ((k, r) for r in found if (k := _key(out.org, r["source_uri"])) in wanted),
         key=lambda kr: kr[1]["source_uri"],
     )
-    heads = await _heads(out.org, (r for _, r in keyed))
+    heads = await live_heads(out.org, (r for _, r in keyed))
     named: dict[int, tuple[dict[str, Any], documents.RevisionHead]] = {}
     for k, r in keyed:
         if (head := heads.get((r["namespace"], r["source_uri"]))) is not None:
@@ -522,7 +534,7 @@ async def get(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSample
     more = len(page) > input.limit
     page = page[: input.limit]
     shown = await admitted(input.org, input.namespace, page)
-    out.items = [_item_out(input.namespace, r) for r in page if r["item_id"] in shown]
+    out.items = [item_out(input.namespace, r) for r in page if r["item_id"] in shown]
     out.hidden_items = len(page) - len(out.items)
     out.next_cursor = page[-1]["item_id"] if more else ""
     return out
@@ -531,9 +543,12 @@ async def get(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSample
 async def _progress(
     org: str, namespace: str, task_id: str, rule: SampleRule
 ) -> dict[str, OriginProgress]:
-    """Per origin of the rule: what was drawn, what the draw found short of the rule, and
-    the items whose address holds no live document now, by head reads per namespace."""
-    rows = await store.progress(org, namespace, task_id)
+    """Per origin of the rule: what was drawn, what the draw found short of the rule, how
+    far labelling got, and the items whose address holds no live document now, by head
+    reads per namespace."""
+    rows, marks = await asyncio.gather(
+        store.progress(org, namespace, task_id), store.marks(org, namespace, task_id)
+    )
     by_namespace: dict[str, set[str]] = defaultdict(set)
     for r in rows:
         by_namespace[r["item_namespace"]].update(r["uris"])
@@ -547,6 +562,9 @@ async def _progress(
         p.documents_drawn += int(r["documents_drawn"])
         p.linked_drawn += int(r["linked_drawn"])
         p.left += sum((r["item_namespace"], uri) not in live for uri in r["uris"])
+    for origin, (claimed, twice, adjudicated) in progress_counts(marks).items():
+        p = out.setdefault(origin, OriginProgress())
+        p.claimed, p.labelled_twice, p.adjudicated = claimed, twice, adjudicated
     for origin, p in out.items():
         if origin in rule.origins:
             p.short = max(0, rule.precision_per_origin - p.precision_drawn) + max(
@@ -562,7 +580,7 @@ def _copy_of(row: Mapping[str, Any]) -> tuple[str, str]:
     return address, source
 
 
-def _item_out(namespace: str, row: Mapping[str, Any]) -> SampledItemOut:
+def item_out(namespace: str, row: Mapping[str, Any]) -> SampledItemOut:
     return SampledItemOut(
         item_id=row["item_id"],
         item_kind=row["item_kind"],

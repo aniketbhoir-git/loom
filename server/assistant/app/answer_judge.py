@@ -721,7 +721,9 @@ async def _judge_counted(item: QueuedAnswer) -> None:
         log.warning("answer judge: %s judgment failed (%s)", item.run_id, type(e).__name__)
 
 
-_q = LoopBoundQueue(name="answer-judge", maxsize=_MAX_QUEUE, handle=_judge_counted)
+# Traced: each judgment is paid model calls whose generations need a trace, made only
+# after capture consent `all` was checked for every scope whose text they carry.
+_q = LoopBoundQueue(name="answer-judge", maxsize=_MAX_QUEUE, handle=_judge_counted, traced=True)
 
 
 async def stop() -> None:

@@ -909,6 +909,7 @@ def _rewritten_without_ana(world: _World) -> None:  # noqa: F811
         turn_ids=[t.turn_id for t in stored.turns if t.speaker == "Ana Lima"],
         participants=[i for i, p in enumerate(stored.participants) if p.name == "Ana Lima"],
         retitle_at=None,
+        unfurled=None,
     )
     world.turn_maps[TRANSCRIPT] = rewrite.turn_map
     doc |= {"content": rewrite.text, "revision": 2}

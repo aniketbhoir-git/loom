@@ -120,6 +120,7 @@ _rolling_documents: Any = None
 _unshare_bound_missed: Any = None
 _ontology_refs_owed: Any = None
 _ontology_lease_wait: Any = None
+_ontology_apply_terms_written: Any = None
 _ontology_notes: Any = None
 _ontology_fold: Any = None
 _governance_removed: Any = None
@@ -196,6 +197,8 @@ _audit_notes_unchecked: Any = None
 _audit_receipts_sealed: Any = None
 _compliance_exports: Any = None
 _security_canary_checks: Any = None
+_outbound_screen_verdicts: Any = None
+_outbound_screen_unavailable: Any = None
 _compliance_export_bytes: Any = None
 _compliance_export_duration: Any = None
 _auth_refusals: Any = None
@@ -253,8 +256,9 @@ _upstream_headers_unparsed: Any = None
 _LISTING_TOKEN_BOUNDS = tuple(1000.0 * k for k in (1, 2, 3, 4, 6, 8, 10, 15, 20, 30, 40, 60, 80))
 # The buckets of `loom.live.leg_duration`, from 50 ms to the longest live deadline.
 _LIVE_LEG_BOUNDS = (0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 120.0, 600.0)
-# The buckets of `loom.ontology.lease_wait`, from 10 ms to the register's 5 s wait.
-_LEASE_WAIT_BOUNDS = (0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0)
+# The buckets of `loom.ontology.lease_wait`, from 10 ms to a register's 5 s wait and an
+# ontology file apply's 10 s (`ontology_lease`).
+_LEASE_WAIT_BOUNDS = (0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0)
 # A clock's lag from a quarter hour to a week, in seconds: its bounds sit between an hour and
 # a few days.
 _CLOCK_LAG_BOUNDS = (
@@ -350,9 +354,11 @@ def init_domain_metrics(meter: Any) -> None:
         _init_live_instruments(meter)
         _init_field_class_instruments(meter)
         _init_upstream_budget_instruments(meter)
-        from server.observability import pg_pipeline
+        from server.observability import inflight, pg_pipeline, roots
 
         pg_pipeline.register(meter)
+        roots.register(meter)
+        inflight.register(meter)
         _initialized = True
         log.info("loom domain metrics initialized")
     except Exception as e:  # noqa: BLE001 — metrics init must not stop startup
@@ -1075,9 +1081,10 @@ def _init_unshare_instruments(meter: Any) -> None:
 
 def _init_ontology_instruments(meter: Any) -> None:
     """The instruments of a vocabulary register: the code-ref rows it could not write under
-    the refs lease and left to the follow, and its wait for the namespace's claim; and the
-    facts reads an entity type filters."""
-    global _ontology_refs_owed, _ontology_lease_wait, _type_filter_reads
+    the refs lease and left to the follow, and its wait for the namespace's claim; the
+    terms an ontology file apply wrote; and the facts reads an entity type filters."""
+    global _ontology_refs_owed, _ontology_lease_wait, _ontology_apply_terms_written
+    global _type_filter_reads
     _ontology_refs_owed = meter.create_counter(
         name="loom.ontology_refs.owed",
         description="Vocabulary entries whose code-ref rows a register left owed, by result: "
@@ -1087,10 +1094,16 @@ def _init_ontology_instruments(meter: Any) -> None:
     )
     _ontology_lease_wait = meter.create_histogram(
         name="loom.ontology.lease_wait",
-        description="Seconds a vocabulary register waited for its namespace's claim, by "
-        "outcome: held (it went on) or busy (it answered 503 after the wait)",
+        description="Seconds a vocabulary register or an ontology file apply waited for its "
+        "namespace's claim, by outcome: held (it went on) or busy (it answered 503 after the "
+        "wait)",
         unit="s",
         explicit_bucket_boundaries_advisory=_LEASE_WAIT_BOUNDS,
+    )
+    _ontology_apply_terms_written = meter.create_counter(
+        name="loom.ontology.apply_terms_written",
+        description="Term rows ontology file applies stored",
+        unit="1",
     )
     # Checked per served row against an anchor's neighbourhood, or bound as the type's
     # entities on an unanchored facts.list or a search's namespace; a search's namespace
@@ -1336,7 +1349,10 @@ def _init_run_instruments(meter: Any) -> None:
     # run could not be read or marked. No org or namespace attribute.
     _run_label_refusals = meter.create_counter(
         name="loom.run.label_refusals",
-        description="Content and run.begin calls refused: the run's record was not stored",
+        description=(
+            "Content and run.begin calls refused: the run's record was not stored,"
+            " or a bot's answer held too many items to record"
+        ),
         unit="1",
     )
     # Content calls served after their record failed to store, a person's read or a call
@@ -1616,6 +1632,7 @@ def _init_audit_instruments(meter: Any) -> None:
     _init_audit_chain_instruments(meter)
     _init_compliance_instruments(meter)
     _init_security_canary_instruments(meter)
+    _init_outbound_screen_instruments(meter)
 
 
 def _init_audit_chain_instruments(meter: Any) -> None:
@@ -1649,6 +1666,24 @@ def _init_security_canary_instruments(meter: Any) -> None:
         name="loom.security_canary.checks",
         description="Security canary checks by check and result: pass, fail or not_run (the "
         "check could not run: no answer, a server error, the round's deadline or request cap)",
+        unit="1",
+    )
+
+
+def _init_outbound_screen_instruments(meter: Any) -> None:
+    """The outbound screen's counters: its verdicts and the screens that could not run."""
+    global _outbound_screen_verdicts, _outbound_screen_unavailable
+    _outbound_screen_verdicts = meter.create_counter(
+        name="loom.outbound_screen.verdicts",
+        description="Outbound screens of text bound for an audience wider than its asker, by "
+        "verdict (pass, redact, block) and span kind (email, phone, card, term, classifier; "
+        "none for a pass), once per distinct kind a screen found",
+        unit="1",
+    )
+    _outbound_screen_unavailable = meter.create_counter(
+        name="loom.outbound_screen.unavailable",
+        description="Outbound screens that could not run, so their text was withheld, by "
+        "reason (load, over_limit, timeout, classifier, too_long)",
         unit="1",
     )
 
@@ -2139,8 +2174,8 @@ def _init_assistant_instruments(meter: Any) -> None:
         name="loom.assistant.charts_dropped",
         description=(
             "Charts native assistant answers declared and left out, by reason (unknown_receipt,"
-            " missing_column, non_numeric, too_many_points, too_many_series, too_many_charts"
-            " or rows_cut)"
+            " missing_column, non_numeric, too_many_points, too_many_series, too_many_charts,"
+            " rows_cut or screened)"
         ),
         unit="1",
     )
@@ -3222,6 +3257,28 @@ def record_security_canary_check(check: str, result: str) -> None:
         pass
 
 
+def record_outbound_screen_verdict(verdict: str, kinds: Sequence[str]) -> None:
+    """One outbound screen's verdict: one tick of `loom.outbound_screen.verdicts` per
+    span kind it found, `kinds` each named once (`none` for a pass). No org, never a term.
+    Never raises."""
+    try:
+        if _outbound_screen_verdicts is not None:
+            for kind in kinds:
+                _outbound_screen_verdicts.add(1, attributes={"verdict": verdict, "kind": kind})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_outbound_screen_unavailable(reason: str) -> None:
+    """One outbound screen that could not run: `loom.outbound_screen.unavailable`, by its
+    reason. Never raises."""
+    try:
+        if _outbound_screen_unavailable is not None:
+            _outbound_screen_unavailable.add(1, attributes={"reason": reason})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def record_compliance_export(result: str, bytes_: int, seconds: float) -> None:
     """One evidence pack export's end: `loom.compliance.exports`, its bytes and its
     duration. `result`: ok, refused or failed. No org. Never raises."""
@@ -4077,13 +4134,23 @@ def record_ontology_refs_owed(result: str, n: int = 1) -> None:
 
 
 def record_ontology_lease_wait(seconds: float, *, held: bool) -> None:
-    """Record a register's wait for its namespace's claim, by whether it got it. Never
-    raises."""
+    """Record a register's or a file apply's wait for its namespace's claim, by whether it
+    got it. Never raises."""
     if _ontology_lease_wait is None:
         return
     try:
         outcome = "held" if held else "busy"
         _ontology_lease_wait.record(float(seconds), attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_ontology_apply_terms_written(n: int) -> None:
+    """Count `n` term rows an ontology file apply stored. Never raises."""
+    if _ontology_apply_terms_written is None or n <= 0:
+        return
+    try:
+        _ontology_apply_terms_written.add(n)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -4368,7 +4435,8 @@ def record_run_progress(*, part: str, accepted: bool) -> None:
 
 @public_only
 def count_run_label_refusal(*, reason: str) -> None:
-    """Count one call refused because its run's record was not stored, by cause."""
+    """Count one call refused because its run's record was not stored, or a bot's answer
+    held too many items to record, by cause."""
     if _run_label_refusals is None:
         return
     try:

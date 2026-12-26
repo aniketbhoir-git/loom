@@ -312,7 +312,8 @@ the call, names the item in `item`, and stores nothing: the correction stays `op
    another digest is 409 `target_changed` with `current_digest`. The proposed graph is
    held to the rules of `procedure.revise`: a graph they refuse is 422 with their text,
    the graph the procedure serves is 422 `no_change`, and a topology the procedure's
-   evaluation rejected is 422 `rejected_topology` with the `revision` that rejected it.
+   evaluation rejected is 422 `rejected_topology`, naming the `revision` that rejected it
+   where the row holds that as an integer.
    An accept never forces a rejected topology. A value that reads as a credential, a card or identity number or a stated PIN, and a
    `revise` of a row whose sensitivity is `high`, are 422 `sensitive_text`: a plan's
    value is served on each read of the correction with no audit of a sensitive read.

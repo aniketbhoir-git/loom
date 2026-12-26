@@ -1354,6 +1354,42 @@ def test_a_field_journalled_after_its_groups_replay_start_leaves_a_window(
     assert run.exit_code(0) == 3
 
 
+@pytest.mark.parametrize(
+    ("governance", "content"),
+    [
+        (T0, T0 - timedelta(minutes=20)),  # the content point first, as the schedules take them
+        (T0 - timedelta(minutes=20), T0),
+    ],
+)
+def test_a_moved_tables_window_starts_at_the_earlier_point_of_the_groups_holding_it(
+    ring: AuditKeyRing, governance: datetime, content: datetime
+) -> None:
+    """The label settings are restored from the governance or the content path, by layouts
+    the points do not name, so their window starts at the earlier of the two replay starts:
+    not at either group's alone, nor at the memory group's, which holds none of them."""
+    fleet_at = T0 + timedelta(minutes=30)
+    body = {
+        "since": 322,
+        "fleet_at": journal_store.format_time(fleet_at),
+        "fields": [["loom.namespace_label_settings", "default_label"]],
+        "paths": [],
+    }
+    st = _journal(ring, [])
+    record = journal_store.control("coverage", journal_store.coverage_id(322), T0, body)
+    asyncio.run(st.append([record]))
+    memory = T0 - timedelta(minutes=40)
+    points = parse_points(
+        [f"governance={governance.isoformat()}", f"memory={memory.isoformat()}"]
+        + [f"content={content.isoformat()}"]
+    )
+    report = journal_replay.new_report("clickhouse", points, apply=True, store=st.kind)
+    run = JournalRun(points, report, st)
+    assert asyncio.run(run.prepare("clickhouse")) == 0
+    [window] = run.report.uncovered
+    assert (window.start, window.end) == (min(governance, content) - MARGIN, fleet_at)
+    assert "loom.namespace_label_settings.default_label" in window.what
+
+
 def test_a_backup_from_before_the_journals_coverage_names_the_window(
     ring: AuditKeyRing,
 ) -> None:

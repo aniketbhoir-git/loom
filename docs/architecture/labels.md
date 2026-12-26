@@ -42,11 +42,11 @@ out through `naming.not_reserved_sql`.
 The head tables carry all four (`label_scope.LABELLED_TABLES`): `documents`, `memory`,
 `memory_records`, `conversations`, `session_briefs`, `skills`, `knowledge_reports` and
 `working_memory`. A table whose rows a read takes without their head carries
-`label_set_id` and `reach_removed` (`label_scope.DEPENDENT_TABLES`): `chunks`,
-`chunk_ivf` (the coded copy of chunk vectors), `memory_embeddings`, `memory_chunks`,
-`conversation_embeddings` and `memory_record_fields`. The version histories `memory_versions`,
-`memory_record_versions` and `session_brief_revisions` carry the head columns their views
-copy (`label_scope.LABELLED_HISTORY`).
+`label_set_id` and `reach_removed` (`label_scope.DEPENDENT_TABLES`): `chunks`, `chunk_ivf`
+(the coded copy of chunk vectors), `memory_embeddings`, `memory_chunks`,
+`conversation_embeddings` and `memory_record_fields`. The version histories
+`memory_versions`, `memory_record_versions` and `session_brief_revisions` carry the head
+columns their views copy (`label_scope.LABELLED_HISTORY`).
 
 A table of rows built from several rows by a worker or a sync step is listed in
 `label_scope.DERIVED_TABLES` with how its rows keep their sources' labels (see
@@ -350,7 +350,8 @@ erasure's own check refuses one whose default label the admin does not hold
 
 A namespace taken out of the label leaves the removal entries its rows carry in place.
 They lapse at read (`label_scope.lapsed`), so a reader who does not read the removed
-namespace now is no longer served those rows ([reading labelled rows](#reading-labelled-rows)).
+namespace now is no longer served those rows ([reading labelled
+rows](#reading-labelled-rows)).
 
 ## Working for
 
@@ -430,16 +431,17 @@ with nothing noted as withheld, since the read does not leave that namespace out
 target with lapsed entries the caller does not hold, the condition adds
 `NOT hasAny(reach_removed, [...])`; with none, it is the plain filter (`namespace = ...`
 for one namespace, `namespace IN [...]` for several, every name but the reserved ones for
-an org-wide read), so a read in an org with no removal entry tests no label column, and a
-read that selects the label columns only to test them selects none
-(`LabelScope.reads_labels`). A read of whole rows selects them as it selects every other
-column: a namespace snapshot selects them so that `snapshot_fields` refuses a row that
-carries one, which its payload cannot hold; the report queue reads every column of a
-report but its search reference; and a keyed read selects the row it then judges with
-`admits`. One read selects a label column to decide what it derives: the rows a
-hypothesis's status is derived from (`reads.kind_heads`, `kind_heads_for_write`) carry
-their `reach_removed`, since whether an experiment counts for a row compares the entries
-both carry (`record_kinds.assesses`), so the status is the same whoever reads it.
+an org-wide read), so a read in an org with no removal entry tests no label column, except
+a count kept for every reader (below), and a read that selects the label columns only to
+test them selects none (`LabelScope.reads_labels`). A read of whole rows selects them
+as it selects every other column: a namespace snapshot selects them so that
+`snapshot_fields` refuses a row that carries one, which its payload cannot hold; the
+report queue reads every column of a report but its search reference; and a keyed read
+selects the row it then judges with `admits`. One read selects a label column to decide
+what it derives: the rows a hypothesis's status is derived from (`reads.kind_heads`,
+`kind_heads_for_write`) carry their `reach_removed`, since whether an experiment counts
+for a row compares the entries both carry (`record_kinds.assesses`), so the status is the
+same whoever reads it.
 
 `namespace_labels.request_scope`, the loader boot installs, computes this once per request
 and set of namespaces from one cached read per org of `label_removals` (the grant cache
@@ -493,10 +495,13 @@ member reads a labelled row by naming its namespace. A result kept for later req
 as a repository's document listing, is kept and served only while the request reads the
 plain filter (`LabelScope.plain`), so one reader's rows never serve another. A count kept
 once per namespace for all its readers, such as the document sets of a catalogue card,
-counts only rows that carry no entry. A write that rewrites rows it already holds, or that
-refuses or scrubs by rows a plain read found, reads every row, so each rewrite carries the
-row's label columns and no refusal is skipped; so do a write's draft limits and its check
-that a row every reader of the namespace reads cites no one user's document.
+counts only rows that carry no entry, with `empty(reach_removed)` in every org, one with
+no removal entry too: an entry can lapse while the count is kept, and the count would then
+hold a row that a reader who does not hold the entry is not served. A write that rewrites
+rows it already holds, or that refuses or scrubs by rows a plain read found, reads every
+row, so each rewrite carries the row's label columns and no refusal is skipped; so do a
+write's draft limits and its check that a row every reader of the namespace reads cites
+no one user's document.
 
 Stewardship names no target whose head the condition hides, a memory's or a document's,
 while it lives and after it is deleted, as long as a row of it is left, since a tombstone
@@ -586,7 +591,10 @@ a proposal's accept, which reads the peers its `conflict_with` names
 decision review's status, edge and projection writes. An accept therefore lands
 `conflicted` beside a live peer, and supersedes or flags it, whoever decides; the
 proposals listing counts such a peer in `replaces_total` and `flagged_total` and names
-only those its caller may read.
+only those its caller may read. A keep decides the retirement of the rows it replaces
+that its caller may read; one its caller may not read was never shown, so it is retired
+only when its standing does not outrank the kept row, and otherwise stays live and is
+flagged for review.
 
 A hypothesis's status is the namespace's, so its recompute reads every row at its keys and
 at its experiments' keys (`kind_heads_for_write`), and the status a write sets does not
@@ -752,8 +760,8 @@ The other labelled tables follow the same placement:
 `tests/unit/test_label_scope_reads.py` fails for a function that reads a labelled or
 dependent table without the condition and is not listed in its `LABEL_SCOPE_EXEMPT` with a
 reason, for a converted read that keeps a namespace term of its own, and for a function
-that takes `label_scope.every_row` without its reason in `PLAIN_SCOPE` or builds a `LabelScope`
-by hand.
+that takes `label_scope.every_row` without its reason in `PLAIN_SCOPE` or builds a
+`LabelScope` by hand.
 
 ### Lapsed removals
 
@@ -928,12 +936,12 @@ The label is gathered from:
   (`loom namespace set <ns> label_person_writes=true --apply`) and a collection's admin
   with `collection.settings_set` or the Governance tab of its settings dialog: the
   write-label path reads it by the target's name, a collection's as a namespace's;
-  elsewhere the person's own
-  reach stands in for them, and nothing of the run is looked up. In such a target a run
-  that lost reads refuses the write 503 `derivation_pending` until the person writes from
-  a new run, and a personal agent's write that names no run of its own and sends no
-  `derived_from_run`, `derived_from` or `labels` is refused 422 `derivation_required`
-  with `setting: label_person_writes`, on every op;
+  elsewhere the person's own reach stands in for them, and nothing of the run is looked
+  up. In such a target a run that lost reads, continues one or cites one in
+  `derived_from_run` refuses the write 503 `derivation_pending` until the person writes
+  from a new run that neither continues nor cites such a run, and a personal agent's write
+  that names no run of its own and sends no `derived_from_run`, `derived_from` or `labels`
+  is refused 422 `derivation_required` with `setting: label_person_writes`, on every op;
 - the run the write cites in `derived_from_run`, once the writer may cite it: a run of its
   own family, or of a bot that names the writer its companion writer, begun within
   `LOOM_RUN_READS_RETENTION_DAYS`. That bot's run must hold a read, in it or a run it
@@ -986,11 +994,11 @@ namespace towards the width.
 
 A write that carries a person entry is that person's row: the write stores the person as
 its `user_id`, spelled as the account stores its login handle, whether or not its address
-is verified, so a user erasure under that handle reaches it. A write that names another concrete user, compared in any
-case, is refused 422 `person_entry_user`; an address is read as the login handle the
-directory ties it to. A person entry a bot's write declares in `labels` names the person
-as a reader is matched: lower-cased, with an address read as the login handle the directory
-ties it to, so the row is served to that person.
+is verified, so a user erasure under that handle reaches it. A write that names another
+concrete user, compared in any case, is refused 422 `person_entry_user`; an address is
+read as the login handle the directory ties it to. A person entry a bot's write declares
+in `labels` names the person as a reader is matched: lower-cased, with an address read as
+the login handle the directory ties it to, so the row is served to that person.
 
 A working namespace (its `working_for` names the bot, and it has a default label) is read,
 for that bot, as the namespaces its default label names in place of itself: in the run's
@@ -1020,11 +1028,15 @@ it. Every stable op that labels what it stores is at contract 2, the contract
 that refuses such a write ([stable contracts](../reference/operations.md#stable-contracts)).
 A record, label state, grant or item that cannot be read refuses the write 503
 `BACKEND_UNAVAILABLE` with reason `derivation_pending`, retryable after 5 seconds. A
-person's run that lost reads refuses it with the same reason, but only a new run passes
+person's run that lost reads, or that continues or cites a run that did, refuses it with
+the same reason, but only a new run that neither continues nor cites such a run passes
 it: it sends no `Retry-After` and is classed `configuration`, so no SDK resends it.
 
 For a bot, the label reads one statement for each level of its run's chain and one for its
-token run, without the run's begin row or incomplete markers. A person's write into a
+token run, without incomplete markers, and the run's begin row, which names its family,
+once per process (`run_reads.family_of_run`, kept five minutes). A write that cites a run
+(`derived_from_run`) reads that run's begin row the same way and, when another bot began
+it, that bot's row, never from a cache (`run_reads.companion_of`). A person's write into a
 target that labels people's writes also reads its run's incomplete markers
 (`run_reads.marked_reads`), since a run that lost reads refuses it. The heads of the items
 of each namespace the write cites are read together, eight namespaces at a time, as
@@ -1101,24 +1113,25 @@ declaration: each entry sends its own.
 - **Its write refused.** A 4xx of an entry's write alone is answered on the entry: a code
   the batch answers per entry as the batch answers it, listed where the batch lists it
   (`skipped_pinned`, `rejected_pinned`, `skipped_protected`, `skipped_locked`,
-  `skipped_blacklisted`, `skipped_checks_required`, `skipped_review_required`), any other on `memory.bulk_set`
-  as `write_refused` with the code in `next`, on `memory.import` as a `refused` result
-  with reason `write_refused` and the code in `message`, and on `knowledge.bulk_add` as a
-  `refused` outcome with its code and message. An entry body the single write rejects
-  answers the same way, naming the field. A stored entry is listed as the batch lists its
-  verdict (`proposed`, `merged`, `duplicates`, `conflicted`, `retyped`), the list then in
-  request order, each key placed by its first entry in the request; `knowledge.bulk_add`
-  lists every `skipped_checks_required` entry in request order. A 5xx fails the call once the batch
-  and every other key's writes alone have ended, the later entries of its key unwritten;
-  a retry with the same entries restates them.
+  `skipped_blacklisted`, `skipped_checks_required`, `skipped_review_required`), any other
+  on `memory.bulk_set` as `write_refused` with the code in `next`, on `memory.import` as a
+  `refused` result with reason `write_refused` and the code in `message`, and on
+  `knowledge.bulk_add` as a `refused` outcome with its code and message. An entry body the
+  single write rejects answers the same way, naming the field. A stored entry is listed as
+  the batch lists its verdict (`proposed`, `merged`, `duplicates`, `conflicted`,
+  `retyped`), the list then in request order, each key placed by its first entry in the
+  request; `knowledge.bulk_add` lists every `skipped_checks_required` entry in request
+  order. A 5xx fails the call once the batch and every other key's writes alone have
+  ended, the later entries of its key unwritten; a retry with the same entries restates
+  them.
 - **Answered.** Each result carries `label_checked` and `input_namespaces`, empty where
   the entry stored no row, and each op answers `labels_applied`, how many entries sent
   `labels` and had their label computed from them (an entry then refused for its write or
   past the bound included; on `memory.import`, the first entry of each text alone, and on
   its dry run too), which `APPLIED_FIELDS` names as the proof of each entry's `labels`,
   `derived_from_run` and `derived_from_complete`, and of a memory entry's `derived_from`:
-  a server a release behind drops them unnamed and answers none. `knowledge.bulk_add`'s `sources_linked`,
-  `replaces_linked` and `unchanged` count the entries written alone too.
+  a server a release behind drops them unnamed and answers none. `knowledge.bulk_add`'s
+  `sources_linked`, `replaces_linked` and `unchanged` count the entries written alone too.
 - **Audited.** An entry written alone leaves the audit row its single write leaves, under
   the call's op (`memory.bulk_set`, `memory.import`, `knowledge.bulk_add`).
   `memory.bulk_set`'s one row for the batch (`memory.import`'s batch is written through
@@ -1457,33 +1470,34 @@ stored no row: a merge, a restatement or a dry run).
 
 ### Reading a shadow
 
-`namespace_labels.request_scope` adds each target's shadow to a read that names its targets
-(`_with_shadows`): the shadow's label sets (`shadow_sets`, cached per shadow as grants are,
-until the `label_sets` watermark moves) whose every entry the request holds now, at the
-namespace's current incarnation (`label_scope.set_admitted`). The request holds a namespace
-when the gate admits the request to it (`authz.row_reach`: its caller's reach, its audience
-and the label settings; an answer it could not verify holds nothing). A namespace the
-caller reads and a narrowed audience does not is noted as cut by the audience, with the
-labelled rows it costs as rows no read counts (`reach.note_uncounted`), so the coverage of
-a search, a `loom.search` or a context pack reads partial for the audience, as for a
-namespace the audience cuts, a leg that counts what the audience cost it included. No
-answer counts the labelled rows left out, a list's or a search's facet counts included:
+`namespace_labels.request_scope` adds each target's shadow to a read that names its
+targets (`_with_shadows`): the shadow's label sets (`shadow_sets`, cached per shadow as
+grants are, until the `label_sets` watermark moves) whose every entry the request holds
+now, at the namespace's current incarnation (`label_scope.set_admitted`). The request
+holds a namespace when the gate admits the request to it (`authz.row_reach`: its caller's
+reach, its audience and the label settings; an answer it could not verify holds nothing).
+A namespace the caller reads and a narrowed audience does not is noted as cut by the
+audience. No read counts the labelled rows it costs, so the scope says so
+(`LabelScope.uncounted`), and each read that takes the scope marks its own leg of a
+search, a `loom.search` or a context pack partial for the audience
+(`reach.note_uncounted`), even a leg that counts what else the audience withheld from it.
+No answer counts the labelled rows left out, a list's or a search's facet counts included:
 each statement holds only the rows the request reads in its condition, so a count beside
 its own would count none of them, and counting them would take one more statement per
 read. The condition then reads `OR (namespace = '<shadow>' AND label_set_id IN [...])`
 inside the target's group, and `key_sql` names the shadow beside the target; a statement
 beside the rows that holds no label column, such as a chunk retirement, reads the shadow's
-name too (`label_scope.read_names`). Past `SHADOW_IDS_BOUND_MAX` (1,000) readable sets, the term
-reads the shadow's sets in a subquery of `label_sets` that applies the same rule, so no
-statement binds an unbounded array. One read of the sets keeps at most `SETS_READ_MAX`
-rows: the shadow it stopped in and every shadow after it are capped, and their terms read
-the subquery; the process keeps the shadow it stopped in and reads the later ones again.
-Under the Postgres memory authority, which keeps the sets in Postgres, no subquery is
-built: the term binds the ids read, so a capped shadow serves only the sets read. A read of
-the sets that fails serves no shadow row, keeps the removal part of the scope and marks
-the scope `shadows_unread`, as a set naming a namespace whose gate answer could not be
-verified does: a read serves the rows the scope holds, while an erasure's plan refuses
-([Erasure](#erasure)).
+name too (`label_scope.read_names`). Past `SHADOW_IDS_BOUND_MAX` (1,000) readable sets,
+the term reads the shadow's sets in a subquery of `label_sets` that applies the same rule,
+so no statement binds an unbounded array. One read of the sets keeps at most
+`SETS_READ_MAX` rows: the shadow it stopped in and every shadow after it are capped, and
+their terms read the subquery; the process keeps the shadow it stopped in and reads the
+later ones again. Under the Postgres memory authority, which keeps the sets in Postgres,
+no subquery is built: the term binds the ids read, so a capped shadow serves only the sets
+read. A read of the sets that fails serves no shadow row, keeps the removal part of the
+scope and marks the scope `shadows_unread`, as a set naming a namespace whose gate answer
+could not be verified does: a read serves the rows the scope holds, while an erasure's
+plan refuses ([Erasure](#erasure)).
 
 A person entry is held by whom the request reads as, never through a grant
 (`label_scope.entry_admitted`). `user:<p>` and every bot's form of it are held by P read as
@@ -2062,8 +2076,9 @@ tombstoned one included.
   removing a document the caller is not served is logged and leaves it, so the answer is
   unchanged. A served document under the other name that stays fails the call, since it
   would be served next: a hold placed since the check keeps it (423), as do holds that
-  cannot be read (503), a head that moved since its read (409) and a failure removing it.
-  A document
+  cannot be read (503), a head that moved since its read or one ClickHouse does not hold
+  (409, [storage authority](storage-authority.md#knowledge-documents)) and a failure
+  removing it. A document
   write's prior and compare read the head under the name the write lands in, under the
   claim: that head also carries the document's sticky columns, original, marks and
   reusable chunks, which a write under the other name does not inherit. A head there the
@@ -2074,7 +2089,9 @@ tombstoned one included.
   a write that changes them.
 - **Revise.** `memory.update_by_id` of a shadow row reads its write configuration on the
   target and judges it against the peers the request reads under the target, never a
-  shadow row it may not read.
+  shadow row it may not read. A text that the target's version holds is answered as any
+  other text is when the caller is not served that version, and so is a correction's
+  ([required suites](regression-suites.md#every-write-of-a-memory-row)).
 - **Promote.** `memory.promote` refuses a labelled source row with 422
   `LABELLED_COPY_REFUSED`, as a move to a team does: `loom.shared` carries no label column,
   so the copy would reach readers the label excludes.
@@ -2407,13 +2424,13 @@ outside it.
 
 `namespace.delete`, which keeps the data for a restore, moves no incarnation. A user
 erasure deletes the label sets that hold a person entry of the user, plain, kept or in a
-bot's form, in any case, under any spelling the directory ties to the user (an entry declared
-under an address too), in both stores; a run's read of a person entry names that person
-among its `subjects`, so the same erasure reaches it. A run's item reads go with their
-mirror's namespace erasure, the user erasure of a person they were read as or for, and
-their session's erasure; a privacy removal's whole purge of a document deletes the item
-reads of its address, by `item_bloom` in ClickHouse and by `run_read_items`' namespace
-index in Postgres (`pg_run_read_items.delete` takes the other scopes there).
+bot's form, in any case, under any spelling the directory ties to the user (an entry
+declared under an address too), in both stores; a run's read of a person entry names that
+person among its `subjects`, so the same erasure reaches it. A run's item reads go with
+their mirror's namespace erasure, the user erasure of a person they were read as or for,
+and their session's erasure; a privacy removal's whole purge of a document deletes the
+item reads of its address, by `item_bloom` in ClickHouse and by `run_read_items`'
+namespace index in Postgres (`pg_run_read_items.delete` takes the other scopes there).
 
 ## Rolling upgrades
 
@@ -2448,11 +2465,11 @@ stores a person's write there without its run's reads. It reads a person entry t
 recorded in a run as it reads a namespace's entry, with `#0` after it, so a bot's write it
 serves from that run carries `user:<p>#0` or `user:<p>/<bot>#0`. This build reads either
 as P's entry for a user erasure and for a write that cites the row
-(`label_scope.person_of`); P reads the row only through the bot form. A user erasure that a build before
-this one runs finds only the plain person entry, so it leaves a label set that holds the
-user's entry in a bot's form, which a write of this build stored, and its census does not
-count it: run a user erasure that ran during the rollout again once every replica runs
-this build.
+(`label_scope.person_of`); P reads the row only through the bot form. A user erasure that
+a build before this one runs finds only the plain person entry, so it leaves a label set
+that holds the user's entry in a bot's form, which a write of this build stored, and its
+census does not count it: run a user erasure that ran during the rollout again once every
+replica runs this build.
 
 The build before this one stores a bot's write that declares nothing after reading
 nothing, on a stable op, unlabelled in its target, answers `label_checked: false` with

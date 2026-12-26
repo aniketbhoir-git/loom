@@ -242,7 +242,7 @@ from server.knowledge.domain.source_controls import (
 )
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
-from server.knowledge.domain.source_profile import StoredProfile, needs_refetch, strip_entries
+from server.knowledge.domain.source_profile import needs_refetch, strip_entries
 from server.knowledge.domain.source_push import HINT_REQUEST, count_hint
 from server.knowledge.domain.source_rules import Fetched, RulesUnreadable, recorded_fields
 from server.knowledge.domain.source_unread import SUMMARY_KEY, Summary
@@ -901,7 +901,7 @@ class Pass:
     # worker that hangs costs the pass one deadline and not one a source.
     unwatched: set[UUID] = field(default_factory=set)
     # Each source's link profile, read once a pass (`source_profile.pass_profiles`).
-    profiles: dict[tuple[str, str, str], StoredProfile] = field(default_factory=dict)
+    profiles: source_profile.ProfileMemo = field(default_factory=dict)
     # The archive import leg time the pass's turns share (`archive_leg.run_leg`):
     # ARCHIVE_LEG_MAX_S for the sync pass, its mirrored phase included,
     # ARCHIVE_PROMPT_LEG_MAX_S for a request worker pass, none for any other pass, which

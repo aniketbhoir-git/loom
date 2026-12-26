@@ -751,6 +751,12 @@ d = await agent.code.symbol("QuotaLimiter::check", uses_brief=True, include_body
 located = await agent.code.enclosing(["src/quota/limiter.py:88", "src/api/routes.py:140"])
 ```
 
+When locating a definition, set `include_relationships=false` on `code.symbol` to
+skip citing documents, the type hierarchy, registrations and call counts.
+Filtering or sorting by fan-in still reads the counts. The `lead`, `uses` and
+`neighbours` options are independent. Python's `agent.code.file_selection` skips
+these relationships and keeps the definition spans, hashes and ambiguity flag.
+
 Set `example_context_lines` on `code.symbol` to return retained source around each
 usage example alongside the definition. Where the source is available, the
 example's `context` contains `commit`, `start_line`, `end_line` and `text`.

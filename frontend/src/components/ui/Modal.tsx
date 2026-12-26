@@ -2,7 +2,6 @@ import { useLayoutEffect, useRef, type ComponentPropsWithoutRef, type FocusEvent
 import * as RadixDialog from "@radix-ui/react-dialog";
 import { Dialog } from "@clickhouse/click-ui/Dialog";
 import { Icon } from "@clickhouse/click-ui/Icon";
-import { keepOpenOnToasts } from "../Toast";
 import { lastPressed } from "../../lib/clickUiFixes";
 import { focusViewHeading, giveFocusBack, openerUsable } from "../../lib/place";
 
@@ -89,6 +88,17 @@ function focusBodyOrDialog(e: Event) {
     (el) => !el.matches(":disabled") && el.getClientRects().length > 0,
   );
   (first ?? content).focus();
+}
+
+/** A dialog's outside-press handler: true (and the press kept from dismissing it) when the
+ *  press landed on the toasts, which sit over every dialog; a dialog closed by a press on a
+ *  toast, or on the expired session's card, would lose what was typed into it. It loads
+ *  with the dialogs, not with the toasts every page draws. */
+export function keepOpenOnToasts(e: Event): boolean {
+  // Undo can detach the card from the viewport before the dialog handles the press.
+  if (!(e.target instanceof Element) || !e.target.closest("[data-toast-viewport], [data-toast-kind]")) return false;
+  e.preventDefault();
+  return true;
 }
 
 export function Modal({

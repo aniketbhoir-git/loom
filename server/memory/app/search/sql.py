@@ -307,7 +307,9 @@ def key_match_component_sql(where_sql: str, names: str) -> str:
     touches no vector or text column: the wide FINAL pass that costs 289 of the full
     statement's 304 MiB on a 30k-row namespace is not issued.
     Used when the gate says only a pooled row can be affected (`pool_key`), so a row the pool
-    missed would not have been served.
+    missed would not have been served. The inner read selects the namespace condition's
+    label columns at `/*label_columns*/`, which the caller fills (`label_scope.fill`): a scope
+    with nothing to leave out selects none.
     """
     return f"""
         WITH{_key_stats(names)}
@@ -318,16 +320,15 @@ def key_match_component_sql(where_sql: str, names: str) -> str:
         FROM (
             SELECT memory_key, org, namespace, agent, scope, run_id, embedding_model,
                    embedding_dim, tombstoned_at, status, tags,
-                   -- the namespace condition's label columns (`label_scope`)
-                   label_set_id, reach_removed,
                    -- read-scope and as-of columns (`_read_scope_where`)
                    user_id, session_id, created_at, valid_at, temporal_anchor, invalid_at,
                    -- liveness window (`_live_window_where`)
                    expires_at, valid_to,
                    -- `reviewed_only` narrowing (`_attested_where`)
                    verified,
-                   -- `entity_type` narrowing (`_key_match_where`)
-                   entities,
+                   -- `entity_type` narrowing (`_key_match_where`), then the namespace
+                   -- condition's label columns while it reads them
+                   entities/*label_columns*/,
                    arrayMap(t -> stem(t, 'en'),
                             {KEY_PARTS}) AS key_stems,
                    arrayCount(t -> has({{stems:Array(String)}}, t), key_stems) AS matched,

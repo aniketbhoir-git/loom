@@ -460,7 +460,7 @@ async def test_redact_announces_the_memory_and_each_profile_key_it_scrubbed(monk
     _redact_setup(monkeypatch)
     outbox = RecordingCH()
     monkeypatch.setattr(webhook_store, "_default_client", lambda: outbox)
-    hooks = {("o", "n"): (("wh1", frozenset({"memory.redacted"})),)}
+    hooks = {("o", "n"): (webhooks.Subscription("wh1", frozenset({"memory.redacted"})),)}
     webhooks._registry._reset_for_tests(hooks, read_age_s=0.0, due_in_s=float("inf"))
     try:
         await curation.handle_memory_redact(

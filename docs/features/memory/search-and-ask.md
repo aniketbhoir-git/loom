@@ -236,10 +236,12 @@ says what taking a namespace up is).
   read of which namespaces were taken up, the namespaces' reads and the read of the
   current rows of the hits. A namespace whose read fails, or has not answered when its
   share of the bound ends, is left out of that answer, and `degraded` names it:
-  `memory.search: taken_up_namespace_dropped (<namespace>)`. When the read of which
-  namespaces were taken up fails or has not answered by then (`taken_up_unread`), or the
-  read of the current rows of the hits fails or does not answer inside what is left of
-  the bound (`taken_up_rows_unread`), no taken-up hit is answered. The search itself
+  `memory.search: taken_up_namespace_dropped (<namespace>)`. A page of the hits a reply
+  budget cut from that answer repeats the note only to a reader who still reads the
+  namespace. When the read of which namespaces were taken up fails or has not answered
+  by then (`taken_up_unread`), or the read of the current rows of the hits fails or does
+  not answer inside what is left of the bound (`taken_up_rows_unread`), no taken-up hit
+  is answered. The search itself
   answers in each case.
 - **What a read costs.** A namespace's read scans that namespace's vectors, and a
   [codes-first read](../../architecture/clickhouse.md#vector-storage) rescores its
@@ -430,12 +432,14 @@ and `explain=true` says the same in `score_explanation`. `taken_up_results` and
 itself, and `type_check` names those of them not searched or checked on their ranked
 hits alone; the caller's home is named only to its owner, as their private notes are. A
 request that combines the field with `scope: "shared"` answers 422 `entity_type_scope`
-(type rows exist for private rows only), and one with `recent_first`, `anchor_first`,
+(a shared row carries no type rows), and one with `recent_first`, `anchor_first`,
 `as_of` or `known_as_of` answers 422 naming the field. Every page of a typed search
-serves the rows its first call kept; a page call that sends another `entity_type`
-answers 422. A server that does not know the field answers hits of every type and names
-it in `ignored_args`: the Python and TypeScript SDKs raise `NotAppliedError`, and
-`loom memory-search --entity-type <type>` prints no hit and exits with status 1.
+serves the rows its first call kept, with the `type_check` of the search's own pass, not
+of the taken-up or private-note reads beside it, less any namespace the caller no longer
+reads; a page call that sends another `entity_type` answers 422. A server that does not
+know the field answers hits of every type and names it in `ignored_args`: the Python and TypeScript SDKs raise
+`NotAppliedError`, and `loom memory-search --entity-type <type>` prints no hit and exits
+with status 1.
 `search.query` takes the field too and answers its memory section alone
 ([`loom_search`](../unified-search.md#memories-of-one-entity-type)).
 

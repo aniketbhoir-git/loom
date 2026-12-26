@@ -50,6 +50,7 @@ from server.memory.app.update import (
     enforce_char_limit,
     live_rows_for_key,
     refuse_blacklisted,
+    refuse_hidden_text,
     update_sensitivity,
 )
 from server.memory.domain import lock as _lock
@@ -225,6 +226,7 @@ async def handle_memory_amend(input: MemoryAmendInput) -> MemoryAmendOutput:
         input, head, serialized, sha, version=correction_version, start=start, end=end
     )
     copy, moved = _head_copy(head, version=head_version, end=end)
+    await refuse_hidden_text(head, correction, copy, ch=ch)
     # One insert of both rows over the head read above: a head that moved since answers
     # 503 with nothing written, so no correction lands without the copy above it.
     await memory_repo.insert_versions_over_heads(

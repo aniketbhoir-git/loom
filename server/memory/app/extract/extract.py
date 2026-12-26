@@ -510,7 +510,8 @@ async def extract_from_messages(
     custom_instructions: str = "",
     judge: bool = True,
     namespace_categories: list[dict[str, str]] | None = None,
-    types_block: str = "",  # the namespace's entity types (`entity_types_block`)
+    types_block: str = "",  # the entity-types block's system prompt part (`offer_blocks`)
+    types_input: str = "",  # and its user prompt part, which ends the sweep's user prompts too
     coverage_sweep: bool | None = None,
     coverage_sweep_source: str = "",
     speaker_attribution: bool = True,
@@ -564,10 +565,7 @@ async def extract_from_messages(
         return _no_messages_result()
     client = _extractor_client(org=org, namespace=namespace, llm_cache=llm_cache)
     user_prompt = _build_extraction_user_prompt(
-        messages,
-        observation_date,
-        existing_memories,
-        last_messages,
+        messages, observation_date, existing_memories, last_messages, types_input
     )
     compact = _use_compact_prompt(messages) if compact_prompt is None else compact_prompt
     # The prompt without the operator's policy; each call appends the policy
@@ -642,6 +640,7 @@ async def extract_from_messages(
             base_prompt=base_prompt,
             operator_policy=operator_policy,
             types_block=types_block,
+            types_input=types_input,
             observation_date=observation_date,
             last_messages=last_messages,
             max_tokens=max_tokens,

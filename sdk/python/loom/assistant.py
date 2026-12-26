@@ -71,8 +71,18 @@ class AssistantCitation:
     operation and its bound parameters (`parameter_digest`), when the rows were read
     (`fetched_at`), how many its reply carried (`row_count`), the live `source` it ran on
     and whether it answered every row (`complete`).
-    Each is empty where the read carried none, and from an older server. A citation stays
-    hashable: the hash leaves out `origin` and `doc_sets`, which hold dicts."""
+    Each is empty where the read carried none, and from an older server.
+
+    A verified citation of a decision carries `decision`, the server's dict: `origin`,
+    `source_title`, `speaker`, `said_at`, `offset_ms`, `recording_file`, the
+    `decision_maker` and `owner` with their `_basis` and `_resolved` fields, `version` and
+    `line`, the one line to show for it; its `title` is the title of the source the
+    decision's quote is from, its `link` the quote's link at the quote's offset, and its
+    `modified_at`, and so its `date` (`date_kind` `modified`), the decision's `said_at`.
+    None for any other citation, and from an older server.
+
+    A citation stays hashable: the hash leaves out `origin`, `doc_sets` and `decision`,
+    which hold dicts."""
 
     kind: str
     text: str
@@ -105,6 +115,7 @@ class AssistantCitation:
     parameter_digest: str = ""
     fetched_at: str = ""
     row_count: int | None = None
+    decision: dict[str, Any] | None = field(default=None, hash=False)
 
 
 @dataclass(frozen=True)
@@ -291,7 +302,12 @@ class AssistantAnswer:
     `charts`: the charts it declared over its own query results (`AssistantChart`), in
     the order it declared them; `charts_dropped`: those it left out, each with why
     (`ChartDropped`). The text is the same either way. Both are empty from an older
-    server and when `charts=False` was sent."""
+    server and when `charts=False` was sent.
+
+    `screen_withheld`: why the outbound screen withheld an answer written for an audience
+    wider than its asker, `block` (it held what the org keeps out of shared conversations)
+    or `unavailable` (the screen could not run), with no text, citation or chart; '' when
+    it did not, and from an older server."""
 
     text: str
     run_id: str
@@ -316,6 +332,7 @@ class AssistantAnswer:
     live: bool | None = None
     charts: tuple[AssistantChart, ...] = ()
     charts_dropped: tuple[ChartDropped, ...] = ()
+    screen_withheld: str = ""
 
     @property
     def verified(self) -> tuple[AssistantCitation, ...]:
@@ -346,6 +363,7 @@ class _Reading:
     charts_dropped: tuple[ChartDropped, ...] = ()
     # What the answer echoed of what it read, as the server sent it.
     echo: dict[str, Any] = field(default_factory=dict)
+    screen_withheld: str = ""
 
     def answer(self) -> AssistantAnswer:
         read, unread = self.echo.get("namespaces_read"), self.echo.get("namespaces_unread_count")
@@ -373,6 +391,7 @@ class _Reading:
             live if isinstance(live := self.echo.get("live"), bool) else None,
             self.charts,
             self.charts_dropped,
+            self.screen_withheld,
         )
 
 
@@ -381,7 +400,7 @@ def _citation(c: dict[str, Any]) -> AssistantCitation:
         return str(c.get(key, ""))
 
     origin, tags, doc_sets = c.get("origin"), c.get("tags"), c.get("doc_sets")
-    rows = c.get("row_count")
+    rows, decision = c.get("row_count"), c.get("decision")
     return AssistantCitation(
         text("kind"),
         text("text"),
@@ -416,6 +435,7 @@ def _citation(c: dict[str, Any]) -> AssistantCitation:
         parameter_digest=text("parameter_digest"),
         fetched_at=str(c.get("fetched_at") or ""),
         row_count=rows if isinstance(rows, int) and not isinstance(rows, bool) else None,
+        decision=decision if isinstance(decision, dict) else None,
     )
 
 
@@ -800,6 +820,8 @@ def _read(event: dict[str, Any], reading: _Reading) -> str:
         reading.completion = _completion(event.get("completion"))
         ignored = event.get("ignored_args")
         reading.ignored_args = tuple(str(a) for a in ignored) if isinstance(ignored, list) else ()
+        withheld = event.get("screen_withheld")
+        reading.screen_withheld = withheld if isinstance(withheld, str) else ""
         return ""
     if isinstance(kind, str) and kind.startswith("loom."):
         # The steps so far while the answer streams, which the answer carries; the end of

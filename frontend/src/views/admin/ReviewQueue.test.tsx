@@ -20,7 +20,7 @@ import { must } from "../../test/must";
 import { reviewDecision, type ReviewResult } from "../../api/decisionReview";
 import { listReviewQueue, type ReviewQueuePage } from "../../api/reviewQueue";
 import { queueRow } from "../../test/reviewQueue";
-import { decidedLine, OTHER_KINDS, ReviewQueue, useConflictDecisions } from "./ReviewQueue";
+import { decidedLine, onlyAnswerReports, OTHER_KINDS, ReviewQueue, useConflictDecisions } from "./ReviewQueue";
 import { useFactResolves } from "./CuratorDraftReview";
 import { ApiError } from "../../lib/errors";
 import { SENSITIVE_READ_BY_KEY } from "../../lib/format";
@@ -149,6 +149,11 @@ vi.mock("../../api/reports", async (original) => ({
   listReports: vi.fn(async () => ({ reports: [] })),
   getReport: vi.fn(async () => ({ found: false })),
   updateReport: vi.fn(),
+}));
+// The Reports tab's Answers view reads the labelled answers: none.
+vi.mock("../../api/answerFeedback", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/answerFeedback")>()),
+  listAnswerFeedback: vi.fn(async () => ({ items: [], next_cursor: "" })),
 }));
 // The Definitions tab's reads, which no other tab makes.
 vi.mock("../../api/definitions", () => ({
@@ -2740,6 +2745,67 @@ describe("ReviewQueue", () => {
     expect(
       await screen.findByText("Reports has something to decide: it is under To decide.", {}, WAIT),
     ).toBeInTheDocument();
+  });
+
+  // Fails if answer reports leave the Reports tab's count, or a first count that finds
+  // answer reports alone does not open Reports on its Answers view, or opens it there when
+  // a knowledge report waits too.
+  it("counts answer reports on Reports, and opens its Answers view when they alone wait", async () => {
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ answer_report: 2 }));
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toEqual(["Reports2"]), WAIT);
+    selected(/Reports/);
+    const views = await screen.findByRole("group", { name: "Reports view" }, WAIT);
+    expect(within(views).getByRole("button", { name: "Answers (2 waiting)" })).toHaveAttribute("aria-pressed", "true");
+    expect(await screen.findByText("No answer reports wait.", {}, WAIT)).toBeInTheDocument();
+    expect(window.location.search).not.toContain("view=");
+    cleanup();
+    resetReviewWork();
+    useStore.setState({ reviewWork: {} });
+    window.history.replaceState(null, "", QUEUE);
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ answer_report: 2, report: 1 }));
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toEqual(["Reports3"]), WAIT);
+    const listed = await screen.findByRole("group", { name: "Reports view" }, WAIT);
+    expect(within(listed).getByRole("button", { name: "List" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  // Fails if Reports opens on its Answers view while a knowledge report may wait: its count
+  // failed, is unknown to the server, or is a floor of 0.
+  it("takes answer reports as alone only beside an exact count of no knowledge report", () => {
+    const answers = counted({ answer_report: 2 });
+    expect(onlyAnswerReports(answers)).toBe(true);
+    expect(onlyAnswerReports(counted({ answer_report: 2, report: 1 }))).toBe(false);
+    expect(onlyAnswerReports(counted({}))).toBe(false);
+    const { report: _unknown, ...rest } = answers.counts;
+    expect(onlyAnswerReports({ ...answers, counts: rest, unknown: ["report"] })).toBe(false);
+    const floor = { ...answers.counts.report, capped: true };
+    expect(onlyAnswerReports({ ...answers, counts: { ...answers.counts, report: floor } })).toBe(false);
+    expect(onlyAnswerReports("failed")).toBe(false);
+  });
+
+  // Fails if a namespace switch keeps the Answers view the first count opened in the
+  // namespace left, while the next one's counts are read or once they say knowledge reports
+  // wait there too.
+  it("opens the next namespace's Reports on its list after a switch from Answers", async () => {
+    const waiting: Record<string, ReviewWork> = {
+      "ns-a": counted({ answer_report: 2 }),
+      "ns-b": counted({ answer_report: 1, report: 1 }),
+    };
+    vi.mocked(readReviewWork).mockImplementation(async (id) => waiting[id.namespace]);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    const answers = await screen.findByRole("group", { name: "Reports view" }, WAIT);
+    await waitFor(
+      () => expect(within(answers).getByRole("button", { name: /^Answers/ })).toHaveAttribute("aria-pressed", "true"),
+      WAIT,
+    );
+    seed("ns-b", "admin");
+    await waitFor(() => expect(tabNames()).toEqual(["Reports2"]), WAIT);
+    const list = await screen.findByRole("group", { name: "Reports view" }, WAIT);
+    expect(within(list).getByRole("button", { name: "List" })).toHaveAttribute("aria-pressed", "true");
   });
 
   // Fails if a namespace switch says the open tab moved while the new namespace is counted.

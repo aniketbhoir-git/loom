@@ -470,7 +470,7 @@ async def test_an_end_count_that_cannot_be_read_or_differs_leaves_the_listing_pa
         pages = await _listed(table.reader(profile(password)))
     assert not pages[-1].complete and len(_ids(pages)) == 5
     assert ("table snapshot changed during its listing" in caplog.text) is changed
-    assert caplog.text.count("table row count unread") == (not changed)
+    assert caplog.text.count("table row count unread") == (0 if changed else 1)
 
 
 async def test_a_first_page_that_names_no_count_sends_no_end_count(

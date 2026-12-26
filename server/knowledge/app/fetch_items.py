@@ -180,8 +180,8 @@ async def handle_items(
 
     # In the request's own context: a shape an item's read notes in its gathered task is
     # lost to the transport, so the reads' person lookups are lifted from their answers
-    # (`one`). A
-    # call with `fresh` waits on its sources, priced as a read of one document with it is.
+    # (`one`). A call with `fresh` waits on its sources, priced as a read of one document
+    # with it is.
     note_budget_shape(fresh_reads.FRESH_SHAPE if input.fresh else ITEMS_SHAPE)
     persons_read = False
     items = input.items or []
@@ -214,8 +214,8 @@ async def handle_items(
 
     async def one(item: FetchItem, *, fresh: bool = False) -> Read:
         """The item's answer, read from its source too with `fresh`, and what keeps the
-        publication proofs its read retained; notes whether a read without `fresh` looked
-        up persons, as its answer's discussion marks it (`_persons_read`)."""
+        publication proofs its read retained; notes whether its read looked up persons, as
+        its answer's discussion marks it (`_persons_read`)."""
         nonlocal persons_read
         with request_tail.publication_group() as publication:
             namespace = _namespace(input, item)
@@ -225,7 +225,7 @@ async def handle_items(
             read._person_holders = holders
             read._entity_records = records
             answer = await read_one(read)
-            if answer.discussion is not None and not read.fresh:
+            if answer.discussion is not None:
                 persons_read |= answer.discussion._persons_read
             return Read(_as_item(answer, namespace), publication.commit)
 

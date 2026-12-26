@@ -27,8 +27,10 @@ from server.core.errors import (
     ValidationError,
 )
 from server.identity.app import answer_defaults
+from server.llm import customer
 from server.observability import cost_accumulator
 from server.observability.consumer import ASSISTANT_CONSUMER
+from server.observability.ledger import current_trace_id
 from server.observability.run_context import current_ledger_run
 from server.operations.base import Role
 from server.settings import settings
@@ -139,7 +141,7 @@ def world(monkeypatch):
     monkeypatch.setattr(runtime, "check_authorized", authorized)
     monkeypatch.setattr(runtime, "CachedGate", Gate)
     monkeypatch.setattr(runtime, "_place", lambda *_: "namespace")
-    monkeypatch.setattr(runtime, "switched_off", switched)
+    monkeypatch.setattr(customer, "switched_off", switched)
     monkeypatch.setattr(runtime, "operation_over_share", share)
     monkeypatch.setattr(runtime.source_access, "has_active_mirrored_sources", mirrored)
     monkeypatch.setattr(runtime, "delegate", delegate)
@@ -180,6 +182,14 @@ def _answer(
         return answer, chunks, (acc, current_ledger_run())
 
     return asyncio.run(run())
+
+
+def _row() -> Any:
+    """The route's ledger row of an answer alice asks, with a call root that traces nothing."""
+    from server.assistant.app import routes
+    from server.observability import invocation
+
+    return routes._Row(_caller(), ORG, NS, "rid-1", invocation.OpenCall(None, None, {}))
 
 
 def _org_slot(org: str) -> Any:
@@ -415,6 +425,8 @@ def client(
                 "traffic_class": current_traffic_class(),
                 # The bot and audience columns `emit_agent_event` reads.
                 "turn": turn_identity(),
+                # What `emit_agent_event` files as the row's trace id.
+                "trace_id": current_trace_id(),
             }
         )
 
@@ -606,9 +618,7 @@ def test_a_client_that_went_away_is_its_own_failure(monkeypatch: pytest.MonkeyPa
     rows: list[dict[str, Any]] = []
     monkeypatch.setattr(routes, "emit_agent_event", lambda **kw: rows.append(kw))
     # In a copy of the context: the row binds a cost accumulator for this test alone.
-    contextvars.copy_context().run(
-        lambda: routes._Row(_caller(), ORG, NS, "rid-1").write(asyncio.CancelledError())
-    )
+    contextvars.copy_context().run(lambda: _row().write(asyncio.CancelledError()))
     (row,) = rows
     assert row["error_code"] == "HTTP_499"
     assert status_class(False, row["error_code"], row["error"]) == "client"
@@ -827,7 +837,7 @@ def test_a_body_that_fails_to_close_still_frees_the_org_slot_and_writes_its_row(
 
     async def run() -> None:
         ticket = await runtime.open_answer(_caller(), ORG, NS)
-        held = routes._Held(ticket, routes._Row(_caller(), ORG, NS, "rid-1"), _org_slot(ORG), [])
+        held = routes._Held(ticket, _row(), _org_slot(ORG), [])
         response = routes._AnswerStream(body(), held)
 
         async def send(message: dict[str, Any]) -> None:
@@ -1218,7 +1228,8 @@ def native_model(monkeypatch):
     class Model:
         async def stream(self, messages, descriptors, maximum, turn):
             calls.append("stream")
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage = Usage(1000, 100)
             turn.stop, turn.text = "stop", "Nothing stored in Loom answers this."
             yield turn.text
@@ -1434,7 +1445,7 @@ def test_marked_stream_commits_real_ledger_delivery_before_done(
     async def run():
         scope = {"type": "http", "asgi": {"spec_version": "2.4"}}
         with request_work.http_owner(scope):
-            row = routes._Row(_caller(), ORG, NS, "rid-1")
+            row = _row()
             ticket = await runtime.open_answer(_caller(), ORG, NS)
             held = routes._Held(ticket, row, _org_slot(ORG), [])
             response = routes._AnswerStream(
@@ -1497,7 +1508,7 @@ def test_marked_repeated_cancellation_joins_provider_before_its_private_row(worl
 
         class Model:
             async def stream(self, messages, descriptors, maximum, turn):
-                turn.sent = True
+                turn.mark_sent()
                 async with models.model_stream(Client()):
                     try:
                         turn.text = "partial"
@@ -1522,7 +1533,7 @@ def test_marked_repeated_cancellation_joins_provider_before_its_private_row(worl
         monkeypatch.setattr(events, "write_marked_request_event", commit)
         scope = {"type": "http", "asgi": {"spec_version": "2.4"}}
         with request_work.http_owner(scope):
-            row = routes._Row(_caller(), ORG, NS, "rid-1")
+            row = _row()
             ticket = await runtime.open_answer(_caller(), ORG, NS)
             held = routes._Held(ticket, row, _org_slot(ORG), [])
             response = routes._AnswerStream(

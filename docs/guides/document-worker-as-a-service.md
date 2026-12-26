@@ -1296,10 +1296,10 @@ Upgrade the server before you change a per-document profile's `fields`.
   first page and again after its last; when the two counts and the rows it named differ,
   as when a feed writes during the listing, the turn retires nothing by absence and the
   worker's log has the line `table snapshot changed during its listing`. A count the
-  table's ClickHouse does not answer in time, or answers with no number, ends the listing
-  incomplete in the same way, with the line `table row count unread`. Two rows of one
-  id, as a `ReplacingMergeTree` holds before a merge unless the profile sets `final`,
-  end each full listing with `protocol` before it starts (`unique_id`).
+  table's ClickHouse does not answer in time, fails, or answers with no number, ends the
+  listing incomplete in the same way, with the line `table row count unread`. Two rows
+  of one id, as a `ReplacingMergeTree` holds before a merge unless the profile sets
+  `final`, end each full listing with `protocol` before it starts (`unique_id`).
 
 A profile that breaks the contract stops the worker at start, `--check` included, with
 `invalid reader profile <file>: <rule> (<code>)`. `loom-source-sync spec-check --profile`

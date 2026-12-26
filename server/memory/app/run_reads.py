@@ -124,9 +124,10 @@ type Reader = tuple[str, str, tuple[str, ...]]
 # (`Reader`), so a second reply over the same namespaces writes nothing. Put only once an
 # insert is acknowledged. Another reader's read of the same namespace is a row of its own:
 # an erasure that deletes one reader's rows leaves the other's read recorded. An erasure
-# that deletes rows makes the entries that stand in for them stale: a namespace erasure
-# gives the namespace a new incarnation, and a user or session erasure moves the org's
-# watermark (`ERASED_KIND`), whose mark each key holds too.
+# that deletes rows makes the entries that stand in for them stale: each step that deletes
+# them, a namespace's, a user's or a session's, moves the org's watermark (`ERASED_KIND`),
+# whose mark each key holds too, and a namespace erasure gives the namespace a new
+# incarnation besides.
 _SeenKey = tuple[str, str, str, int, str, Reader, int]
 # How long a process takes a row it stored under a run as still held: once an erasure
 # deletes the row, a later read stores it again within this time.
@@ -610,7 +611,8 @@ async def _record(rec: Recording, op: Operation, names: set[str], served: Served
         await _failed(rec, op, "label_state", e, item_keys=item_keys)
         return
     reader = _reader(p, ident)
-    # A user or session erasure deletes rows without a new incarnation: it moves this.
+    # Every erasure step that deletes these rows moves this: a user or session erasure
+    # gives no new incarnation, and a namespace's read can store a row after its new one.
     erased = grant_cache.mark(rec.org, ERASED_KIND)
     seen: dict[tuple[str, ServedEntry], _SeenKey] = {
         (key, entry): (

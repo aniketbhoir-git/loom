@@ -743,7 +743,7 @@ async def test_a_derive_reads_no_number_for_a_range_only_a_key_output_checks(
     derive = await item_links_write._extracting(
         "acme", NS, (NS, "tickets"), stored_, _digest(stored_.profile), owners
     )
-    assert [c.id for c in derive.extractors] == ["ticket_refs"]
+    assert [c.id for c in derive.loaded.compiled] == ["ticket_refs"]
     assert derive.known == {} and reads == []
     keys = source_profile.compiled_extractors(stored_.profile, keys=True)
     known = await source_profile.known_numbers("acme", NS, stored_.profile, keys, owners)
@@ -1693,23 +1693,20 @@ async def test_the_list_names_each_sources_extractors_with_their_counts(
     profile_world: ProfileWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     profile_world.store(_profile(extractors=[TICKET, {"default": "url_references"}]), 1)
-    state = {
-        "detail": json.dumps(
-            {
-                "extractor_counts": {
-                    "deployment/ticket_refs@1": {
-                        "matched": 5,
-                        "linked": 4,
-                        "dropped": {"x": 1},
-                        "read_in_part": 2,
-                    }
-                }
+    # The sync detail as the list decoded it from the source's sync state.
+    detail = {
+        "extractor_counts": {
+            "deployment/ticket_refs@1": {
+                "matched": 5,
+                "linked": 4,
+                "dropped": {"x": 1},
+                "read_in_part": 2,
             }
-        )
+        }
     }
     entries = [KnowledgeSourceEntry(name="tickets", kind="linear", credential_mode="shared")]
-    await sources._fill_profiles(
-        "acme", "eng", [SOURCE], entries, {"tickets": state}, {"tickets"}, admin=_not_admin
+    await sources._fill_listed_profiles(
+        "acme", "eng", [SOURCE], entries, {"tickets": detail}, {"tickets"}, admin=_not_admin
     )
     shipped = reference_rules.default_rule("url_references")
     # The audit's fields, which a list fills for an admin alone (`link_audits.fill_serving`).
@@ -1737,8 +1734,8 @@ async def test_the_list_names_each_sources_extractors_with_their_counts(
         },
     ]
     hidden = [KnowledgeSourceEntry(name="tickets", kind="linear", credential_mode="shared")]
-    await sources._fill_profiles(
-        "acme", "eng", [SOURCE], hidden, {"tickets": state}, set(), admin=_not_admin
+    await sources._fill_listed_profiles(
+        "acme", "eng", [SOURCE], hidden, {"tickets": detail}, set(), admin=_not_admin
     )
     assert [e.matched for e in hidden[0].extractors] == [0, 0]
 
@@ -1753,8 +1750,8 @@ async def test_a_list_whose_profile_does_not_decode_notes_it_and_names_none(
     profile_world.store(_profile(extractors=[TICKET]), 1)
     profile_world.rows[0]["value"] = "[]"
     entries = [KnowledgeSourceEntry(name="tickets", kind="linear", credential_mode="shared")]
-    await sources._fill_profiles(
-        "acme", "eng", [SOURCE], entries, {}, {"tickets"}, admin=_not_admin
+    await sources._fill_listed_profiles(
+        "acme", "eng", [SOURCE], entries, {"tickets": {}}, {"tickets"}, admin=_not_admin
     )
     assert entries[0].extractors == []
     assert noted == [("knowledge.source.list", "profile_unread")]

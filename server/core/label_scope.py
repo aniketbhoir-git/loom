@@ -655,6 +655,14 @@ class Withheld(NamedTuple):
     by_rule: Mapping[str, int]
 
 
+class HeldPersons(NamedTuple):
+    """The person entries a context holds: those it holds `exact`ly, and the `prefix` of
+    the bot forms it holds ('' for none)."""
+
+    exact: frozenset[str]
+    prefix: str
+
+
 @dataclass(frozen=True, slots=True)
 class AdmitContext:
     """What a request holds to read a label: the entries `<namespace>#<incarnation>` of the
@@ -668,10 +676,9 @@ class AdmitContext:
     reader: str = ""
     bot: str = ""
     audience: str = ""
-    # The person entries the context holds exactly, and the prefix of the bot forms it
-    # holds ('' for none), worked out once: every entry of every label set a read checks
-    # asks for them.
-    persons: tuple[frozenset[str], str] = field(init=False, repr=False, compare=False)
+    # The person entries the context holds, worked out once: every entry of every label
+    # set a read checks asks for them.
+    persons: HeldPersons = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         """The person read as holds their own entry and every bot's form of it, with no
@@ -690,7 +697,7 @@ class AdmitContext:
             and self.reader in ("", person_of(self.audience))
         ):
             exact.add(f"{self.audience}/{self.bot}")
-        object.__setattr__(self, "persons", (frozenset(exact), prefix))
+        object.__setattr__(self, "persons", HeldPersons(frozenset(exact), prefix))
 
 
 def entry_admitted(entry: str, ctx: AdmitContext) -> bool:
@@ -702,8 +709,8 @@ def entry_admitted(entry: str, ctx: AdmitContext) -> bool:
     if not is_person_entry(entry):
         return entry in ctx.allowed
     entry = entry.removesuffix(KEPT_SUFFIX)
-    exact, prefix = ctx.persons
-    return entry in exact or bool(prefix and entry.startswith(prefix))
+    held = ctx.persons
+    return entry in held.exact or bool(held.prefix and entry.startswith(held.prefix))
 
 
 def set_admitted(entries: Iterable[str], ctx: AdmitContext) -> bool:
@@ -861,8 +868,10 @@ class LabelScope:
     the ids the scope holds, and a capped shadow serves only those. `shadows_unread` says
     the label sets, or the grant of a namespace one names, could not be read, so `shadows`
     may lack a set the request reads: a read serves fewer rows, while a caller that keeps
-    the readable sets past the request (an erasure's plan) refuses instead. The condition
-    does not read it, so `cache_key` leaves it out."""
+    the readable sets past the request (an erasure's plan) refuses instead. `uncounted`
+    says the request's audience cut label sets of a shadow whose rows no read counts, so
+    each read that takes the scope reads partial for the audience. The condition reads
+    neither, so `cache_key` leaves both out."""
 
     targets: tuple[str, ...] | None
     unheld: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
@@ -874,6 +883,7 @@ class LabelScope:
     admit: AdmitContext | None = None
     shadows_unread: bool = False
     per_item: Mapping[str, frozenset[int]] = field(default_factory=dict)
+    uncounted: bool = False
 
     @property
     def narrows(self) -> bool:
@@ -977,7 +987,7 @@ def sql_admitted(scope: LabelScope) -> dict[str, frozenset[str]]:
     as, held by its prefix, is noted as the person's plain entry, which reads no wider."""
     if scope.admit is None:
         return {}
-    return dict.fromkeys(scope.capped, scope.admit.allowed | scope.admit.persons[0])
+    return dict.fromkeys(scope.capped, scope.admit.allowed | scope.admit.persons.exact)
 
 
 class _Render(NamedTuple):
@@ -1191,11 +1201,11 @@ def _admitted_sql(ctx: AdmitContext, params: dict[str, Any], name: str) -> str:
     `params` under a name that starts with `name`: every entry a namespace entry `ctx`
     holds, or a person entry it holds exactly or by its bot-form prefix, or the kept form
     of one it holds exactly."""
-    exact, prefix = ctx.persons
+    exact = ctx.persons.exact
     params[name], params[f"{name}_pe"], params[f"{name}_pp"] = (
         sorted(ctx.allowed),
         sorted({*exact, *(e + KEPT_SUFFIX for e in exact)}),
-        prefix,
+        ctx.persons.prefix,
     )
     return (
         f"arrayAll(e -> has({{{name}:Array(String)}}, e) OR has({{{name}_pe:Array(String)}}, e)"
@@ -1295,12 +1305,15 @@ def fill(
     columns it tests only while the condition reads them (`reads_labels`), so a scope with
     nothing to leave out selects none: `/*newest_label*/` adds each group's newest version
     of them (`newest_label`; `/*newest_label:newest*/` orders by `newest`), and
-    `/*label_columns*/` the columns of the row itself."""
+    `/*label_columns*/` the columns of the row itself, which take no alias: a place that
+    names one raises ValueError."""
     rendered: dict[str, str] = {}
 
     def term(place: re.Match[str]) -> str:
         if place[0] not in rendered:
             kind, arg = place[1], place[2] or ""
+            if kind == "label_columns" and arg:
+                raise ValueError(f"{place[0]}: the row's own label columns take no alias")
             if kind in ("label", "key"):
                 render = namespaces_sql if kind == "label" else key_sql
                 rendered[place[0]] = render(scope, params, alias=arg, per_item=per_item)
@@ -1846,6 +1859,22 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         # A build's copies before it moves them into the index table; no search reads them.
         "loom.chunk_vectors_staging": _INDEX_COPY,
         "loom.memory_vectors_staging": _INDEX_COPY,
+        # Each vector class's graph table and the staging table its build fills.
+        **dict.fromkeys(
+            (
+                "loom.code_hnsw",
+                "loom.code_hnsw_staging",
+                "loom.conversations_hnsw",
+                "loom.conversations_hnsw_staging",
+                "loom.entities_hnsw",
+                "loom.entities_hnsw_staging",
+                "loom.tracker_hnsw",
+                "loom.tracker_hnsw_staging",
+                "loom.other_hnsw",
+                "loom.other_hnsw_staging",
+            ),
+            _INDEX_COPY,
+        ),
         "loom.vector_centroids": (
             "the cluster centres a vector read routes a query by, each the mean of a cluster "
             "of one namespace's coded copy (`loom.chunk_ivf`): a read takes cluster ids from "
@@ -2049,6 +2078,11 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.live_specs",
                 "loom.memory_copy_rules",
                 "loom.memory_vector_state",
+                "loom.code_vector_state",
+                "loom.conversations_vector_state",
+                "loom.entities_vector_state",
+                "loom.tracker_vector_state",
+                "loom.other_vector_state",
                 "loom.namespace_grants",
                 "loom.namespace_invites",
                 "loom.namespaces",

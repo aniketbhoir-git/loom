@@ -51,6 +51,7 @@ from server.memory.app.decisions import parse_record_json
 from server.memory.app.past_time_records import query_at
 from server.memory.app.read_coverage import present_read_coverage
 from server.memory.domain import record_constraints
+from server.memory.domain.decision_people import served_record
 from server.memory.domain.labels import Pair
 from server.memory.domain.provenance import fenced_class, source_class_for, strictest_of
 from server.memory.domain.record_kinds import (
@@ -1428,7 +1429,7 @@ async def _records_by_ids(
     names, key = await label_scope.terms(params, org=org, targets=[namespace])
     rec_rows = await get_client().query_all(
         f"""
-        SELECT toString(record_id) AS rid, memory_key,
+        SELECT toString(record_id) AS rid, schema_name, memory_key,
                toString(memory_id) AS mid, record_json, status, valid_at, valid_to,
                toString(version) AS version, source_class
         FROM {source}
@@ -1518,18 +1519,21 @@ async def _heads_by_ids(
 
 def _record_out(row: Mapping[str, Any], states: Mapping[str, dict[str, str]]) -> MemoryRecordRow:
     """A record as its reads serve it, named by the class it stores (`fenced_class`: a
-    record written before records stored one is copied)."""
+    record written before records stored one is copied), with a decision's maker as every
+    decision read serves it (`served_record`). A row whose read names no schema (a record
+    with no key, which no decision is) is served as stored."""
     try:
         record = json.loads(str(row.get("record_json") or "{}"))
     except json.JSONDecodeError:
         record = {}
     rid = str(row["rid"])
+    record, held = served_record(str(row.get("schema_name") or ""), record, states.get(rid, {}))
     return MemoryRecordRow(
         record_id=rid,
         memory_key=str(row.get("memory_key") or ""),
         memory_id=str(row.get("mid") or ""),
         record=record,
-        field_states=states.get(rid, {}),
+        field_states=held,
         status=row["status"],
         valid_at=row.get("valid_at"),
         valid_to=row.get("valid_to"),

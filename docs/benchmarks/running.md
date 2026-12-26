@@ -2768,7 +2768,8 @@ present: on `knowledge.get`, `links`, `explain`, `items`, `fresh`, `include_turn
 reads the present, and its row says `as_of: "live"`, since its figure may differ by time.
 A `knowledge.search` check sends `rerank: "none"`, so no check calls a model, and
 `namespace_scope: "this"` unless it sets the field, so it reads the namespace it names
-alone whether or not it is timed, as phase 2 does.
+whether or not it is timed, as phase 2 does. A live check of a collection also reads the
+collections inside it the caller reads, which a timed check leaves out.
 `search.query` is not among the ops: it takes no `rerank`, and its legs rerank and expand
 the query as the deployment's defaults say.
 

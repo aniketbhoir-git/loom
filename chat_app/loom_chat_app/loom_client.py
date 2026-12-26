@@ -103,6 +103,9 @@ class AnswerResult:
     # Loom that predates labels, never read as False; and how long a label's note may be.
     feedback_recorded: bool | None = None
     feedback_note_chars: int = 0
+    # Why Loom's outbound screen held the answer back from the audience: block or
+    # unavailable; '' when it did not.
+    screen_withheld: str = ""
 
 
 @dataclass(frozen=True)
@@ -525,4 +528,5 @@ def _result(answer: AssistantAnswer) -> AnswerResult:
         answer.charts_dropped,
         done.feedback_recorded if done else None,
         done.feedback_note_chars if done else 0,
+        answer.screen_withheld,
     )

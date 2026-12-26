@@ -24,10 +24,13 @@ def row_field(row: Any, name: str) -> Any:
 
 
 def row_identity(row: Any) -> tuple[str, ...]:
-    return tuple(
-        str(row_field(row, c) or "-")
+    """The identity key of a row, as the store reads heads by it (`rows.identity_key`): an
+    empty name is its own, and only a column the row lacks reads as '-'."""
+    named = (
+        row_field(row, c)
         for c in ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
     )
+    return tuple("-" if name is None else str(name) for name in named)
 
 
 def rule_scope(row: Any) -> tuple[str, str]:

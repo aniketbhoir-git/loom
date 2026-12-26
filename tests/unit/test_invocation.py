@@ -496,7 +496,7 @@ def test_private_work_inside_a_call_drops_only_the_private_spans(monkeypatch):
     provider = TracerProvider()
     monkeypatch.setattr(otel_langfuse.settings, "langfuse_sample_rate", 1.0)
     provider.add_span_processor(
-        otel_langfuse._langfuse_processor_class()(
+        otel_langfuse._LangfuseSpanProcessor(
             SimpleSpanProcessor(exporter), otel_langfuse._LangfuseSpanFilter()
         )
     )
@@ -1085,6 +1085,14 @@ def test_batch_request_span_names_no_namespace_and_is_left_out_of_langfuse(monke
     keep = otel_langfuse._LangfuseSpanFilter().keep
     exported = [s for s in finished if keep(s)]
     assert sorted(s.name for s in exported) == ["mcp.tool", "mcp.tool"]
+
+
+def test_a_bool_is_no_request_id(spans):
+    with invocation.mcp_call({}, {}, "tools/call", toolset="core", request_id=True):
+        pass
+    (root,) = call_roots(spans)
+    assert "jsonrpc.request.id" not in root.attributes
+    assert root.attributes["loom.root"] == "mcp"
 
 
 def test_a_caller_cannot_claim_the_worker_origin():

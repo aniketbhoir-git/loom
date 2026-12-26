@@ -41,7 +41,8 @@ another write on the same row and field, just before or after, is the one it rev
 the one that supersedes it.
 
 It also names the windows in which a change may be in no record: a governed field that
-joined the journal after its table group's replay start (`coverage`).
+joined the journal after the replay start of the groups holding its table, the earlier one
+for a moved table (`coverage`).
 """
 
 from __future__ import annotations
@@ -73,7 +74,7 @@ from server.cli.restore_report import (
 )
 from server.core import governance_journal_store as journal_store
 from server.core import governance_replay
-from server.core.backup_groups import group_of
+from server.core.backup_groups import groups_holding
 from server.core.ch import decision_reads, query_tag, sequential_reads
 from server.core.error_summary import error_with_code
 from server.core.governance_fields import (
@@ -649,8 +650,9 @@ def _count_directory(
 
 
 def coverage(run: JournalRun, records: Iterable[journal_store.StoredRecord]) -> None:
-    """The window of each governed field that joined the journal after its table group's
-    replay start: until every replica ran the build that journals it, a change of it was in
+    """The window of each governed field that joined the journal after the replay start of
+    the groups holding its table, the earlier one for a moved table (`groups_holding`):
+    until every replica ran the build that journals it, a change of it was in
     no record, and the recovery target is not met. `records` are the coverage records of
     the journal's stores: a store configured in place of another records each migration
     again when it starts, so a migration's first record says when its fields joined."""
@@ -663,7 +665,10 @@ def coverage(run: JournalRun, records: Iterable[journal_store.StoredRecord]) -> 
             first[since] = (fleet_at, body)
     for fleet_at, body in first.values():
         late = [
-            (replay_start(run.points, group_of(str(table))), f"{table}.{name or 'row'}")
+            (
+                min(replay_start(run.points, g) for g in groups_holding(str(table))),
+                f"{table}.{name or 'row'}",
+            )
             for table, name in body.get("fields") or ()
         ]
         late = [(start, what) for start, what in late if start < fleet_at]

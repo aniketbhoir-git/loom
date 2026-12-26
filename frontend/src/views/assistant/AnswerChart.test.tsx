@@ -520,6 +520,7 @@ describe("charts left out", () => {
       "A chart was left out: it had more series than one chart may draw.",
       "A chart was left out: the answer already had its most charts.",
       "A chart was left out: the query's rows were cut, so it would have missed some.",
+      "A chart was left out: it showed something your organization keeps out of shared conversations.",
       "A chart was left out: it could not be drawn.",
       "A chart was left out: it could not be drawn.",
     ]);

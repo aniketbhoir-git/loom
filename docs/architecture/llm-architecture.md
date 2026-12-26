@@ -240,8 +240,9 @@ side as its share of the CPUs, and every file in flight feeds them
 ([code index operations](../operations/code-index-operations.md#first-index)). A model
 with a token budget declines those streams and keeps one inference at a time, on the
 process's share of the CPUs, and a backfill that names no worker count starts no worker
-for it. A server process keeps one session whose inference holds every thread the
-process has.
+for it. A server process keeps one session with up to one thread per CPU in its share.
+On arm64 macOS, `local:bge-small` (also `local`) uses at most four threads per session.
+Larger thread pools can slow down both short queries and document batches.
 
 ### Protocol and paths
 
@@ -281,10 +282,10 @@ query lane where the pin sets one (`fit_search_query` in `server/embedding/bound
   the startup probe) has no org to scope by and skips the cache: a worker's identity
   carries the org of the row it last worked on, which is no scope for the next text.
   Batch entries use a separate key over the raw text, so the paths never serve each
-  other. A cache failure falls through to the provider. The local embedder reads it too:
-  an inference holds every ONNX thread the process has, so the sections of one
-  `context.pack` and the legs of one search that embed the same query at the same
-  moment run one. Its entries are keyed by the model's alias and pinned revision. With
+  other. A cache failure falls through to the provider. The local embedder reads the cache
+  too. The sections of one `context.pack` and the legs of one search that embed the same
+  query at the same moment share one inference. The cache keys include the model's alias
+  and pinned revision. With
   `LOOM_EMBEDDING_CACHE_SHARED` on, a first-seen query costs it one read of
   `loom.embedding_cache` before the inference and one insert after it.
 - **Batches.** An OpenAI request carries up to 2,000 inputs and 300,000 tokens, counted
@@ -721,9 +722,9 @@ tool-use path.
 (`POST <LOOM_OPENAI_BASE_URL>/responses`); the `local` client calls chat completions
 (`server/llm/chat_completions.py`), which every OpenAI-compatible model server speaks.
 Each owns its request and reply; the retries, the bearer and customer headers, the
-learned request shape, the generation span, provider health (`openai:responses`,
-`local:chat`), the cost report and the content capture are one call in
-`server/llm/openai.py`. A Responses request:
+learned request shape, the `llm.<stage>` span and its request spans, provider
+health (`openai:responses`, `local:chat`), the cost report and the content capture are
+one call in `server/llm/openai.py`. A Responses request:
 
 - sends the system prompt as a `developer` message before the user message, not as
   `instructions`: a `json_object` format needs the word "json" in an input message;
@@ -1442,8 +1443,9 @@ counts that model's tokens alone; the primary's billed replies are in the ledger
 reply is reported as it is read, before the call sends again: an assistant answer's tool
 budget settles a charge on the latest send, so each reply settles the send that bought
 it. A call that fails after a billed reply, because its re-send was refused or ran out of
-retries, has already reported that reply. A generation span's cost is the sum of the
-ledger rows of the requests it covers, also on a call that failed. An unlisted model
+retries, has already reported that reply. Each request is a generation span of its own
+whose cost is its ledger row, also on a call that failed, so a call's generation spans
+add up to what the ledger books for it. An unlisted model
 contributes a zero cost estimate and logs one warning. Missing embedding usage also
 leaves the numeric ledger incomplete. These zeros do not establish zero provider spend.
 

@@ -218,3 +218,36 @@ def test_links_is_listed_as_an_object_whose_sentence_names_its_options(
     read = op.input_model.model_validate({"org": "o", "namespace": "n", **sent})
     assert read.links is not None and read.links.authority == "all" and read.links.as_of
     assert (read.links.depth, read.links.limit, read.links.cursor) == (2, 5, "c" * 40)
+
+
+def test_the_link_filters_are_listed_as_objects_whose_sentences_name_their_options(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`loom_search` lists `linked_to` and `not_linked` as objects alone, each sentence
+    naming the options an agent picks; `authority`, which neither lists, is read when
+    sent."""
+    tools = _context_listing(monkeypatch)
+    schema = tools["loom_search"]["inputSchema"]
+    named = {
+        "linked_to": ("address", "namespace", "relations", "direction"),
+        "not_linked": ("relations", "direction"),
+    }
+    for field, options in named.items():
+        assert ("loom_search", field) in CONTEXT_BARE_OBJECTS
+        listed = schema["properties"][field]
+        assert listed == {
+            "type": "object",
+            "description": CONTEXT_FIELD_DESCRIPTIONS[("loom_search", field)],
+        }
+        for name in options:
+            assert name in listed["description"]
+        assert "authority" not in listed["description"]
+    assert not {"LinkedTo", "NotLinked"} & set(schema.get("$defs", {}))
+    op = OPERATIONS_BY_NAME["search.query"]
+    for field, value in (
+        ("linked_to", {"address": "issues/1.md", "authority": "all"}),
+        ("not_linked", {"relations": ["fixes"], "direction": "in", "authority": "all"}),
+    ):
+        sent = {"org": "o", "namespace": "n", "query": "deploy", field: value}
+        assert arg_check.ignored_block(op, sent) == {}
+        assert getattr(op.input_model.model_validate(sent), field).authority == "all"

@@ -79,6 +79,10 @@ TAKE_UP_READ_SLOTS = 2
 # not a setting: the statements one namespace's read sends at once, dense and calibration
 NAMESPACE_READ_SLOTS = 2
 
+# The effect of the `degraded` note of a taken-up namespace whose read did not answer,
+# its reason the namespace (`finish`).
+DROPPED = "taken_up_namespace_dropped"
+
 # Accepted rows only: the caller's widening flags stay with the home read.
 _ACCEPTED_ONLY = {
     "include_proposed": False,
@@ -370,6 +374,13 @@ async def namespace_hits(nested: SearchContext, ns: str) -> NamespaceHits:
     return NamespaceHits(kept, judged.confidence)
 
 
+def dropped_namespace(note: object) -> str:
+    """The namespace a `degraded` note names as a taken-up one whose read did not answer
+    (`finish`); "" for any other note."""
+    text, head = str(note), f"memory.search: {DROPPED} ("
+    return text[len(head) : -1] if text.startswith(head) and text.endswith(")") else ""
+
+
 async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:
     """Join the read `launch` started and set `taken_up_results`, the namespaces it
     searched and skipped, and their `retrieval_work` counters on `output`. The home
@@ -402,7 +413,7 @@ async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:
         if ns not in read.answers:
             log.warning("memory.search: taken-up namespace %s dropped: no answer in time", ns)
         if kept[ns] is None:
-            degradations.partial("memory.search", "taken_up_namespace_dropped", ns)
+            degradations.partial("memory.search", DROPPED, ns)
             output._looked.failed.append(ns)
     # By similarity, a tie in the order the hits came: a namespace's fan-out position,
     # then its leg's order.

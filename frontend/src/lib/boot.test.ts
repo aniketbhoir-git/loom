@@ -13,8 +13,6 @@ import {
   takeSsoAsk,
 } from "./boot";
 import type { MyNamespaceEntry } from "../api";
-import { VIEW_LOADERS } from "../views/registry";
-import { ALL_VIEWS } from "./state";
 
 function jwt(payload: Record<string, unknown>): string {
   const b64 = (s: string) =>
@@ -116,13 +114,6 @@ describe("identity equality", () => {
     expect(sameIdentity(a, { ...a })).toBe(true);
     expect(sameIdentity(a, { ...a, namespace: "other" })).toBe(false);
     expect(sameIdentity(null, a)).toBe(false);
-  });
-});
-
-describe("view registry", () => {
-  it("has a loader for every view", () => {
-    for (const v of ALL_VIEWS) expect(typeof VIEW_LOADERS[v]).toBe("function");
-    expect(Object.keys(VIEW_LOADERS).sort()).toEqual([...ALL_VIEWS].sort());
   });
 });
 

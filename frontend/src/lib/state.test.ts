@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readPlace } from "./place";
 import { closeEntryThread } from "../views/conversationsEntry";
 import {
+  ALL_VIEWS,
   loadHref,
   loadPath,
   missingPage,
@@ -12,6 +13,7 @@ import {
   pathToView,
   savePick,
   setViewParam,
+  SWITCH_CLEARS,
   useIdentity,
   useStore,
   viewHref,
@@ -91,6 +93,23 @@ describe("navigationHref keeps only the query keys the target view owns", () => 
     setLocation("/admin/review_queue?tab=reports&report=rep-1&key=refund-window&seed=alpha");
     expect(navigationHref("admin:review_queue")).toBe("/admin/review_queue?tab=reports&key=refund-window&report=rep-1");
     expect(navigationHref("memories")).toBe("/memories");
+  });
+
+  // Fails when a reload or a copied link of the Reports tab's Answers view lands on the
+  // report list (boot rebuilds the address from the view's own keys), when the answer
+  // filter and a Runs run share a key (a navigation keeps the keys its destination owns, so
+  // an open run would filter the answers and an answer would open a run), or when the
+  // root's `view`, which names the page, stays in the Review queue's address.
+  it("keeps the Answers view and its answer on the review queue's address, apart from a run", () => {
+    setLocation("/admin/review_queue?tab=reports&reports_view=answers&answer_run=x&seed=alpha");
+    expect(navigationHref("admin:review_queue")).toBe(
+      "/admin/review_queue?tab=reports&reports_view=answers&answer_run=x",
+    );
+    expect(navigationHref("runs")).toBe("/runs");
+    setLocation("/runs?run=r1");
+    expect(navigationHref("admin:review_queue")).toBe("/admin/review_queue");
+    setLocation("/?view=admin/review_queue&tab=reports");
+    expect(navigationHref("admin:review_queue")).toBe("/admin/review_queue?tab=reports");
   });
 
   // Fails when a reload of an open correction lands on the list, the link another view
@@ -202,8 +221,8 @@ describe("navigationHref keeps only the query keys the target view owns", () => 
 
 describe("view ↔ path", () => {
   it("round-trips every view", () => {
-    const views: View[] = ["memories", "graph", "code", "browse", "setup", "admin:review_queue", "admin:users"];
-    for (const v of views) expect(pathToView(viewToPath(v))).toBe(v);
+    expect(ALL_VIEWS.length).toBeGreaterThan(0);
+    for (const v of ALL_VIEWS) expect(pathToView(viewToPath(v))).toBe(v);
   });
 
   it("a page's path reads like its label, and only that path resolves", () => {
@@ -804,6 +823,20 @@ describe("a navigation leaves a place for Back to restore", () => {
     useStore.getState().setIdentity({ org: "dev", namespace: "other", agent: "loom-ui" });
     expect(new URLSearchParams(window.location.search).get("report")).toBeNull();
     expect(new URLSearchParams(window.location.search).get("namespace")).toBe("other");
+  });
+
+  // Fails when another namespace's Review queue keeps the answer of the namespace left, or
+  // its Answers view, which the namespace switched to opens only as its own counts say.
+  it("a switch takes the Answers view and its answer out of the URL", () => {
+    useStore.setState({
+      view: "admin:review_queue",
+      identity: { org: "dev", namespace: "team", agent: "loom-ui" },
+    });
+    history.replaceState(null, "", "/admin/review_queue?tab=reports&reports_view=answers&answer_run=x");
+    useStore.getState().setIdentity({ org: "dev", namespace: "other", agent: "loom-ui" });
+    const left = new URLSearchParams(window.location.search);
+    expect([left.get("reports_view"), left.get("answer_run")]).toEqual([null, null]);
+    expect(SWITCH_CLEARS).toEqual(expect.arrayContaining(["answer_run", "reports_view"]));
   });
 
   // Fails when another namespace's page keeps the item of the namespace left: the tab

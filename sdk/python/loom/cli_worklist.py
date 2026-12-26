@@ -193,6 +193,13 @@ READ_COMMANDS: Mapping[str, tuple[str, str]] = {
         "call memory.get_by_id memory_id=REF",
         "; its names_replaced says what was replaced",
     ),
+    # A row's first cell is the labeler; the run is its target key, which the list reads.
+    "answer_report": (
+        "call assistant.feedback.list run_id=RUN include_notes:=true --namespace {ns}",
+        "RUN: a row's target key, listed with `--kind answer_report`; it lists the run's"
+        " labels with their notes, and `assistant.feedback.close` takes the run and the"
+        " labeler, the row's first cell",
+    ),
 }
 
 # The command that settles one row of a kind, when `loom call` on its settling op is not

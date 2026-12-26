@@ -138,6 +138,12 @@ def test_a_record_replays_from_its_groups_start_and_an_erasure_from_the_earliest
     assert journal_replay.cutoff("memory.delete", points) == min(at[g] for g in groups) - MARGIN
     assert journal_replay.groups_of("erasure.request") == ()
     assert journal_replay.cutoff("erasure.request", points) == at["content"] - MARGIN
+    # A table that joined the governance group: a restore of a backup taken before the
+    # move took it from the content path, whose point is older, so its records replay
+    # from there.
+    labels = "namespace_label_settings"
+    assert journal_replay.groups_of(labels) == ("governance", "content")
+    assert journal_replay.cutoff(labels, points) == at["content"] - MARGIN
 
 
 # -- the registries ------------------------------------------------------------------------
@@ -1246,6 +1252,56 @@ def test_an_erasure_with_no_receipt_is_left_to_the_recovery_worker(
     assert census.requeued == []
 
 
+@pytest.mark.parametrize("apply", [False, True])
+def test_an_erasure_the_reconcile_names_for_a_new_request_is_skipped(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, apply: bool
+) -> None:
+    """The reconcile names an erasure for a new request when the recovery worker resumes
+    it no longer. Its record with no receipt is skipped, in a dry run and an apply alike:
+    it is queued for nobody, counted in neither list of the run, and the recovery target
+    is met."""
+    census = _Census(monkeypatch)
+    run = _run(_journal(ring, [_erasure("user_id", "ada")]), apply=apply)
+    assert asyncio.run(run.prepare("clickhouse")) == 0
+    replay = run.replay("clickhouse", apply=apply, ch=None, to_request_again=["e-1"])
+    assert asyncio.run(replay) == 0
+    assert [(r.status, r.detail) for r in run.report.restrictive] == [
+        ("skipped", "named by the reconcile for a new request")
+    ]
+    assert census.requeued == [] and census.replayed == [] and run.erased == []
+    assert run.counts() == {"erasures": 0, "open_erasures": 0, "redactions": 0}
+    assert run.report.recovery_target_met
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_a_named_erasure_whose_record_holds_its_scope_by_digest_is_listed_for_re_issue(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, apply: bool
+) -> None:
+    """The record of an erasure the reconcile names for a new request passes the checks of
+    a scope it holds by its digest and of a legal hold the replay did not make again
+    before it is skipped: one that holds its scope by digest is listed for re-issue, in
+    a dry run and an apply alike, and the recovery target is not met."""
+    census = _Census(monkeypatch)
+    body = {
+        "erasure_id": "e-1",
+        "scope_type": "user_id",
+        "scope_value_sha256": "0" * 64,
+        "scope_value_length": 9000,
+    }
+    record = {**outbox_row(AT, body=body, kind="erasure.request"), "namespace": ""}
+    run = _run(_journal(ring, [record]), apply=apply)
+    assert asyncio.run(run.prepare("clickhouse")) == 0
+    replay = run.replay("clickhouse", apply=apply, ch=None, to_request_again=["e-1"])
+    assert asyncio.run(replay) == 0
+    assert [(r.status, r.detail) for r in run.report.restrictive] == [
+        ("re-issue", "the record holds the scope by its digest: erase it again")
+    ]
+    assert census.requeued == [] and census.replayed == [] and run.erased == []
+    assert run.counts() == {"erasures": 0, "open_erasures": 0, "redactions": 0}
+    assert not run.report.recovery_target_met
+    assert run.exit_code(0) == 3
+
+
 def test_a_speaker_erasure_finds_its_decisions_again_only_without_the_postgres_authority(
     ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1338,7 +1394,6 @@ def test_a_redaction_and_a_clear_are_made_again_in_the_restored_store(
         cleared.append(kw)
         return counts
 
-    _live_head_at(monkeypatch, 9)
     monkeypatch.setattr(restore_reconcile, "replay_redaction", replay_redaction)
     monkeypatch.setattr(repo_registry, "read_registry", read_registry)
     monkeypatch.setattr(memory_repo, "bulk_tombstone_scope", bulk_tombstone_scope)
@@ -1426,18 +1481,21 @@ def test_a_redaction_of_the_restored_live_head_is_listed_with_no_postgres_author
     """With no Postgres authority the restored store holds the key's only head: a version
     the restore made the head again (the write that replaced it was lost) is one a
     redaction refuses and no other store holds redacted. A dry run and an apply list it,
-    run no redaction, and leave the recovery target not met."""
-    from server.memory.app import restore_reconcile
+    scrub nothing and leave the recovery target not met, each reading the head once: a
+    dry run itself, an apply through the redaction replay, which refuses it."""
+    from server.code.app.index import repo_registry
+    from server.memory.app import curation
 
     looked_up = _live_head_at(monkeypatch, 3)
-    replay_redaction = AsyncMock(return_value="covered")
-    monkeypatch.setattr(restore_reconcile, "replay_redaction", replay_redaction)
+    monkeypatch.setattr(repo_registry, "read_registry", AsyncMock(return_value=True))
+    scrub = AsyncMock(side_effect=AssertionError("a refused head is scrubbed"))
+    monkeypatch.setattr(curation, "_scrub_version", scrub)
     redact = outbox_row(AT, body={"ids": ["m-1"], "version": 3}, kind="memory.redact")
     run = _run(_journal(ring, [redact]), apply=apply)
     assert _replayed(run, apply=apply) == [("memory.redact", "re-issue")]
     assert run.report.restrictive[0].detail == journal_replay.REDACTED_HEAD
     assert looked_up == [("acme", "m-1", 3)]
-    replay_redaction.assert_not_called()
+    assert run.counts()["redactions"] == 0
     assert run.exit_code(0) == 3
 
 
@@ -1592,6 +1650,35 @@ def test_a_hold_not_made_again_holds_back_the_erasures_of_its_org(
     ]
     assert [e["id"] for e in run.hold_back(ledger)] == ["l-2", "l-3"]
     assert any(line.startswith("  erasure l-1: legal hold") for line in run.report.checklist)
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_a_named_erasure_of_an_org_whose_hold_was_not_made_again_is_listed_for_re_issue(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, apply: bool
+) -> None:
+    """The record of an erasure the reconcile names for a new request, of an org whose
+    legal hold the replay did not make again, is listed for re-issue with the hold to
+    place first, in a dry run and an apply alike: it is not skipped, nothing is queued
+    or run, and the recovery target is not met."""
+    census = _Census(monkeypatch)
+    _Heads(monkeypatch)
+    at = T0 + timedelta(minutes=2)
+    rows = [_hold(at), _erase(at + timedelta(minutes=1), "e-1")]
+    run = _run(_journal(ring, rows), apply=apply)
+    assert asyncio.run(run.prepare("clickhouse")) == 0
+    replay = run.replay("clickhouse", apply=apply, ch=None, to_request_again=["e-1"])
+    assert asyncio.run(replay) == 0
+    hold, erasure = run.report.restrictive
+    assert (hold.kind, hold.status) == ("legal_holds", "re-issue")
+    assert (erasure.kind, erasure.status, erasure.detail) == (
+        "erasure.request",
+        "re-issue",
+        journal_replay.held_back(run.unplaced, "acme", None),
+    )
+    assert hold.record_id in erasure.detail
+    assert census.requeued == [] and census.replayed == [] and run.erased == []
+    assert run.counts() == {"erasures": 0, "open_erasures": 0, "redactions": 0}
+    assert run.exit_code(0) == 3
 
 
 def test_a_ledger_erasure_held_back_lists_its_journal_record_held_back_too(

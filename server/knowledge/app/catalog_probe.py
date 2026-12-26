@@ -117,7 +117,7 @@ from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store.catalog import Clocked, stat_row
 from server.llm import customer
 from server.memory.api.models_loom_search import SearchInput, SearchOutput
-from server.observability import degradations
+from server.observability import degradations, roots
 from server.operations.base import Role
 
 log = logging.getLogger(__name__)
@@ -542,7 +542,8 @@ async def _run_noted(src: KnowledgeSource) -> None:
     # that may reach a mirror, and one without a bag serves no mirror.
     request_work.begin()
     try:
-        await run(src)
+        with roots.background("catalog_probe"):
+            await run(src)
     except Exception as e:  # noqa: BLE001 — the catalogue leg runs a probe that wrote nothing at its next pass
         log.warning("card probe: not run after a change: %s", error_kind(e))
 

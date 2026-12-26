@@ -821,16 +821,17 @@ class _MemorySection:
         # A later page continues the home search alone; the knowledge leg re-runs on
         # every page and keeps the repository's documents.
         page = plan.input.page.strip()
-        # Its own tally: what it withheld for the audience is the memory leg's count.
+        # Its own tally: what its reads withheld for the audience, the label scope its hits
+        # are labelled from included, is the memory leg's count and no other leg's.
         with coverage_tally.collect() as tally:
             found = await memory_with_repo_decisions(
                 _memory_input(plan), repo_namespace="" if page else plan.repo_namespace
             )
-        for hits in (found.results, found.private_results):
-            await drop_off_line_search_hits(
-                plan.org, memory_home(plan), hits, plan.input.include_scoped
-            )
-        await label_memory_hits(plan.org, memory_home(plan), served_reads.served_hits(found))
+            for hits in (found.results, found.private_results):
+                await drop_off_line_search_hits(
+                    plan.org, memory_home(plan), hits, plan.input.include_scoped
+                )
+            await label_memory_hits(plan.org, memory_home(plan), served_reads.served_hits(found))
         fanned = list(plan.namespaces_skipped)
         unread = list(dict.fromkeys([*fanned, *found.namespaces_skipped]))
         result = _searched(self.name, found, unread, "fanout_limit" if fanned else "scope_ceiling")
@@ -838,19 +839,19 @@ class _MemorySection:
         result.looked = found._looked
         # Only a first page of the fan-out counts what the audience cost it.
         if plan.namespace_scope == "all_mine" and not page:
-            result.audience_lost = coverage_tally.uncounted(tally)
+            result.audience_lost = tally.audience_uncounted
         return result
 
 
 class _KnowledgeSection:
     """The knowledge search plus the scoped repository's documents, over the scope
     `build_plan` prepared, less the rules promoted for another bot. Over mirrored items
-    its value is the search before its publication check, which `search_sections` runs
-    once every section has answered (`finish_section`), so a permission revoked
-    meanwhile is caught. Its leg names the namespaces the knowledge search's own limit
-    left unread. At a record time it reads the addressed namespace's passages then
-    (`_knowledge_at`); documents have no validity time, so under `as_of` it is
-    skipped."""
+    its value is the search before its publication check and the section's tally;
+    `search_sections` runs the check once every section has answered (`finish_section`),
+    so a permission revoked meanwhile is caught. Its leg names the namespaces the
+    knowledge search's own limit left unread. At a record time it reads the addressed
+    namespace's passages then (`_knowledge_at`); documents have no validity time, so
+    under `as_of` it is skipped."""
 
     name = "knowledge"
 
@@ -863,22 +864,47 @@ class _KnowledgeSection:
         return None
 
     async def run(self, plan: SearchPlan) -> SectionResult:
-        if plan.knowledge_at is not None:
-            return await _knowledge_at(plan, plan.knowledge_at)
-        assert plan.knowledge is not None  # build_plan prepares it whenever the section runs
-        prepared, read = plan.knowledge
-        # The source states of the coverage are read while the search runs.
-        first, sources = await coverage_sources.beside(
-            _run_knowledge(prepared, read),
-            plan.org,
-            prepared.namespaces if isinstance(prepared, repo_docs.RepoSearchRequest) else [],
-            mirrors=read.searched_sources,
-            selection=plan.selection,
-            left=cut_deadline.left_s,
-        )
-        if read.marked:
-            return _searched(self.name, (first, sources))
-        return await _knowledge_result(first, read, plan, sources)
+        # Its own tally, which the publication check over mirrored items counts into too
+        # (`_published_section`): what its reads withheld is the knowledge leg's count.
+        with coverage_tally.collect() as tally:
+            if plan.knowledge_at is not None:
+                return _counted(await _knowledge_at(plan, plan.knowledge_at), tally)
+            assert plan.knowledge is not None  # build_plan prepares it whenever the section runs
+            prepared, read = plan.knowledge
+            # The source states of the coverage are read while the search runs.
+            first, sources = await coverage_sources.beside(
+                _run_knowledge(prepared, read),
+                plan.org,
+                prepared.namespaces if isinstance(prepared, repo_docs.RepoSearchRequest) else [],
+                mirrors=read.searched_sources,
+                selection=plan.selection,
+                left=cut_deadline.left_s,
+            )
+            if read.marked:
+                return _searched(self.name, (first, sources, tally))
+            return _counted(await _knowledge_result(first, read, plan, sources), tally)
+
+
+async def _published_section(
+    first: repo_docs.RepoSearch,
+    read: ReadPlan,
+    plan: SearchPlan,
+    sources: coverage_sources.Sources,
+    tally: coverage_tally.Tally,
+) -> SectionResult:
+    """`_knowledge_result` of a search over mirrored items once every section answered,
+    its publication check counted into the section's `tally`."""
+    with coverage_tally.collect(tally):
+        return _counted(await _knowledge_result(first, read, plan, sources), tally)
+
+
+def _counted(result: SectionResult, tally: coverage_tally.Tally) -> SectionResult:
+    """`result` with what the knowledge section's reads withheld (`tally`): the copies left
+    out for their state, the chunks left out for the audience, and whether part of what
+    the audience cost them went uncounted."""
+    result.withheld = tally.counts()
+    result.audience_lost = tally.audience_uncounted
+    return result
 
 
 async def _knowledge_result(
@@ -1279,27 +1305,23 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
     sections_deadline = deadline if mirrored is None else Earlier(deadline, PUBLICATION_RESERVE_S)
     # Under the Postgres authority all the sections' reads count on one scan slot claim.
     # The knowledge section's renders recheck one page, whose asks they count together.
+    # Each counting section opens its own tally: what one leg's reads withheld for the
+    # audience marks no other leg.
     with (
         nullcontext() if mirrored is None else private_work(),
         scan_slots.counting(plan.org),
-        coverage_tally.collect() as tally,
         permission_recheck.one_page(),
     ):
         results = {r.name: r for r in await run_sections(plan, sections_deadline)}
         _raise_fatal(results.values(), input=plan.input)
         knowledge = results.get("knowledge")
         if mirrored is not None and knowledge is not None and knowledge.leg.state in SERVED_STATES:
-            (first, sources), read = knowledge.value, mirrored
+            (first, sources, tally), read = knowledge.value, mirrored
             knowledge = await finish_section(
-                knowledge, lambda: _knowledge_result(first, read, plan, sources), deadline
+                knowledge, lambda: _published_section(first, read, plan, sources, tally), deadline
             )
             _raise_fatal([knowledge], input=plan.input)
             results["knowledge"] = knowledge
-        if knowledge is not None and knowledge.leg.state in SERVED_STATES:
-            # The copies the documents leg's reads left out for their state, and the chunks
-            # they left out for the audience.
-            knowledge.withheld = tally.counts()
-            knowledge.audience_lost = coverage_tally.uncounted(tally)
         if plan.repo_cut:
             # Neither leg counted the repository's documents or decisions it lost.
             for result in results.values():
@@ -1344,6 +1366,8 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
         payload[SERVED_MEMORY_HITS] = _served_models(payload, models)
         if payload["memory"].get("private_results"):
             payload[SERVED_PRIVATE_HITS] = results["memory"].value.private_results
+        if (memory := results.get("memory")) is not None and memory.leg.state in SERVED_STATES:
+            payload[SERVED_PASS_TYPE_CHECK] = memory.value._pass_type_check
         payload[SERVED_APPLIED] = [
             a for r in results.values() if r.leg.state in SERVED_STATES for a in r.applied
         ]
@@ -1436,8 +1460,9 @@ def memory_section(
     to `query`, the memory search addressed to `namespace`: its `next_page` handle as the
     section's `cut`, whose `next` reads the memory leg's next page there, where it is
     parked, over the same named `namespaces`, shaped as `request` asks
-    (`shaping_arguments`) and for the audience the search named (`reach.sent_argument`);
-    no `cut` when it has none."""
+    (`shaping_arguments`), for the `entity_type` it named, which the page's `type_check`
+    is read against, and for the audience the search named (`reach.sent_argument`); no
+    `cut` when it has none."""
     out = dict(dumped)
     if next_page := out.pop("next_page", ""):
         arguments: dict[str, Any] = {
@@ -1451,6 +1476,8 @@ def memory_section(
             arguments["namespaces"] = list(namespaces)
         if request is not None:
             arguments.update(shaping_arguments(request))
+            if request.entity_type:
+                arguments["entity_type"] = request.entity_type
         cut = Cut(reason="limit", next=NextCall(op="search.query", arguments=arguments))
         out["cut"] = cut.model_dump(exclude_none=True)
     return out
@@ -1571,6 +1598,9 @@ def _first_matched_by(section: Any) -> Sequence[str]:
 SERVED_MEMORY_HITS = "_memory_hits"
 # The same for the caller's private notes beside them (`SearchOutput._private_hits`).
 SERVED_PRIVATE_HITS = "_private_hits"
+# The same for the type check of the memory search's own pass
+# (`SearchOutput._memory_type_check`).
+SERVED_PASS_TYPE_CHECK = "_pass_type_check"
 # The section's reader fields without the private notes among its rows, set when it holds
 # any (`SearchOutput._team_part`).
 SERVED_TEAM_BLOCK = "_team_block"

@@ -14,7 +14,8 @@ from typing import Any
 
 import pytest
 
-from server.identity.domain import relation_map, relations, type_tree
+from server.identity.domain import ontology_offer, relation_map, relations, type_tree
+from server.identity.domain.ontology_offer import OfferedType
 from server.identity.domain.relations import RelationDef
 from server.identity.domain.type_tree import TypeEntry
 from server.memory.api.models_bulk import (
@@ -44,13 +45,18 @@ ROW = "00000000-0000-0000-0000-000000000001"
 SCOPE = SimpleNamespace(org="o", namespace="n")
 
 
+def _offered(types: Sequence[tuple[str, str]]) -> list[OfferedType]:
+    """Offered types of these (name, description), with no alias or parent type."""
+    return [OfferedType(name, description, (), "") for name, description in types]
+
+
 def _prompt(types: Sequence[tuple[str, str]] = (), verbs: Sequence[str] = (), **kw: Any) -> str:
     return _extraction_system_prompt(
         False,
         existing_memories=None,
         namespace_categories=kw.pop("categories", None),
         custom_instructions=kw.pop("instructions", ""),
-        types_block=entity_types_block(list(types), list(verbs)),
+        types_block=entity_types_block(_offered(types), list(verbs)),
         **kw,
     )
 
@@ -64,23 +70,19 @@ def _accepts(
     """The namespace accepts these types (with `aliases` by type) and verbs."""
     from server.identity.app import namespace_ontology
 
-    entries = tuple(namespace_ontology.OntologyEntry("entity_type", t, "", "") for t in types)
-    entries += tuple(namespace_ontology.OntologyEntry("relation_verb", v, "", "") for v in verbs)
     defs = [RelationDef(v) for v in verbs]
     snapshot = namespace_ontology.OntologySnapshot(
-        entries=entries,
         relations=relations.index(defs),
         relation_map=relation_map.build(defs),
         types=type_tree.build(TypeEntry(t, "accepted", (aliases or {}).get(t, ())) for t in types),
+        offerable=ontology_offer.build(
+            ((t, "", (aliases or {}).get(t, ()), "") for t in types), ((v, ()) for v in verbs)
+        ),
     )
-
-    async def load(org: str, namespace: str) -> tuple[Any, ...]:
-        return entries
 
     async def load_snapshot(org: str, namespace: str) -> namespace_ontology.OntologySnapshot:
         return snapshot
 
-    monkeypatch.setattr(namespace_ontology, "load_ontology", load)
     monkeypatch.setattr(namespace_ontology, "load_snapshot", load_snapshot)
 
 
@@ -90,17 +92,18 @@ async def test_a_failed_ontology_read_extracts_without_types_and_says_so(
 ) -> None:
     from server.identity.app import namespace_ontology
 
-    async def down(org: str, namespace: str) -> tuple[Any, ...]:
+    async def down(org: str, namespace: str) -> Any:
         raise RuntimeError("TIMEOUT")
 
-    monkeypatch.setattr(namespace_ontology, "load_ontology", down)
+    monkeypatch.setattr(namespace_ontology, "load_snapshot", down)
     noted: list[tuple[str, str]] = []
     monkeypatch.setattr(
         pipeline.degradations, "partial", lambda op, reason, *_a: noted.append((op, reason))
     )
     state = WorkflowState(org="o", namespace="n", agent="a", user_id="u")
     await pipeline._read_ontology(state)
-    assert (state.namespace_entity_types, state.namespace_verbs) == ([], [])
+    assert state.ontology is None
+    assert await pipeline._offer_blocks(state, [{"role": "user", "content": "x"}]) == ("", "")
     assert noted == [("memory.set_from_messages", "entity_types_unread")]
 
 
@@ -111,13 +114,15 @@ async def test_a_session_capture_reads_no_ontology(
 ) -> None:
     import server.memory.app.extract as mx
     from server.identity.app import namespace_ontology
+    from server.identity.domain import ontology_layers
     from server.llm.client import LLMResult
 
     asked: list[str] = []
+    noted: list[str] = []
 
-    async def load(org: str, namespace: str) -> tuple[Any, ...]:
+    async def load(org: str, namespace: str) -> namespace_ontology.OntologySnapshot:
         asked.append(namespace)
-        return ()
+        return ontology_layers.derive(ontology_layers.build_base(), [])
 
     async def extract(*_a: Any, **_k: Any) -> Any:
         return mx.ExtractionResult(
@@ -125,14 +130,19 @@ async def test_a_session_capture_reads_no_ontology(
             llm_result=LLMResult(text="", tokens_in=1, tokens_out=1, provider="p", model="m"),
         )
 
-    monkeypatch.setattr(namespace_ontology, "load_ontology", load)
+    monkeypatch.setattr(namespace_ontology, "load_snapshot", load)
     monkeypatch.setattr(mx, "extract_from_messages", extract)
+    monkeypatch.setattr(
+        pipeline.degradations, "partial", lambda _op, reason, *_a: noted.append(reason)
+    )
     state = WorkflowState(
         org="o", namespace="n", agent="a", messages=[{"role": "user", "content": "x"}]
     )
     state.extra_tags = tags
     await pipeline._step_llm_extract(state, {})
     assert asked == ["n"] * reads
+    # the read succeeded: a failed one would note `entity_types_unread`
+    assert noted == [] and (state.ontology is not None) == bool(reads)
 
 
 def test_a_namespace_without_types_keeps_its_prompt() -> None:
@@ -164,18 +174,9 @@ def test_the_types_block_follows_the_categories_and_precedes_the_caller() -> Non
     ) in block
 
 
-def test_the_block_offers_the_first_twenty_types_and_verbs() -> None:
-    types = [(f"type_{n:02d}", "") for n in range(25)]
-    verbs = [f"verb_{n:02d}" for n in range(25)]
-    block = entity_types_block(types, verbs)
-    assert [f"type_{n:02d}" in block for n in (0, 19, 20)] == [True, True, False]
-    offered = "Prefer these relation words when one names the relation the text states: "
-    assert block.split(offered)[1].split("\n")[0] == ", ".join(verbs[:20])
-
-
 def test_the_sweep_prompt_carries_the_types_block() -> None:
     types = [("service", "A deployed service")]
-    block = entity_types_block(types, [])
+    block = entity_types_block(_offered(types), [])
     # The block last in the prompt, with no caller instructions after it.
     assert slim_sweep_system_prompt(_prompt(types, instructions="be brief"), block).endswith(block)
     # Caller instructions that quote the header stay out of the sweep's prompt.
@@ -1337,7 +1338,7 @@ async def test_a_failed_ontology_read_is_said_and_read_again(
     )
     assert (types, noted) == ({}, [("facts.related", "entity_types_unread")])
     with pytest.raises(RuntimeError):
-        await namespace_ontology.load_ontology("o", "n")
+        await namespace_ontology.load_snapshot("o", "n")
     assert len(reads) == 2
 
 

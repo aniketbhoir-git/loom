@@ -50,11 +50,21 @@ MEDIA_ROUTE = extractors.media_route
 def routed(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """Every replica transcribes a source's media (`gate`; None: the replicas cannot be
     read), and a route takes each format: the backend it answers (`backend`; None: no
-    route), or ExtractorUnavailable (`down`)."""
-    state: dict[str, Any] = {"gate": True, "backend": "local", "down": False, "asked": []}
+    route) and the longest media it takes (`max_s`), or ExtractorUnavailable (`down`).
+    `slow` makes the replicas' read a request, which a bound already passed cuts."""
+    state: dict[str, Any] = {
+        "gate": True,
+        "backend": "local",
+        "max_s": 43_200,
+        "down": False,
+        "slow": False,
+        "asked": [],
+    }
 
     async def fleet_state(migration: int) -> bool | None:
         assert migration == media.SOURCE_MEDIA_MIGRATION
+        if state["slow"]:
+            await asyncio.sleep(0)
         gate: bool | None = state["gate"]
         return gate
 
@@ -62,7 +72,9 @@ def routed(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         state["asked"].append((fmt, media_type))
         if state["down"]:
             raise extractors.ExtractorUnavailable("capabilities unread")
-        return None if state["backend"] is None else SimpleNamespace(backend=state["backend"])
+        if state["backend"] is None:
+            return None
+        return SimpleNamespace(backend=state["backend"], max_media_seconds=state["max_s"])
 
     monkeypatch.setattr(instances, "fleet_state_cached", fleet_state)
     monkeypatch.setattr(extractors, "media_route", media_route)
@@ -455,6 +467,26 @@ def test_a_file_past_a_transcription_bound_counts_nothing(
     assert got is not None and (got.files_counted, got.backfill_hours) == (2, 1.5)
 
 
+# Fails when a file is counted at the setting's length bound alone: a job takes no media
+# longer than its route declares either, so a 3-hour video a 2-hour route takes counts
+# nothing. With no route read, the setting's bound holds.
+def test_a_file_past_its_routes_length_bound_counts_nothing(
+    drive: Drive, routed: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_stt_max_media_seconds", 4 * 3600)
+    routed["max_s"] = 2 * 3600
+    drive.files = [_video("v1", HOUR_MS), _video("v2", 3 * HOUR_MS)]
+    got = _project(_drive())
+    assert got is not None and (got.files_counted, got.backfill_hours) == (1, 1.0)
+    routed["down"] = True
+    got = _project(_drive())
+    assert got is not None and (got.route, got.files_counted, got.backfill_hours) == (
+        "unread",
+        2,
+        4.0,
+    )
+
+
 # Fails when a shared drive the account left makes the whole projection unread: a turn
 # notes that item and lists the others. Fails too when a folder listing it does not find
 # counts nothing, which fails a turn.
@@ -486,7 +518,7 @@ def test_a_media_type_route_takes_a_drive_sources_kind(
 
     async def capabilities(url: str) -> extractors.Capabilities:
         assert url == "https://stt.example.com"
-        media_caps: Any = SimpleNamespace(backend="local")
+        media_caps: Any = SimpleNamespace(backend="local", max_media_seconds=7200)
         return extractors.Capabilities("stt", frozenset({"audio"}), 1, media={"audio": media_caps})
 
     monkeypatch.setattr(extractors, "media_route", MEDIA_ROUTE)
@@ -735,6 +767,28 @@ def test_a_meeting_with_a_transcript_or_no_media_is_not_counted(store: Recording
     assert not got.cut
 
 
+def test_a_meeting_past_a_transcription_bound_counts_nothing(
+    store: Recordings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a meeting a turn never transcribes is counted: one past the byte bound
+    is given up `too_large` before any job, and a job fails one past the length bound
+    `too_long`, as for a file."""
+    monkeypatch.setattr(settings, "knowledge_stt_max_media_bytes", HALF_HOUR_BYTES)
+    monkeypatch.setattr(settings, "knowledge_stt_max_media_seconds", 2 * 3600)
+    s = store.store
+    large = _meeting(s, "m-2", 0, transcript=False)
+    large["recording_files"][0]["file_size"] = HALF_HOUR_BYTES + 1
+    listed = [
+        _meeting(s, "m-0", 60, transcript=False),
+        _meeting(s, "m-1", 3 * 60, transcript=False),  # past the length bound
+        large,  # past the byte bound
+    ]
+    source = _recording(users=USERS[:1])
+    got = _project(source, credential=ZOOM_KEY, listed=listed, users=1, scope_users=USERS[:1])
+    assert got is not None and s.requests == []
+    assert (got.files_counted, got.audio_hours_per_window) == (1, 1.0)
+
+
 def test_the_bound_stops_the_listings_and_scales_from_the_people_read(
     store: Recordings,
 ) -> None:
@@ -775,6 +829,45 @@ def test_a_bound_already_passed_answers_from_what_the_probe_listed(store: Record
     )
     assert got is not None and (got.cut, got.estimated) == (False, True) and s.requests == []
     assert (got.files_counted, got.audio_hours_per_window) == (1, 6.0)
+
+
+# Fails when the probe's own listing goes uncounted once the bound cuts the route's read:
+# it is never listed again, so it counts at the setting's length bound.
+def test_a_bound_that_cuts_the_routes_read_still_counts_the_probes_listing(
+    store: Recordings, routed: dict[str, Any]
+) -> None:
+    routed.update(slow=True, max_s=3600)
+    s = store.store
+    first = [_meeting(s, "m-0", 90, transcript=False)]
+    got = _project(
+        _recording(users=USERS[:1]),
+        credential=ZOOM_KEY,
+        left_s=-1.0,
+        listed=first,
+        users=1,
+        scope_users=USERS[:1],
+    )
+    assert got is not None and s.requests == []
+    assert (got.route, got.cut, got.files_counted) == ("unread", True, 1)
+    assert got.audio_hours_per_window == 1.5
+
+
+# Fails when a meeting is counted at the setting's length bound alone: its route takes
+# none past its own.
+def test_a_meeting_past_its_routes_length_bound_counts_nothing(
+    store: Recordings, routed: dict[str, Any]
+) -> None:
+    routed["max_s"] = 3600
+    s = store.store
+    first = [_meeting(s, "m-0", 90, transcript=False), _meeting(s, "m-1", 30, transcript=False)]
+    got = _project(
+        _recording(users=USERS[:1]),
+        credential=ZOOM_KEY,
+        listed=first,
+        users=1,
+        scope_users=USERS[:1],
+    )
+    assert got is not None and (got.files_counted, got.audio_hours_per_window) == (1, 0.5)
 
 
 def test_a_scaled_scope_whose_listing_stopped_at_its_page_bound_is_an_estimate(

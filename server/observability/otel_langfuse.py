@@ -6,8 +6,11 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from opentelemetry.sdk.trace import SpanProcessor
+
 from server.core.diagnostics import public_diagnostics
 from server.observability import genai
+from server.observability.roots import ROOT_ATTR
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -91,22 +94,34 @@ class _LangfuseSpanFilter:
         # A batch entry would arrive rootless: its batch request span is dropped.
         if name == "mcp.batch.entry":
             return False
-        if (getattr(span, "attributes", None) or {}).get("loom.call.enclosing"):
+        attributes = getattr(span, "attributes", None) or {}
+        if attributes.get("loom.call.enclosing"):
             return False
-        # Worker-backfill embeddings: a request-path embed nests inside a handler
-        # span so it has a parent, while the embedding worker calls the embedder
-        # directly at trace root. Dropping roots keeps "the embedding this search
-        # paid for" and discards "the backfill queue draining at 12/s", which is
-        # ~97% of all span volume and belongs in a metric, not a trace UI.
-        if name.startswith("embed.") and span.parent is None:
+        # Embeddings no request or worker pass paid for. A request-path embed nests
+        # inside a handler span and carries the call's `loom.operation`; the
+        # embedding worker calls the embedder directly at trace root; a probe in
+        # process background work (the provider, calibration and catalog card
+        # probes) binds no identity, so its embeds carry no operation. Dropping
+        # these keeps "the embedding this search paid for" and discards "the backfill
+        # queue draining at 12/s", which is ~97% of all span volume and belongs in a
+        # metric, not a trace UI.
+        if name.startswith("embed.") and (
+            span.parent is None or not attributes.get("loom.operation")
+        ):
             return False
-        # Worker pass roots (`worker.<name>.pass`, from `record_pass`): 25
-        # workers, some on 5-30s intervals, each pass a one-span trace with no
+        # Worker pass roots (`worker.<name>.pass`, from `record_pass`) and
+        # background roots (`background.<name>`, one unit of process work): many
+        # workers run on 5-30s intervals, each pass a one-span trace with no
         # generation in it. They belong in the ClickStack waterfall and the
         # `loom.worker.*` metrics, not as Langfuse traces. The generations a
-        # pass DOES make still arrive, and carry `langfuse.trace.name =
-        # worker.<name>` plus loom.org/namespace from the worker identity.
-        if name.startswith("worker.") and name.endswith(".pass") and span.parent is None:
+        # pass or unit DOES make still arrive.
+        origin = attributes.get(ROOT_ATTR)
+        if origin in ("worker", "background") and span.parent is None:
+            return False
+        # A live leg is a trace of its own, linked to its call, with no model call in
+        # it: its root and its upstream span (`loom.live.engine`) would add one trace per
+        # leg to each call. Both stay in ClickStack.
+        if (origin == "live_leg" and span.parent is None) or "loom.live.engine" in attributes:
             return False
         if self.rate >= 1.0:
             return True
@@ -116,8 +131,8 @@ class _LangfuseSpanFilter:
         return bool((ctx.trace_id & 0xFFFFFFFFFFFFFFFF) < self._threshold)
 
 
-def _langfuse_processor_class() -> Any:
-    """Build the processor class against the installed SDK.
+class _LangfuseSpanProcessor(SpanProcessor):
+    """Forwards a filtered, trace-sampled subset of spans to Langfuse.
 
     A real `SpanProcessor` subclass, not a duck-typed object: the SDK calls
     private hooks on processors (`_on_ending`, added in a recent version) and
@@ -125,109 +140,100 @@ def _langfuse_processor_class() -> Any:
     merely implements the public four would raise AttributeError on every span.
     Subclassing inherits current and future hooks.
 
-    Built lazily because this module must import without the OTel SDK present.
+    A second `BatchSpanProcessor` on the same `TracerProvider` rather than a
+    second exporter mode: `init_otel` in `otlp` mode sets
+    `log_exporter = None` and skips the metrics block, so switching modes
+    would silently drop every log line and all 14 domain metrics. Two
+    processors keep ClickHouse whole and make Langfuse purely additive — if
+    Langfuse is down, its own queue drops and the ClickHouse path never
+    notices.
     """
-    from opentelemetry.sdk.trace import SpanProcessor
 
-    class _LangfuseSpanProcessor(SpanProcessor):
-        """Forwards a filtered, trace-sampled subset of spans to Langfuse.
+    def __init__(self, inner: Any, span_filter: Any) -> None:
+        self._inner = inner
+        self._filter = span_filter
+        self.dropped = 0
+        self.forwarded = 0
+        # Suppressed exception count. Contained is not the same as invisible:
+        # a processor that silently swallows everything is its own failure
+        # mode, so surface it via `_probe_state`/logs instead.
+        self.errors = 0
 
-        A second `BatchSpanProcessor` on the same `TracerProvider` rather than a
-        second exporter mode: `init_otel` in `otlp` mode sets
-        `log_exporter = None` and skips the metrics block, so switching modes
-        would silently drop every log line and all 14 domain metrics. Two
-        processors keep ClickHouse whole and make Langfuse purely additive — if
-        Langfuse is down, its own queue drops and the ClickHouse path never
-        notices.
-        """
+    def _suppress(self, where: str, exc: BaseException) -> None:
+        self.errors += 1
+        # First few, then decimate — a broken processor fires per span and
+        # would otherwise drown the log it is trying to report through.
+        if self.errors <= 3 or self.errors % 1000 == 0:
+            log.warning(
+                "Langfuse span processor error in %s (%s: %s); suppressed, "
+                "%d total. Telemetry is degraded but requests are unaffected.",
+                where,
+                type(exc).__name__,
+                exc,
+                self.errors,
+            )
 
-        def __init__(self, inner: Any, span_filter: Any) -> None:
-            self._inner = inner
-            self._filter = span_filter
-            self.dropped = 0
-            self.forwarded = 0
-            # Suppressed exception count. Contained is not the same as invisible:
-            # a processor that silently swallows everything is its own failure
-            # mode, so surface it via `_probe_state`/logs instead.
-            self.errors = 0
+    # EVERY method below is total. The OTel SDK calls `_on_ending` and
+    # `on_end` from `Span.end()` WITHOUT a guard of its own, so an exception
+    # raised here propagates into whatever ended the span — a request handler.
+    # Total containment: no bug in here, or in the inner BatchSpanProcessor,
+    # can fail a request. Losing telemetry is always the better failure.
 
-        def _suppress(self, where: str, exc: BaseException) -> None:
-            self.errors += 1
-            # First few, then decimate — a broken processor fires per span and
-            # would otherwise drown the log it is trying to report through.
-            if self.errors <= 3 or self.errors % 1000 == 0:
-                log.warning(
-                    "Langfuse span processor error in %s (%s: %s); suppressed, "
-                    "%d total. Telemetry is degraded but requests are unaffected.",
-                    where,
-                    type(exc).__name__,
-                    exc,
-                    self.errors,
-                )
+    def on_start(self, span: Any, parent_context: Any = None) -> None:
+        if not public_diagnostics():
+            return
+        try:
+            # Set at start, while the span is still writable; the ClickHouse
+            # export sees these keys too, but only when Langfuse is configured.
+            genai.stamp_identity(span)
+        except Exception as e:  # noqa: BLE001 — identity is additive; the span still exports
+            self._suppress("identity", e)
+        try:
+            self._inner.on_start(span, parent_context)
+        except Exception as e:  # noqa: BLE001 — the Langfuse processor never fails a span
+            self._suppress("on_start", e)
 
-        # EVERY method below is total. The OTel SDK calls `_on_ending` and
-        # `on_end` from `Span.end()` WITHOUT a guard of its own, so an exception
-        # raised here propagates into whatever ended the span — a request handler.
-        # Total containment: no bug in here, or in the inner BatchSpanProcessor,
-        # can fail a request. Losing telemetry is always the better failure.
+    def _on_ending(self, span: Any) -> None:
+        if not public_diagnostics():
+            return
+        # Private SDK hook, called on every span end. Overridden purely to
+        # guarantee it cannot raise, whatever a future SDK version does with it.
+        try:
+            inner = getattr(self._inner, "_on_ending", None)
+            if callable(inner):
+                inner(span)
+        except Exception as e:  # noqa: BLE001 — the Langfuse processor never fails a span
+            self._suppress("_on_ending", e)
 
-        def on_start(self, span: Any, parent_context: Any = None) -> None:
-            if not public_diagnostics():
+    def on_end(self, span: Any) -> None:
+        if not public_diagnostics():
+            return
+        try:
+            if not self._filter.keep(span):
+                self.dropped += 1
                 return
-            try:
-                # Set at start, while the span is still writable; the ClickHouse
-                # export sees these keys too, but only when Langfuse is configured.
-                genai.stamp_identity(span)
-            except Exception as e:  # noqa: BLE001 — identity is additive; the span still exports
-                self._suppress("identity", e)
-            try:
-                self._inner.on_start(span, parent_context)
-            except Exception as e:  # noqa: BLE001 — the Langfuse processor never fails a span
-                self._suppress("on_start", e)
+            self.forwarded += 1
+        except Exception as e:  # noqa: BLE001 — a filter bug must not stop export
+            self._suppress("filter", e)
+        try:
+            self._inner.on_end(span)
+        except Exception as e:  # noqa: BLE001 — the Langfuse processor never fails a span
+            # A full queue or a shutdown race inside BatchSpanProcessor
+            # would otherwise propagate into the request.
+            self._suppress("on_end", e)
 
-        def _on_ending(self, span: Any) -> None:
-            if not public_diagnostics():
-                return
-            # Private SDK hook, called on every span end. Overridden purely to
-            # guarantee it cannot raise, whatever a future SDK version does with it.
-            try:
-                inner = getattr(self._inner, "_on_ending", None)
-                if callable(inner):
-                    inner(span)
-            except Exception as e:  # noqa: BLE001 — the Langfuse processor never fails a span
-                self._suppress("_on_ending", e)
+    def shutdown(self) -> None:
+        try:
+            self._inner.shutdown()
+        except Exception as e:  # noqa: BLE001 — a failed flush must not block exit
+            self._suppress("shutdown", e)
 
-        def on_end(self, span: Any) -> None:
-            if not public_diagnostics():
-                return
-            try:
-                if not self._filter.keep(span):
-                    self.dropped += 1
-                    return
-                self.forwarded += 1
-            except Exception as e:  # noqa: BLE001 — a filter bug must not stop export
-                self._suppress("filter", e)
-            try:
-                self._inner.on_end(span)
-            except Exception as e:  # noqa: BLE001 — the Langfuse processor never fails a span
-                # A full queue or a shutdown race inside BatchSpanProcessor
-                # would otherwise propagate into the request.
-                self._suppress("on_end", e)
-
-        def shutdown(self) -> None:
-            try:
-                self._inner.shutdown()
-            except Exception as e:  # noqa: BLE001 — a failed flush must not block exit
-                self._suppress("shutdown", e)
-
-        def force_flush(self, timeout_millis: int = 30_000) -> bool:
-            try:
-                return bool(self._inner.force_flush(timeout_millis))
-            except Exception as e:  # noqa: BLE001 — a failed flush must not block exit
-                self._suppress("force_flush", e)
-                return False
-
-    return _LangfuseSpanProcessor
+    def force_flush(self, timeout_millis: int = 30_000) -> bool:
+        try:
+            return bool(self._inner.force_flush(timeout_millis))
+        except Exception as e:  # noqa: BLE001 — a failed flush must not block exit
+            self._suppress("force_flush", e)
+            return False
 
 
 def _add_langfuse_processor(provider: Any) -> Any:
@@ -252,7 +258,7 @@ def _add_langfuse_processor(provider: Any) -> Any:
         return None
 
     try:
-        proc = _langfuse_processor_class()(
+        proc = _LangfuseSpanProcessor(
             BatchSpanProcessor(
                 OTLPSpanExporter(endpoint=endpoint, headers=headers),
                 schedule_delay_millis=5000,

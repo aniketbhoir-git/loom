@@ -1,5 +1,5 @@
-// The stewardship clients, imported from here rather than through the `api.ts` barrel: only
-// the Review queue's Stewardship tab and the item dialog call them.
+// The stewardship clients, imported from here rather than through the `api.ts` barrel, so
+// they load only with the screens and dialogs that call them.
 import { post } from "../api";
 import type { Identity, RequestOpts } from "../api";
 import { submitReport } from "./reports";

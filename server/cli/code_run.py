@@ -366,17 +366,20 @@ def _close_run_span(
 
 
 def _cli_span(name: str) -> Any:
-    """Root span for a CLI invocation (a no-op span when OTel is off)."""
+    """Root span for a CLI invocation (a no-op span when OTel is off), registered as a
+    trace root by `loom.root = cli`."""
     import contextlib
 
     try:
         from opentelemetry import trace
 
+        from server.observability.roots import ROOT_ATTR
+
         tracer = trace.get_tracer("loom.cli")
 
         @contextlib.contextmanager
         def _cm() -> Iterator[Any]:
-            with tracer.start_as_current_span(name) as span:
+            with tracer.start_as_current_span(name, attributes={ROOT_ATTR: "cli"}) as span:
                 _stamp(span, "loom.operation", name)
                 _stamp(span, "langfuse.trace.name", name)
                 yield span

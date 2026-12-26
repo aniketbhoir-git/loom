@@ -494,9 +494,6 @@ def _notes(accepted: list[str | RelationDef], *verbs: str) -> list[tuple[str, st
     accepted verbs, each a name or a whole definition."""
     defs = [RelationDef(a) if isinstance(a, str) else a for a in accepted]
     snapshot = namespace_ontology.OntologySnapshot(
-        entries=tuple(
-            namespace_ontology.OntologyEntry("relation_verb", d.name, "", "") for d in defs
-        ),
         relations=relations.index(defs),
         relation_map=relation_map.build(defs),
     )

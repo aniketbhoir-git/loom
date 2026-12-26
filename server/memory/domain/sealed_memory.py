@@ -128,6 +128,7 @@ JOURNAL = SealedTable(
     seal=seal_stored,
     extra=("memory_id",),
     write="payload = jsonb_set(t.payload, '{row}', s.sealed)",
+    hourly=True,
 )
 SHARED_HEADS = SealedTable(
     table="shared_current",

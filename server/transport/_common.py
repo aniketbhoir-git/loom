@@ -489,7 +489,7 @@ def begin_request() -> RequestWork:
     from server.auth import fail_closed
     from server.core import pg, request_work, write_deadline
     from server.memory.app.blacklist_guard import begin_request_budget
-    from server.observability import cost_accumulator, degradations
+    from server.observability import cost_accumulator, degradations, inflight
 
     cost_accumulator.begin_op()
     degradations.begin()
@@ -497,7 +497,9 @@ def begin_request() -> RequestWork:
     begin_request_budget()
     pg.answer_request()
     write_deadline.clear()  # the gate draws the call's own
-    return request_work.begin()
+    bag = request_work.begin()
+    inflight.attach_work(bag)  # the call's in-flight age leaves out the waits it counts
+    return bag
 
 
 def begin_call() -> None:

@@ -805,6 +805,59 @@ async def test_the_documents_leg_carries_its_sources_withheld_copies_and_floor_t
     assert not finished.complete
 
 
+@pytest.mark.parametrize("mirrored", [False, True])
+async def test_the_label_scope_of_the_memory_hits_marks_no_other_leg(
+    reads: _Reads, monkeypatch: pytest.MonkeyPatch, mirrored: bool
+) -> None:
+    """Fails when the label scope the memory hits are labelled from marks the knowledge
+    leg partial for the audience, or when what the knowledge section's publication check
+    over mirrored items withheld, which runs once every section answered, is left off its
+    leg: each counting section counts its own reads."""
+    from server.auth import audience_label, reach
+    from server.core import label_scope
+    from server.knowledge.app import coverage_tally
+    from server.knowledge.app.source_access import ReadPlan
+    from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
+
+    hit = _MemorySearchHit(
+        memory_key="a", memory_type="semantic", content_excerpt="a", distance=0.1, similarity=0.9
+    )
+    hit._row_identity = ("writer", "-", "-")
+
+    async def memory(inp: Any, *, repo_namespace: str) -> MemorySearchOutput:
+        out = MemorySearchOutput(results=[hit], embedding_model="fake", term_leg="empty")
+        out._settled_input = inp
+        return out
+
+    async def knowledge_scope(*_args: Any) -> tuple[str, ReadPlan]:
+        return "knowledge", ReadPlan(ORG, marked=mirrored)
+
+    async def published(*_args: Any) -> Any:
+        coverage_tally.add_withheld("unverified_copy", [("docs", "copy-a")])
+        return fanout._Knowledge({"results": [], "namespaces_skipped": []}, None, CoverageNotes())
+
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        # As `request_scope` notes a scope whose label sets name a namespace the audience cut.
+        reach.note_uncounted()
+        return label_scope.LabelScope(targets=tuple(sorted(targets)))
+
+    async def labels(org: str, namespaces: Any) -> dict[str, str]:
+        return dict.fromkeys(namespaces, "internal")
+
+    monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory)
+    monkeypatch.setattr("server.memory.app.loom_search.plan._prepare_knowledge", knowledge_scope)
+    monkeypatch.setattr(fanout, "_published_knowledge", published)
+    plan = await search_plan(org=ORG, namespace=HOME, query="deploy day", namespace_scope="this")
+    monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr(audience_label, "audience_labels", labels)
+    # Bound as a request is, so a mark that every leg of the request reads would land.
+    with reach.bound(reach.Reach(org=ORG)):
+        _, cov = await fanout.search_sections(plan, NO_DEADLINE)
+    assert hit.audience_label == "internal"
+    assert _legs(cov)["knowledge"] == ("searched", None)
+    assert finish_coverage(cov, empty=True, view="full").withheld == {"unverified_copy": 1}
+
+
 async def test_a_source_filter_judges_the_documents_leg_by_its_selected_sources(
     reads: _Reads, monkeypatch: pytest.MonkeyPatch
 ) -> None:

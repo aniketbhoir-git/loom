@@ -999,3 +999,41 @@ def test_a_close_holds_a_revise_to_the_rows_content_and_stores_the_version_it_re
         with pytest.raises(PreconditionFailedError) as refused:
             asyncio.run(plans._target(row, item))
         assert refused.value.extra["reason"] == reason, change
+
+
+@pytest.mark.parametrize(
+    ("held", "named"),
+    [({"revision": 2}, {"revision": 2}), ({"revision": "two of them"}, {}), ({}, {})],
+    ids=["integer", "text", "none"],
+)
+def test_a_rejected_topology_is_refused_and_names_its_revision_only_as_an_integer(
+    monkeypatch: pytest.MonkeyPatch, held: dict[str, Any], named: dict[str, int]
+) -> None:
+    """Fails when a `procedure` item that proposes a topology the procedure's evaluation
+    rejected is admitted, or when the refusal names, in its message or its `revision`
+    field, anything but the integer the row holds as the rejected revision: text a row
+    holds there is in neither, and a row that holds none names none."""
+    from server.memory.domain.procedure_graph import graph_digest
+
+    item = _procedure("steps", value=_graph("Ask", "Refund", "Log"))
+    rejected = {"digest": graph_digest(plans.proposed_graph(item)), **held}
+    value = {"graph": _graph("Check", "Refund"), "steps": ["Check", "Refund"], "revision": 3}
+    head = SimpleNamespace(found=True, agent="cli", user_id="-", session_id="-", sensitivity="")
+    head.memory_type, head.value = rules.PROCEDURE_TYPE, {**value, "rejected": [rejected]}
+    item["target"]["graph_digest"] = plans.serving_digest(head)
+
+    async def served(_: Any) -> SimpleNamespace:
+        return head
+
+    monkeypatch.setattr("server.memory.app.handlers.handle_memory_get", served)
+    with pytest.raises(ValidationError) as refused:
+        asyncio.run(plans._target({"org": "o", "namespace": "ns"}, item))
+    detail = refused.value.to_detail()
+    at = " at revision 2" if named else ""
+    assert detail == {
+        "code": "VALIDATION_FAILED",
+        "message": f"item 'steps': this topology was rejected{at}",
+        "reason": "rejected_topology",
+        "item": "steps",
+        **named,
+    }

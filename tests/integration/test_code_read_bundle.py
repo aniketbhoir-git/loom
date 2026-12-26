@@ -418,3 +418,35 @@ async def test_under_a_connection_budget_a_bundle_fits_itself_and_names_what_it_
         assert [f["path"] for f in json.loads(again["content"][0]["text"])["bundle"]["files"]] == [
             rest
         ]
+
+
+async def test_file_declarations_are_scoped_and_rechecked_after_a_name_repair() -> None:
+    from server.code.app import file_declarations
+
+    org, ns = unique_org("file-declarations"), "code-declarations"
+    files, symbols = _files(1, 2, 1)
+    root = {**files[0], "path": "main.py"}
+    rows = [root, files[1]]
+    await _seed(org, ns, rows, [symbols[1]])
+    await _seed(org, "code-other", rows, [{**symbols[0], "path": root["path"]}])
+    async with _repo() as repo:
+        before = await file_declarations.generation(repo, org, ns)
+        listed, total = await repo.list_files(org, ns, glob_re="^.*$", limit=500)
+        assert total == 2
+        found = await file_declarations.listing(repo, org, ns, listed, before)
+        assert found is not None
+        result, head = found
+        assert head == HEAD
+        assert result[0]["path"] == "main.py" and result[0]["declarations"] == []
+        assert result[1]["declarations"] == [
+            {
+                "name": "handler_0_1_0",
+                "qualified_name": "handler_0_1_0",
+                "kind": "function",
+                "tier": "treesitter",
+                "start_line": 1,
+                "end_line": 12,
+            }
+        ]
+        await repo.set_state(org, ns, "name_table", HEAD)
+        assert await file_declarations.listing(repo, org, ns, listed, before) is None

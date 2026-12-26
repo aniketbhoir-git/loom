@@ -1,0 +1,33 @@
+# Each entry point opens one trace root and declares its origin in loom.root; the FastAPI
+# server span is the transport envelope. Every other root a process exports is an orphan:
+# it carries loom.trace.orphan = true and counts in loom.trace.orphan_roots, per process.
+# The rule fires per instance on the last hour's count, which a server process's
+# /v1/health shows as trace_orphans; a workers child process answers no /v1/health.
+# LoomStuckWork reads the age-to-budget ratio of the oldest request, answer and live leg
+# in flight in each process, by kind.
+groups:
+  - name: loom-tracing
+    rules:
+      - alert: LoomTraceOrphans
+        expr: sum by (instance) (increase(loom_trace_orphan_roots_total{job="__JOB__"}[1h])) > __TRACE_ORPHANS_THRESHOLD__
+        for: 15m
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: '{{ $labels.instance }} exported {{ printf "%.0f" $value }} orphan trace roots in the last hour'
+          description: "Spans that no request, worker pass or registered origin opened, counted per process. A server process shows the same count as trace_orphans on its /v1/health; a workers child process answers none, so its count shows in its loom.health.problems series. In the backend the configured trace exporter sends to, each one carries loom.trace.orphan = true."
+          runbook_url: __RUNBOOK_URL__#loomtraceorphans
+      # The oldest work of a kind at stuckWorkBudgetFactor times its budget: a request's Loom
+      # time against the largest budget its op holds it to (its base budget or a shape's), an
+      # answer's age against assistant_answer_ttl_s, a live leg's against its run's deadline.
+      - alert: LoomStuckWork
+        expr: max by (kind) (loom_inflight_oldest_budget_ratio{job="__JOB__"}) >= __STUCK_WORK_BUDGET_FACTOR__
+        for: __STUCK_WORK_FOR__
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: 'The oldest {{ $labels.kind }} in flight has run {{ printf "%.1f" $value }} times its budget'
+          description: 'loom_inflight_oldest_budget_ratio{kind="{{ $labels.kind }}"} by instance names the process. When the work reached twice its budget, that process logged one warning "work in flight at N times its budget" naming the kind, the operation and the request id; the ledger row the work writes when it ends names it too.'
+          runbook_url: __RUNBOOK_URL__#loomstuckwork

@@ -1094,6 +1094,15 @@ field is listed on the `core`, `tracker`, `tasks`, `readonly` and `all` listings
 union of one of them with `context`, and served but not listed on `coding`, `atomic`,
 `context` alone and a union with `coding` or `atomic`.
 
+Every later page carries the `type_check` of the memory search's own pass: not of the
+taken-up or private-note reads beside it, nor of the repository pass, which runs on the
+first page alone, and less any namespace its reader no longer reads. The page the memory
+section's `cut.next` names, which repeats `entity_type`, serves the memory search's parked
+tail. A page of the hits a reply budget cut from the answer serves the typed rows its
+first call kept, with the check parked beside them, as a page a reply budget cuts from a
+`memory.search` answer does. Over MCP a page call that sends no type reads the check's
+lines as `The search's entity_type ...`.
+
 A refusal of the memory leg is the call's answer, a 422 or a 503 (the type resolves in
 no namespace read, `entity_type_scope`, `ontology_unread`, `entity_types_unread`); a time
 field is refused beside the field. A search under the field records no

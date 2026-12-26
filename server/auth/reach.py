@@ -52,7 +52,7 @@ import asyncio
 import dataclasses
 import logging
 import re
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -433,8 +433,6 @@ class _Bound:
     # Each namespace cut, with the withheld count it is noted under.
     withheld: dict[str, WithheldReason] = field(default_factory=dict)
     unlisted: bool = False
-    # The audience cut rows no read counts (`note_uncounted`).
-    uncounted: bool = False
     served: bool = False
     # The login handle of each spelling the request asked for (`login_handle`).
     login_handles: dict[str, asyncio.Future[str]] = field(default_factory=dict)
@@ -702,18 +700,30 @@ def note_unlisted() -> None:
         held.unlisted = True
 
 
+# Marks partial the count open around this read of what the audience withheld
+# (`counting_uncounted`); None outside one.
+_UNCOUNTED: ContextVar[Callable[[], None] | None] = ContextVar("loom_reach_uncounted", default=None)
+
+
+@contextmanager
+def counting_uncounted(mark: Callable[[], None]) -> Iterator[None]:
+    """Call `mark` for each `note_uncounted` of a read inside the block, in the tasks it
+    starts too: the reads of one answer's leg, which count what the audience withheld
+    from them (`coverage_tally.collect`). An inner block marks its own count alone."""
+    token = _UNCOUNTED.set(mark)
+    try:
+        yield
+    finally:
+        _UNCOUNTED.reset(token)
+
+
 def note_uncounted() -> None:
-    """Note that the audience cut rows no read counts: the labelled rows of a label set
-    that names a namespace the caller reads and the audience does not."""
-    held = _BOUND.get()
-    if held is not None:
-        held.uncounted = True
-
-
-def audience_uncounted() -> bool:
-    """Whether the bound request's audience cut rows no read counts (`note_uncounted`)."""
-    held = _BOUND.get()
-    return held is not None and held.uncounted
+    """Note, on the count open around this read (`counting_uncounted`), that the audience
+    cut rows no read counts: the labelled rows of a label set that names a namespace the
+    caller reads and the audience does not. Nothing outside one."""
+    mark = _UNCOUNTED.get()
+    if mark is not None:
+        mark()
 
 
 def withheld_namespaces(reason: WithheldReason | None = None) -> frozenset[str]:
@@ -760,9 +770,9 @@ __all__ = [
     "audience_namespaces",
     "audience_reads",
     "audience_role",
-    "audience_uncounted",
     "bound",
     "caller_only",
+    "counting_uncounted",
     "coverage_delegation",
     "current",
     "for_token",

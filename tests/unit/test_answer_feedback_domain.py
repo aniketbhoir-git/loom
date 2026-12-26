@@ -1,9 +1,11 @@
 """The pure parts of answer feedback: who an answer's audience admits, the answer's hash,
-a cited item's stored tuple, the run id an answer carries, the label a run counts and who
-may read its notes."""
+a cited item's stored tuple, the run id an answer carries, the label a run counts, who
+may read its notes, which label waits as an answer report and what a person's `wrong`
+files a review draft on, with which words."""
 
 from __future__ import annotations
 
+import itertools
 import re
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -12,14 +14,20 @@ import pytest
 
 from server.assistant.app.agent import State
 from server.assistant.domain.feedback import (
+    MAX_DRAFTS_PER_LABEL,
+    REPORT_LABELS,
     RUN_ID_PATTERN,
     CitedItem,
     LabelRow,
     answer_digest,
+    answer_problem,
     audience_admits,
+    draft_targets,
     effective_label,
     note_visible,
+    opens_answer_report,
 )
+from server.knowledge.domain import reports as report_rules
 
 ROOT = Path(__file__).resolve().parents[2]
 [MIGRATION] = (ROOT / "schemas/migrations").glob("*_answer_feedback.sql")
@@ -144,3 +152,79 @@ def test_a_note_shows_only_to_an_admin_who_reads_every_namespace_read(
 
 def test_an_answer_that_read_nothing_shows_its_notes_to_an_admin() -> None:
     assert note_visible(admin_of_home=True, reach={}, namespaces_read=[])
+
+
+@pytest.mark.parametrize(
+    ("labeler_kind", "label", "has_note", "closed"),
+    list(
+        itertools.product(
+            ("person", "automation", "judge"),
+            ("wrong", "partly_correct", "unsure", "correct", "retracted"),
+            (True, False),
+            (True, False),
+        )
+    ),
+)
+def test_only_a_persons_open_thumbs_down_with_a_note_waits(
+    labeler_kind: str, label: str, has_note: bool, closed: bool
+) -> None:
+    waits = (
+        labeler_kind == "person"
+        and label in ("wrong", "partly_correct", "unsure")
+        and has_note
+        and not closed
+    )
+    assert (
+        opens_answer_report(
+            labeler_kind=labeler_kind, label=label, has_note=has_note, closed=closed
+        )
+        is waits
+    )
+
+
+def test_each_label_that_waits_is_a_plain_word_the_statements_can_quote() -> None:
+    # The store writes each one into its statements as a literal (`OPEN_REPORT_SQL`).
+    assert all(re.fullmatch(r"[a-z_]+", label) for label in REPORT_LABELS)
+
+
+def _cited(key: str, version: int = 3, *, verified: bool = True, chunk: int = -1) -> CitedItem:
+    return CitedItem("document", "policies", key, version, chunk, verified, "d-1")
+
+
+def test_a_wrong_drafts_each_verified_known_version_once_in_citation_order() -> None:
+    first = _cited("kb://acme/refunds.md", chunk=2)
+    cited = [
+        first,
+        _cited("kb://acme/refunds.md", chunk=5),
+        _cited("kb://acme/unknown.md", version=0),
+        _cited("kb://acme/unchecked.md", verified=False),
+        _cited("kb://acme/refunds.md", version=4),
+        CitedItem("memory", "policies", "kb://acme/refunds.md", 3, -1, True),
+    ]
+    assert draft_targets(cited) == [first, cited[4], cited[5]]
+
+
+def test_one_wrong_drafts_at_most_the_cap() -> None:
+    cited = [_cited(f"kb://acme/{n}.md") for n in range(MAX_DRAFTS_PER_LABEL + 4)]
+    assert draft_targets(cited) == cited[:MAX_DRAFTS_PER_LABEL] and MAX_DRAFTS_PER_LABEL == 16
+
+
+@pytest.mark.parametrize(
+    ("item", "words"),
+    [
+        (_cited("kb://acme/refunds.md", version=4), "this document at revision 4"),
+        (
+            CitedItem("memory", "policies", "refunds/window", 7, -1, True),
+            "this memory at version 7",
+        ),
+    ],
+)
+def test_a_drafts_problem_names_the_run_and_the_answers_view_and_no_namespace(
+    item: CitedItem, words: str
+) -> None:
+    run = "assistant-" + "a" * 32
+    text = answer_problem(run, item)
+    assert report_rules.check_problem(text) == text
+    assert f"(run {run})" in text and words in text
+    assert "Review queue, Reports, Answers" in text
+    assert "policies" not in text and "support" not in text

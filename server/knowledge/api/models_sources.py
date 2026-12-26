@@ -1316,11 +1316,10 @@ class KnowledgeSourceTranscription(BaseModel):
 
     audio_hours_per_window: float | None = Field(
         default=None,
-        description="Hours of audio one window transcribes. A rolling Drive source: every "
+        description="Hours of audio one window transcribes: for a rolling Drive source every "
         "media file each time its copy is derived again, no more than the daily quota over "
-        "the window when it fits. A recording source: the window's meetings without a "
-        "transcript. Null for a Drive source that transcribes each file once, as it is new "
-        "or changed.",
+        "the window when it fits; for a recording source the window's meetings without a "
+        "transcript; null for a Drive source that transcribes each file once.",
     )
     window_days: int | None = Field(
         default=None,

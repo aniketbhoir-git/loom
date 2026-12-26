@@ -396,7 +396,8 @@ async def test_a_label_namespace_the_audience_cuts_marks_the_answer_partial(
     """Admission asks the gate itself: a namespace the caller reads and the audience does
     not is held by no request, and is noted as the audience's cut, which the coverage of
     a search reads as partial for the audience. No read counts the labelled rows it costs,
-    so a leg that counts what the audience cost it reads partial too."""
+    so a scope whose sets name it says so (`uncounted`), and a leg that counts what the
+    audience cost it reads partial too."""
     import server.code.domain.index.repos as repos
     from server.auth.jwt import AuthInfo
     from server.identity.app import namespace_classification
@@ -437,15 +438,55 @@ async def test_a_label_namespace_the_audience_cuts_marks_the_answer_partial(
     whole = (_ctx("r1#0", "r2#0"), False)
     assert await namespace_labels._admission(ORG, {"r1", "r2"}) == whole
     group = reach.Audience("group", name="g", sent="group:g")
+    sets = _Sets({"c~derived": ShadowSets((ShadowSet(R1, ("r1#0",)),))})
+    monkeypatch.setattr(namespace_labels, "shadow_sets", sets)
     with reach.bound(reach.Reach(org=ORG, audience=group)):
         assert await namespace_labels._admission(ORG, {"r1"}) == (_ctx("r1#0"), False)
-        assert not reach.audience_uncounted()
+        scope = await namespace_labels._with_shadows(ORG, LabelScope(targets=("c",)))
+        assert scope.shadows == {"c~derived": (R1,)} and not scope.uncounted
         # The audience's cut is a verified answer: the scope stays whole.
         assert await namespace_labels._admission(ORG, {"r1", "r2"}) == (_ctx("r1#0"), False)
         assert reach.audience_cut() and reach.withheld_namespaces() == {"r2"}
-        with coverage_tally.collect() as tally:
-            assert coverage_tally.uncounted(tally) and coverage_tally.audience_uncounted()
-    assert not coverage_tally.uncounted(coverage_tally.Tally())
+        sets.held["c~derived"] = ShadowSets((ShadowSet(R12, ("r1#0", "r2#0")),))
+        scope = await namespace_labels._with_shadows(ORG, LabelScope(targets=("c",)))
+        assert scope.shadows == {} and scope.uncounted and not scope.shadows_unread
+
+
+async def test_each_read_that_takes_a_scope_the_audience_cut_marks_its_own_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the mark is the request's or a repeat the memo answers skips it: each
+    leg of an answer counts what the audience withheld from its own reads, so it reads
+    partial for the labelled rows the audience cut only when its own read took the scope,
+    whichever leg built it first."""
+    built: list[tuple[str, ...] | None] = []
+
+    async def plain(auth: Any, org: str, targets: Any, removals: Any) -> LabelScope:
+        return LabelScope(targets=targets)
+
+    async def no_removals(org: str) -> tuple[()]:
+        return ()
+
+    async def with_shadows(org: str, scope: LabelScope) -> LabelScope:
+        built.append(scope.targets)
+        return replace(scope, uncounted=scope.targets == ("c",))
+
+    auth = SimpleNamespace()
+    monkeypatch.setattr(namespace_labels, "_scope", plain)
+    monkeypatch.setattr(namespace_labels, "_removals", no_removals)
+    monkeypatch.setattr(namespace_labels, "_with_shadows", with_shadows)
+    monkeypatch.setattr("server.auth.context.current_auth", lambda: auth)
+    namespace_labels.scope_memo.set(None)
+    with coverage_tally.collect() as answer:
+        with coverage_tally.collect() as first:
+            await namespace_labels.request_scope(ORG, ("c",))
+        with coverage_tally.collect() as again:
+            await namespace_labels.request_scope(ORG, ("c",))
+        with coverage_tally.collect() as other:
+            await namespace_labels.request_scope(ORG, ("d",))
+    assert built == [("c",), ("d",)]
+    assert first.audience_uncounted and again.audience_uncounted
+    assert not other.audience_uncounted and not answer.audience_uncounted
 
 
 async def test_admission_keeps_no_handler_check_and_asks_a_bounded_few_at_once(

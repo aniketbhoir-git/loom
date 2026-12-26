@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import time
 from dataclasses import dataclass, field
@@ -26,6 +27,10 @@ PYTHON_EXTS = (".py", ".pyi")
 PAGE_PATHS = 5000
 PAGE_READS = 8
 TARGETS_PER_READ = 1000
+# A batch of ambiguous targets also ends at a target whose hash is a multiple of this.
+# not a setting: a step's checkpoint names each lookup by its batch's targets, so another
+# value moves where batches end and a retry misses each saved lookup whose batch moved.
+_BATCH_END = 512
 _TARGET_EDGES = ("calls", "inherits", "fixture_use", "reads", READ_DEPENDENCY)
 _EDGE_KINDS = {
     "retired": _TARGET_EDGES,
@@ -168,7 +173,12 @@ async def first_pages(
         ("readers", readers),
         ("misses", names),
     ):
-        for batch in batched(targets, TARGETS_PER_READ):
+        # Ambiguous targets come from the live name table, which changes while a step waits.
+        if kind == "ambiguous":
+            batches = target_batches(targets)
+        else:
+            batches = list(batched(targets, TARGETS_PER_READ))
+        for batch in batches:
             scan = Scan(kind, batch)
             if (
                 not reads
@@ -182,3 +192,26 @@ async def first_pages(
                 remaining -= len(page.paths)
             reads -= 1
     return pages
+
+
+def target_batches(targets: list[str]) -> list[tuple[str, ...]]:
+    """`targets` in batches of up to `TARGETS_PER_READ`, each ending at the limit or at a
+    target whose hash is a multiple of `_BATCH_END`. Where a batch ends depends on the
+    targets in it, not on how many come before, so a target added or removed changes its
+    own batch, and the next only when the target ended its batch or while batches end at
+    the limit. A step's retry then finds the other batches it saved as they were
+    (`dependents._admit_scans`)."""
+    batches: list[tuple[str, ...]] = []
+    batch: list[str] = []
+    for target in targets:
+        batch.append(target)
+        if len(batch) == TARGETS_PER_READ or _ends_batch(target):
+            batches.append(tuple(batch))
+            batch = []
+    if batch:
+        batches.append(tuple(batch))
+    return batches
+
+
+def _ends_batch(target: str) -> bool:
+    return int.from_bytes(hashlib.sha256(target.encode()).digest()[:4]) % _BATCH_END == 0

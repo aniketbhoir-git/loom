@@ -414,10 +414,10 @@ connection's upstream budget, which Loom answers with the turn's exchanges
 ([remote holders](upstream-budgets.md#remote-holders)). A mapped reader awaits the share
 before each call of a step after its first, a listing level's page or a follow-up, and
 before every call of its removal check, which the turn takes no step for, so the share
-counts every call it sends. Any other step counts once: a sitemap fetch that
-reads a page's Markdown source and then the page sends the rest at the reader's own
-pace. A rate limit of the upstream ends the turn, and its last commit carries the
-upstream's answer to Loom as a status and its rate-limit headers alone.
+counts every call it sends. Any other step counts once: a sitemap fetch that reads a
+page's Markdown source and then the page sends the rest at the reader's own pace. A rate
+limit of the upstream ends the turn, and its last commit carries the upstream's answer
+to Loom as a status and its rate-limit headers alone.
 
 **Qualification.** A profile may hold a `conformance` block: the capability words its
 reader claims, of the thirteen the

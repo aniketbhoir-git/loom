@@ -373,9 +373,11 @@ async def keys_tie_group(
     The compact-code read's short list is `KEYS_GROUP_SHORTLIST` rows for each row of
     `page_rows`, the leg's page, whatever part of that page the group fills: a group
     that fills three places of twenty is cut from the short list a group that fills all
-    twenty is. ClickHouse's largest multiplier caps it at 1,000 rows a place. The spare
-    rows a ranking of the copy reads past `places` come from the same short list
-    (`nearest`). The order is exact when the group is no larger than the short list."""
+    twenty is. It holds at most 1,000 rows a place, a cap of Loom's own set at
+    ClickHouse's largest multiplier. The statement's `LIMIT` is `places` and the
+    `CANDIDATE_SPARE_KEYS` spare rows a ranking of the copy reads past them (`nearest`),
+    which come from the same short list. The order is exact when the group is no larger
+    than the short list."""
     tied = f"{KEYS_MATCHED_N} = {{matched_n:UInt32}}"
     return await nearest(
         ch,

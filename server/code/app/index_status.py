@@ -720,6 +720,23 @@ def _moved_extractor(state: IndexState) -> list[str]:
     ]
 
 
+def _rechunk_paused(state: IndexState) -> str:
+    """The extractor re-chunk owes this entry files at a moved stamp and waits while a
+    dependents step is owed (`ingest_pass._maybe_rechunk`): say so, with how far the step's
+    checkpoint has got when it has one. '' when the re-chunk is not waiting."""
+    from server.code.app.index.dependents import checkpoint_progress, owed_in
+
+    if not (settings.code_extractor_rechunk_enabled and owed_in(state) and _moved_extractor(state)):
+        return ""
+    progress = checkpoint_progress(state)
+    got = f" ({progress[0]} of {progress[1]} lookups saved)" if progress else ""
+    return (
+        f"The extractor re-chunk is paused behind the owed dependents step{got}: files keep "
+        "the previous extractor's rows until the step completes, and the re-chunk then goes "
+        "on from where it stopped."
+    )
+
+
 async def _index_quality(
     repo: CodeRepo,
     cfg: RepoConfig,
@@ -769,6 +786,8 @@ async def _index_quality(
             "room, a first index runs its slice again each pass until then, and the fast "
             "index falls behind its mirror meanwhile."
         )
+    if paused := _rechunk_paused(state):
+        warnings.append(paused)
     if not git_head:
         warnings.append("Fast index has not completed its first pass.")
     if fetch_overdue:

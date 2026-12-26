@@ -18,6 +18,7 @@ import { memoryReadLimits } from "../lib/readScope";
 import { LABELLED_KIND, readReviewWork, reviewBadge, reviewBadgeLabel, settles } from "../api/reviewWork";
 import { runsBadgeLabel } from "../api/runsNeedYou";
 import { readSession, useAfterPaint, writeSession } from "../lib/afterPaint";
+import { pollWhileVisible } from "../lib/hooks";
 import { sharedBudgetStatus, sharedHealth, sharedUpstreamProbe } from "../lib/sharedReads";
 import { administersOrg, canAdministerOrgs, hasPlatformAdminClaim, isNamespaceAdmin } from "../lib/role";
 import { useNamespaceRoleRead, type NamespaceRoleRead } from "../lib/namespaceRole";
@@ -536,27 +537,10 @@ export function Sidebar() {
       if (wholeNamespace) writeSession(badgeKey, shown);
     };
     void fetch_();
-    // 60 s and only while the tab is visible (hidden tabs read nothing).
-    let missed = false;
-    const tick = (): void => {
-      if (document.hidden) {
-        missed = true;
-        return;
-      }
-      void fetch_();
-    };
-    const onVisible = (): void => {
-      if (!document.hidden && missed) {
-        missed = false;
-        void fetch_();
-      }
-    };
-    const id = setInterval(tick, 60_000);
-    document.addEventListener("visibilitychange", onVisible);
+    const stop = pollWhileVisible(() => void fetch_(), 60_000);
     return () => {
       cancelled = true;
-      clearInterval(id);
-      document.removeEventListener("visibilitychange", onVisible);
+      stop();
     };
   }, [identity, pollsBadges, roleHere, whoami, badgeKey, decisions, wholeNamespace, memoryHere]);
 

@@ -34,13 +34,14 @@ def _row(
     *,
     verified: int = 0,
     status: str = "active",
+    removed: tuple[str, ...] = (),
 ) -> str:
     return (
         "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id,"
         " memory_key, memory_type, scope, content_excerpt, embedding, memory_key_embedding,"
-        " embedding_model, embedding_dim, version, verified, status) VALUES ('o', 'n', 'a', 'u',"
-        f" '{session}', '{key}', 'semantic', '{scope}', 'the worktree', {VECTOR},"
-        f" {VECTOR}, 'm', 3072, 1, {verified}, '{status}')"
+        " embedding_model, embedding_dim, version, verified, status, reach_removed) VALUES"
+        f" ('o', 'n', 'a', 'u', '{session}', '{key}', 'semantic', '{scope}', 'the worktree',"
+        f" {VECTOR}, {VECTOR}, 'm', 3072, 1, {verified}, '{status}', {list(removed)})"
     )
 
 
@@ -210,3 +211,26 @@ def test_both_statements_run_the_arms_own_where_under_reviewed_only() -> None:
     assert [
         r["memory_key"] for r in run(setup, key_match_component_sql(plain, _NAMES), pool)
     ] == both
+
+
+def test_the_component_statement_selects_the_label_columns_only_while_the_scope_reads_them() -> (
+    None
+):
+    """Fails when the component statement names a label column under a scope with nothing
+    to leave out, or does not select the columns the condition of a scope that leaves rows
+    out tests: the statement then fails, or serves the row a removal hides."""
+    from server.core import label_scope
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.search.sql import _key_match_where
+
+    entry = "r#1:public"
+    hiding = LabelScope(targets=("n",), unheld={"n": (entry,)})
+    setup = _setup(_row("s1"), _row("s2", "worktree_task_user", removed=(entry,)))
+    request = MemorySearchInput(org="o", namespace="n", query="q")
+    both = ["user_task_worktree", "worktree_task_user"]
+    for scope, served in ((_LABEL, both), (hiding, both[:1])):
+        params = {**_params(per_key=3, limit=10), "model": "m", "pool_keys": both}
+        where = " AND ".join(_key_match_where(request, params, scope))
+        sql = label_scope.fill(key_match_component_sql(where, _NAMES), scope, params)
+        assert ("reach_removed" in sql) is scope.reads_labels, sql
+        assert [r["memory_key"] for r in run(setup, sql, params)] == served

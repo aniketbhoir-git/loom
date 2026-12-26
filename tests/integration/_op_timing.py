@@ -5,7 +5,6 @@ p50 and p99 over the measured ones, and the ClickHouse statements each call ran,
 
 from __future__ import annotations
 
-import functools
 import statistics
 import time
 from collections.abc import Callable, Sequence
@@ -26,28 +25,37 @@ class Timing:
     request_ids: list[str]  # the measured calls' X-Request-Id headers, in order
 
 
+async def timed_post(
+    c: httpx.AsyncClient, tok: str, op: str, body: dict[str, Any]
+) -> tuple[httpx.Response, float]:
+    """POST /v1/<op> with `body`: the answer and its milliseconds. A call the op's rate
+    limit refuses is sent again after its wait, and only the send that was served is
+    timed, so the wait is never counted."""
+    took_ms = 0.0
+
+    async def send() -> httpx.Response:
+        nonlocal took_ms
+        started = time.perf_counter()
+        r = await c.post(f"/v1/{op}", json=body, headers={"Authorization": f"Bearer {tok}"})
+        took_ms = (time.perf_counter() - started) * 1000
+        return r
+
+    r = await past_rate_limit(send)
+    return r, took_ms
+
+
 async def time_op(
     c: httpx.AsyncClient, tok: str, op: str, body: Callable[[int], dict[str, Any]]
 ) -> Timing:
-    """POST /v1/<op> with body(n) for n in range(WARM_UP + MEASURED), one call at a time,
-    each asserted 200; p50 and p99 over the last MEASURED. A call the op's rate limit
-    refuses is sent again after its wait, and only the send that was served is timed."""
+    """POST /v1/<op> with body(n) for n in range(WARM_UP + MEASURED), one call at a time
+    (`timed_post`), each asserted 200; p50 and p99 over the last MEASURED."""
     took: list[float] = []
     request_ids: list[str] = []
-    last_ms = 0.0
-
-    async def send(n: int) -> httpx.Response:
-        nonlocal last_ms
-        started = time.perf_counter()
-        r = await c.post(f"/v1/{op}", json=body(n), headers={"Authorization": f"Bearer {tok}"})
-        last_ms = (time.perf_counter() - started) * 1000
-        return r
-
     for n in range(WARM_UP + MEASURED):
-        r = await past_rate_limit(functools.partial(send, n))
+        r, ms = await timed_post(c, tok, op, body(n))
         assert r.status_code == 200, (op, n, r.status_code, r.text[:400])
         if n >= WARM_UP:
-            took.append(last_ms)
+            took.append(ms)
             request_ids.append(r.headers["X-Request-Id"])
     cuts = statistics.quantiles(took, n=100)
     return Timing(p50_ms=cuts[49], p99_ms=cuts[98], request_ids=request_ids)

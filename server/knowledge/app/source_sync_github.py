@@ -279,7 +279,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     ended = False  # a repository's full listing ended on this turn
     go_on = True
     read: list[_Repository] = []
-    stuck_after = 0  # how many repositories the turn read once a page first stuck; 0 before
+    stuck_after = 0  # repositories read by the time a page first stuck; 0 while none has
     for key in keys[start:] + keys[:start]:
         repo = _Repository(
             key, items[key], dict(kept.get(key) or {}), github.ignore_digest(items[key])

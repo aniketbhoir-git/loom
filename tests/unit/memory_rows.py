@@ -1,6 +1,7 @@
 """A loom.memory row as the full FINAL projection returns it, for stubs of the
 readers that hydrate full rows (`memory_rows_by_identity_keys`, `get_by_key`), and as
-the locate of a bulk key read answers it (`bulk_located`)."""
+the locate of a bulk key read answers it (`bulk_located`); and a row as a Postgres writer
+stores it, sealed under `CONTENT_KEY` (`sealed`), for stubs of the Postgres reads."""
 
 from __future__ import annotations
 

@@ -45,3 +45,19 @@ def test_the_corpus_block_names_only_corpus_tools_and_the_identifier_rule() -> N
 def test_the_instruction_says_to_cite_live_rows_with_their_marker() -> None:
     text = " ".join(INSTRUCTIONS.split())
     assert "Cite a live operation's rows with the cite marker its result gives, as written." in text
+
+
+def test_the_instruction_cites_a_decisions_quote_and_names_its_people_as_read() -> None:
+    for instructions in (INSTRUCTIONS, INSTRUCTIONS_WITHOUT_SQL):
+        text = " ".join(instructions.split())
+        assert (
+            "A decision row read with loom_memory_get carries its origin, its quote with "
+            "speaker and said time, and may name a decision_maker and an owner, each with its "
+            "basis. A decision hit of loom_memory_search or loom_search carries its origin and "
+            "valid_at; a loom_search hit's quote also names its source title, speaker, said "
+            "time and link, but not the quoted words, which loom_memory_get reads. When you "
+            "state a decision, cite the version whose quote you state. Name a decision maker "
+            'or owner only as a loom_memory_get row gives them, and add "unconfirmed" when the '
+            "basis is field or asserted; never infer either, from the quote's speaker or "
+            "otherwise." in text
+        )

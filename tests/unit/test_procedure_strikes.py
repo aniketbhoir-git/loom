@@ -86,6 +86,7 @@ def _ledger(monkeypatch: pytest.MonkeyPatch, row: dict[str, Any]) -> dict[str, A
             agent=inp.agent,
             user_id=inp.user_id,
             session_id=inp.session_id,
+            source_class="asserted",
         )
 
     async def _set(inp: Any) -> Any:
@@ -150,7 +151,7 @@ def test_three_consecutive_failures_quarantine_and_a_success_lifts_it(
         return NS(results=[NS(namespace="ns", memory_key="p:ship", similarity=0.9)])
 
     async def _rows(_ident: Any, _keys: list[str], **_k: Any) -> list[Any]:
-        return [NS(memory_key="p:ship", value=row)]
+        return [NS(memory_key="p:ship", value=row, source_class="asserted")]
 
     monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search)
     monkeypatch.setattr("server.memory.store.get_many_by_keys", _rows)
@@ -252,7 +253,7 @@ def test_a_procedure_served_in_two_sessions_is_one_match(monkeypatch: pytest.Mon
         return NS(results=[NS(namespace="ns", memory_key=k, similarity=s) for k, s in hits])
 
     async def _rows(_ident: Any, keys: list[str], **_k: Any) -> list[Any]:
-        return [NS(memory_key=k, value=_row(["a"])) for k in keys]
+        return [NS(memory_key=k, value=_row(["a"]), source_class="asserted") for k in keys]
 
     monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search)
     monkeypatch.setattr("server.memory.store.get_many_by_keys", _rows)

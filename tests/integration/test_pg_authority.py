@@ -5076,7 +5076,7 @@ async def test_a_redaction_scrubs_the_copies_of_its_version_on_the_key(
             first["memory_id"],
             int(first["version"]),
             when=datetime.now(UTC),
-            reason_blob="",
+            reason_blob="first",
             head=None,
             delivered=[],
             profiles=[],
@@ -5105,7 +5105,7 @@ async def test_a_redaction_scrubs_the_copies_of_its_version_on_the_key(
             ns,
         )
     }
-    assert reasons == {int(first["version"]): "retry", **{v: "" for v in later}}
+    assert reasons == {int(first["version"]): "retry", **{v: "first" for v in later}}
     texts = await stored_rows(pg_conn, "memory_journal", "org = $1 AND namespace = $2", org, ns)
     assert all("4711" not in str(r["row"].get("value")) for r in texts)
     assert "4711" not in str((await _head_row(pg_conn, org, ns)).get("value"))

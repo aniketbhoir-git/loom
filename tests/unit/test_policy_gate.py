@@ -173,7 +173,7 @@ async def test_a_gate_that_cannot_read_its_rules_names_the_error_kind_only(monke
 
 
 @pytest.mark.asyncio
-async def test_enforce_fails_open_for_reads_but_reports(monkeypatch):
+async def test_enforce_fails_open_for_reads_but_reports_unless_asked_as_a_write(monkeypatch):
     from server.identity.store import policy as repo
 
     async def fake_list(org: str, ns: str, *, include_disabled: bool = True, ch: Any = None):
@@ -199,8 +199,13 @@ async def test_enforce_fails_open_for_reads_but_reports(monkeypatch):
     _mode(monkeypatch, "enforce")
     d = await G.gate(READ_OP, IDENTITY, {}, ch=FakeCH(fail=True))
     assert d is not None and d.decision == "allow" and d.errors
+    # A write a handler makes on the call's behalf is judged as one, whatever the op's role.
+    with pytest.raises(G.PolicyForbiddenError) as ei:
+        await G.gate(READ_OP, IDENTITY, {}, ch=FakeCH(fail=True), as_write=True)
+    assert "writes fail closed" in ei.value.message
     await _drain()
-    assert recorded and recorded[0]["errors"]
+    assert [row["enforced"] for row in recorded] == [False, True]
+    assert all(row["errors"] for row in recorded)
     P.invalidate()
 
 

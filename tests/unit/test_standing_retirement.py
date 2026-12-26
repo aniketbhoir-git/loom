@@ -560,13 +560,29 @@ async def test_a_writers_decision_retires_its_own_rows_whatever_their_standing(
     peers = [_peer("o1"), _peer("o2"), _peer("o3"), replace(_peer("o4"), pinned=True)]
     replaced: list[Any] = []
     refused = await _refines(
-        monkeypatch, "extracted", peers=peers, by_decision=True, replaced=replaced
+        monkeypatch, "extracted", peers=peers, decided=["o1", "o2", "o3", "o4"], replaced=replaced
     )
     # The asserted and the attested row retire behind an extracted keep; the locked and
     # the pinned one stay live, and nothing is recorded as outranked.
     assert wrote == ["o1", "o2"] and refused == [] and flagged == []
     assert [p.memory_id for p in replaced] == ["o1", "o2"]
     assert _refusals(emitted) == []
+
+
+async def test_a_writers_decision_reads_the_standing_of_a_row_it_was_not_shown(
+    monkeypatch, emitted, flagged
+) -> None:
+    """Fails when a decision retires a row outside `decided` (one the writer was not shown)
+    whose standing outranks the kept row: that row stays live and is recorded as kept."""
+    wrote = _fake_supersede(
+        monkeypatch, {"o1", "o2"}, current={"o1": _held("asserted"), "o2": _held("asserted")}
+    )
+    replaced: list[Any] = []
+    refused = await _refines(monkeypatch, "extracted", decided=["o2"], replaced=replaced)
+    assert wrote == ["o2"] and refused == ["o1"]
+    assert [p.memory_id for p in replaced] == ["o2"]
+    (subject,) = _refusals(emitted)
+    assert [e["memory_id"] for e in subject["kept"]] == ["o1"]
 
 
 def test_a_refused_substitution_answers_conflict_with_the_rows_left_live() -> None:

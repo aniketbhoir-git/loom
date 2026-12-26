@@ -19,6 +19,7 @@ import contextlib
 import itertools
 import json
 import logging
+import re
 import time
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Iterator, Sequence
 from dataclasses import asdict, dataclass, field, replace
@@ -26,8 +27,12 @@ from typing import TYPE_CHECKING, Any, Final, TypeGuard
 
 import httpx
 import pydantic
+from annotated_types import MaxLen
+from pydantic.fields import FieldInfo
 
 from server.assistant.api.models import (
+    CHART_TITLE_MAX,
+    LOWER_BOUND_NOTE,
     NO_OPTIONS,
     NOT_CHECKED_MAX,
     AskOptions,
@@ -38,6 +43,7 @@ from server.assistant.api.models import (
     AssistantMessage,
     AssistantNotChecked,
     ChartDropped,
+    ScreenWithheld,
 )
 from server.assistant.api.models_chat import MirroredEvent
 from server.assistant.app import (
@@ -63,8 +69,8 @@ from server.assistant.domain.answer_set import (
 )
 from server.assistant.domain.limits import MAX_CHAT_MESSAGES, MAX_MESSAGE_CHARS
 from server.assistant.domain.searched import coverage_union, searched
-from server.assistant.domain.steps import host_step, step_of
-from server.assistant.domain.support import UNCHECKED, is_abstention
+from server.assistant.domain.steps import LABEL_BY_OP, host_step, step_of, unnamed
+from server.assistant.domain.support import NONE, UNCHECKED, is_abstention
 from server.auth import fail_closed, reach, sharing
 from server.auth.answer_tokens import ANSWER_JTI_PREFIX, is_answer_token
 from server.auth.authz import CachedGate, check_authorized
@@ -92,13 +98,13 @@ from server.core.errors import (
     unverified_class,
 )
 from server.core.listed_names import quoted_name
-from server.core.read_envelope import Coverage
+from server.core.read_envelope import Coverage, coverage_withhold, finish_coverage
 from server.identity.domain.read_scope import token_read_narrowed
-from server.knowledge.app import source_access
+from server.knowledge.app import outbound_screen, source_access
 from server.knowledge.app.readable import readable_subset
-from server.llm.customer import ModelCallsDisabled, switched_off
+from server.llm.customer import refuse_switched_off
 from server.memory.app import run_reads
-from server.observability import metrics
+from server.observability import inflight, invocation, metrics
 from server.observability.budget import operation_over_share
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.observability.run_context import set_ledger_run
@@ -111,6 +117,7 @@ if TYPE_CHECKING:
 
     from server.assistant.app.feedback import Labeler
     from server.assistant.domain.feedback import FinishedAnswer
+    from server.observability.inflight import Entry as InflightEntry
 
 log = logging.getLogger(__name__)
 
@@ -171,6 +178,8 @@ class Ticket:
     # Who asked, folded once when the answer opened, for its record; None for a mirrored
     # answer, which is never recorded, and for an asker the directory could not fold.
     asker_labeler: Labeler | None = field(default=None, repr=False, kw_only=True)
+    # Its in-flight entry until the slot is given back; None for a mirrored answer.
+    inflight: InflightEntry | None = field(default=None, repr=False, compare=False, kw_only=True)
 
     @property
     def members(self) -> tuple[str, ...]:
@@ -191,8 +200,11 @@ class Ticket:
             self.give_back_slot()
 
     def give_back_slot(self) -> None:
-        """Give the answer's slot back, whoever holds it; a second call does nothing."""
+        """Give the answer's slot back, whoever holds it, and end its in-flight entry; a
+        second call does nothing."""
         _give_back(self.org, self.namespace, self.slot)
+        if self.inflight is not None:
+            self.inflight.close()
 
     async def end_turn(self) -> None:
         """Release the turn key without a marker; after the answer completed, or a
@@ -246,6 +258,9 @@ class Answer:
     # once its checks pass.
     charts: list[AssistantChart] = field(default_factory=list)
     charts_dropped: list[ChartDropped] = field(default_factory=list)
+    # Why the outbound screen withheld it: `block` (it found what the org keeps out of a
+    # shared audience) or `unavailable` (it could not run); '' when it did not.
+    screen_withheld: ScreenWithheld = ""
 
 
 def read_echo(answer: Answer) -> dict[str, Any]:
@@ -498,8 +513,7 @@ async def _afford(org: str, namespace: str) -> None:
         )
     if reason:
         raise AssistantUnavailableError("the native assistant cannot answer", reason=reason)
-    if await switched_off(org):
-        raise ModelCallsDisabled(f"model calls are switched off for org {quoted_name(org)}")
+    await refuse_switched_off(org)
     share = float(settings.assistant_budget_share)
     try:
         over = await operation_over_share(org, namespace, operation=ASSISTANT_OP, share=share)
@@ -729,6 +743,12 @@ async def _admitted(
         len(answer_set.namespaces),
         answer_set.unread_count,
     )
+    entry = None
+    if not mirrored:
+        transport = invocation.call_transport()
+        ttl_s = float(settings.assistant_answer_ttl_s)
+        entry = inflight.open_entry("answer", transport=transport, budget_s=ttl_s)
+    inflight.end_request()  # an assistant.ask call is tracked by its answer from here
     return Ticket(
         org,
         namespace,
@@ -745,6 +765,7 @@ async def _admitted(
         reader_digest=principal_of(auth),
         answer_reach=answer_reach,
         asker_labeler=labeler,
+        inflight=entry,
     )
 
 
@@ -787,9 +808,12 @@ def _event(obj: str, run_id: str, **fields: Any) -> bytes:
     ).encode()
 
 
-def _steps(answer: Answer) -> list[dict[str, Any]]:
-    """The answer's steps as its events send them: `statement` only on a step that ran one."""
+def _steps(answer: Answer, *, held: bool = False) -> list[dict[str, Any]]:
+    """The answer's steps as its events send them: `statement` only on a step that ran one;
+    for an answer `held` for the outbound screen, each step `unnamed`."""
     steps = answer.state.steps if answer.state else []
+    if held:
+        steps = [unnamed(s) for s in steps]
     return [{k: v for k, v in asdict(s).items() if k != "statement" or v} for s in steps]
 
 
@@ -797,15 +821,17 @@ def _steps(answer: Answer) -> list[dict[str, Any]]:
 class _StepEvents:
     """A streamed answer's `loom.step` events, each holding every step so far. The first is
     timed from the answer's opening (`loom.assistant.first_step_ms`); `shown` counts the
-    steps the last one held, and `writing` is set once the host's answering step is out."""
+    steps the last one held, and `writing` is set once the host's answering step is out.
+    `held`: the answer is held for the outbound screen, so its steps name nothing."""
 
     ticket: Ticket
     answer: Answer
     shown: int = 0
     writing: bool = False
+    held: bool = False
 
     def event(self) -> bytes:
-        steps = _steps(self.answer)
+        steps = _steps(self.answer, held=self.held)
         if not self.shown:
             metrics.record_assistant_first_step(request_work.ms_since(self.ticket.opened))
         self.shown = len(steps)
@@ -853,6 +879,21 @@ async def _close_owned(action: Awaitable[None], *, name: str) -> None:
     await shielded.to_its_end(bounded(), name=name)
 
 
+def _begin(ticket: Ticket, messages: list[dict[str, Any]], answer: Answer) -> agent.State:
+    """The answer's run state, its deadline counted from now: the slot is taken, so the
+    wait ends and the answer starts."""
+    state = agent.State(
+        run_id=ticket.run_id,
+        ends=asyncio.get_running_loop().time() + float(settings.assistant_answer_ttl_s),
+    )
+    answer.state, answer.run_id = state, state.run_id
+    answer.question = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
+    set_ledger_run(state.run_id)
+    answer.queue_ms = request_work.ms_since(ticket.received)
+    state.started = time.perf_counter()
+    return state
+
+
 async def _stream(
     ticket: Ticket,
     messages: list[dict[str, Any]],
@@ -861,16 +902,7 @@ async def _stream(
     progress: bool,
     options: AskOptions,
 ) -> AsyncGenerator[bytes]:
-    state = agent.State(
-        run_id=ticket.run_id,
-        ends=asyncio.get_running_loop().time() + float(settings.assistant_answer_ttl_s),
-    )
-    answer.state, answer.run_id = state, state.run_id
-    answer.question = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
-    set_ledger_run(state.run_id)
-    # The slot is taken: the wait ends and the answer starts.
-    answer.queue_ms = request_work.ms_since(ticket.received)
-    state.started = time.perf_counter()
+    state = _begin(ticket, messages, answer)
     source = agent.run(
         ticket.org,
         ticket.namespace,
@@ -884,29 +916,52 @@ async def _stream(
         members=ticket.members,
         destination=_destination(ticket.answer_reach),
     )
-    step_events = _StepEvents(ticket, answer)
+    # An answer for an audience wider than its asker is held whole for the outbound screen.
+    held = (
+        _HeldFrames()
+        if settings.outbound_screen_enabled and _narrowed(ticket.answer_reach)
+        else None
+    )
+    step_events = _StepEvents(ticket, answer, held=held is not None)
+    # What the searches covered as they ran, for the ledger row, the operator's: the
+    # outbound screen masks or clears the answer's copy for its destination (`_screened`).
+    ran_searched: list[str] = []
+    ran_coverage: Coverage | None = None
     try:
         async with asyncio.timeout_at(state.ends):
             try:
                 async with contextlib.aclosing(source):
                     async for frame in source:
-                        for chunk in _relayed(frame, state, answer, step_events, progress=progress):
+                        for chunk in _relayed(
+                            frame, state, answer, step_events, progress=progress, held=held
+                        ):
                             yield chunk
             finally:
                 # However the loop ended: a failed answer's row says what it searched too.
-                answer.searched = searched(state.receipts)
-                answer.coverage = coverage_union(
+                ran_searched = searched(state.receipts)
+                ran_coverage = coverage_union(
                     state.receipts,
                     state.extra_legs,
                     audience_withheld=sum(r.withheld for r in state.receipts),
                     narrowed=_narrowed(ticket.answer_reach),
                 )
+                answer.searched, answer.coverage = ran_searched, ran_coverage
                 if (used := state.history_used) is not None:
                     answer.history_used = AssistantHistoryUsed(**asdict(used))
             answer.prompt_tokens, answer.completion_tokens = state.input_tokens, state.output_tokens
-            if progress:
-                yield _event("loom.text_done", answer.run_id)
-            checked = await _checked(ticket, answer)
+            if held is None:
+                if progress:
+                    yield _event("loom.text_done", answer.run_id)
+                await _verify(ticket, answer)
+            else:
+                # The text goes once screened, its citations verified first: what a
+                # destination shows of them is screened with it.
+                await _verify(ticket, answer)
+                for chunk in await _screened(ticket, answer, held):
+                    yield chunk
+                if progress:
+                    yield _event("loom.text_done", answer.run_id)
+            checked = _citations_event(answer, held=held is not None)
         # The deadline ends with the checks: one that fired while the turn key's marker
         # was written would fail an answer the marker says completed.
         async with contextlib.aclosing(_ended(ticket, answer, checked, progress=progress)) as ended:
@@ -941,8 +996,8 @@ async def _stream(
         ledger_facts.record(
             ticket.work,
             answer.state,
-            searched=answer.searched,
-            coverage=answer.coverage,
+            searched=ran_searched,
+            coverage=ran_coverage,
             completion=answer.completion,
             turn_key_checked=ticket.turn.checked,
             turn_key_state=ticket.turn.state,
@@ -960,12 +1015,14 @@ def _relayed(
     step_events: _StepEvents,
     *,
     progress: bool,
+    held: _HeldFrames | None = None,
 ) -> Iterator[bytes]:
     """One frame of the native runtime as the client reads it: the `loom.step` it adds
     (with `progress` only), then the frame, its text kept on `answer`. A repeat and a call
     after the wrap-up did no work, so they add no step; the wrap-up adds the host's own.
     Calls sent together keep their steps before any of their frames, so the first frame of
-    a call that did work sends them all."""
+    a call that did work sends them all. With `held`, a `chat.completion.chunk` frame is
+    kept there instead of sent, until the outbound screen ran (`_screened`)."""
     kind = frame.get("object")
     if kind in ("loom.context", "loom.tool"):
         grew = len(state.steps) > step_events.shown
@@ -989,7 +1046,233 @@ def _relayed(
     if sum(map(len, answer.text)) > settings.assistant_max_output_chars:
         raise AssistantUpstreamError("the answer exceeded its output bound", reason="output_bound")
     answer.prompt_tokens, answer.completion_tokens = state.input_tokens, state.output_tokens
-    yield ("data: " + json.dumps(frame) + "\n\n").encode()
+    if held is not None and kind == "chat.completion.chunk":
+        held.keep(frame)
+        return
+    yield _frame(frame)
+
+
+def _frame(frame: dict[str, Any]) -> bytes:
+    return ("data: " + json.dumps(frame) + "\n\n").encode()
+
+
+@dataclass
+class _HeldFrames:
+    """The `chat.completion.chunk` frames of an answer held for the outbound screen: the
+    first that carried text, whose shape the one screened text frame takes, and those
+    that carried none (its finish and its usage), sent after it in order."""
+
+    first_text: dict[str, Any] | None = None
+    rest: list[dict[str, Any]] = field(default_factory=list)
+
+    def keep(self, frame: dict[str, Any]) -> None:
+        if not any(
+            isinstance((c.get("delta") or {}).get("content"), str) for c in frame["choices"]
+        ):
+            self.rest.append(frame)
+        elif self.first_text is None:
+            self.first_text = frame
+
+    def released(self, text: str) -> list[bytes]:
+        """The held frames as sent once screened: `text` in one frame, unless empty, then
+        the frames that carried none."""
+        sent = []
+        if text and self.first_text is not None:
+            choice = {"index": 0, "delta": {"content": text}}
+            sent.append(_frame({**self.first_text, "choices": [choice]}))
+        return sent + [_frame(f) for f in self.rest]
+
+
+# What a destination shows of a citation, which the outbound screen reads with its answer:
+# every field of text or names but its addresses, and not its kind, reason, dates,
+# digests or fixed words.
+_SHOWN_FIELDS: Final[dict[str, Any]] = {
+    **dict.fromkeys(
+        (
+            "text",
+            "title",
+            "origin",
+            "source",
+            "topic",
+            "tags",
+            "snippet",
+            "operation",
+            "operation_title",
+        ),
+        True,
+    ),
+    "doc_sets": {"__all__": {"name", "predicate", "query", "tags", "prefix", "sources", "kinds"}},
+}
+# What a host links a citation by, which the screen reads as addresses: by the terms and
+# the email detector alone (`screen.ADDRESS_DETECTORS`), since an id in a link or a key
+# is often a long run of digits. A citation whose address it masked would link nowhere.
+_ADDRESS_FIELDS: Final[set[str]] = {"ref", "link", "namespace"}
+# The names a coverage block shows, which the screen reads with its answer: each leg's
+# name and the namespaces it concerns, the sources that are not current, those to connect
+# or an admin withheld, and its summary; not its states, reasons or counts.
+_COVERAGE_NAMES: Final[dict[str, Any]] = {
+    "legs": {"__all__": {"leg": True, "namespaces": True, "vector": {"__all__": {"namespace"}}}},
+    "sources": {"__all__": {"name"}},
+    "connect_to_read": {"__all__": {"name", "namespace"}},
+    "source_withheld": {"__all__": {"name", "namespace"}},
+    "summary": True,
+}
+# The addresses a coverage block shows, read as a citation's are: the links of the sources
+# to connect or an admin withheld, and the refs whose recheck failed. One the screen
+# masked stays masked in place: the source's name still says what to connect.
+_COVERAGE_ADDRESSES: Final[dict[str, Any]] = {
+    "connect_to_read": {"__all__": {"link"}},
+    "source_withheld": {"__all__": {"link"}},
+    "recheck_unavailable": True,
+}
+
+
+async def _screened(ticket: Ticket, answer: Answer, held: _HeldFrames) -> list[bytes]:
+    """The frames of an answer held for an audience wider than its asker, once the outbound
+    screen ran over its text, the searches and names it lists, what a destination shows of each
+    citation (`_SHOWN_FIELDS`, its addresses apart: `_ADDRESS_FIELDS`), the names and addresses
+    its coverage shows (`_COVERAGE_NAMES`, `_COVERAGE_ADDRESSES`), its charts (`_chart_shown`)
+    and the titles of those it left out, with every number they hold, such as a chart's values
+    or a citation's page, read apart (`screen.NUMBER_DETECTORS`). Under
+    `pass` or `redact`, each as screened, less a citation whose address the screen masked,
+    which is left out with its marker, and a chart it masked anything in, which is left out
+    whole and listed in `charts_dropped` as `screened`: a partly masked chart would plot
+    values its result does not hold. Under `block` or `unavailable`, no text, citation,
+    chart, name or search, and a coverage that counts the withhold alone: the answer is
+    withheld (`withheld.screen`, `screen_withheld`) and claims nothing, so its outcome is
+    `no_answer`.
+    Either way the calls it did not send are labelled by their ops' fixed words, as its steps
+    are (`unnamed`). The echo of what it read (`read_echo`) is not screened: a host compares it
+    with what it asked for, and a masked name would fail that check."""
+    answer.not_checked = [
+        AssistantNotChecked(op=n.op, label=LABEL_BY_OP.get(n.op, n.label))
+        for n in answer.not_checked
+    ]
+    coverage = answer.coverage
+    shown: dict[str, Any] = {
+        "text": "".join(answer.text),
+        "searched": answer.searched,
+        "unknown_names": answer.unknown_names,
+        "citations": [c.model_dump(include=_SHOWN_FIELDS) for c in answer.citations],
+        "coverage": coverage.model_dump(include=_COVERAGE_NAMES) if coverage else {},
+        "charts": [_chart_shown(c) for c in answer.charts],
+        "charts_dropped": [d.title for d in answer.charts_dropped],
+    }
+    addresses = [c.model_dump(include=_ADDRESS_FIELDS) for c in answer.citations]
+    coverage_links = coverage.model_dump(include=_COVERAGE_ADDRESSES) if coverage else {}
+    texts, links = list(_strings(shown)), [*_strings(addresses), *_strings(coverage_links)]
+    # The stream can run in another task than its request: its ledger row takes the notes.
+    with request_work.bind(ticket.work):
+        out = await outbound_screen.screen(
+            ticket.org, texts, links, list(_strings(shown, numbers=True))
+        )
+    if out.verdict == "block" or out.verdict == "unavailable":
+        answer.text, answer.citations = [], []
+        answer.unknown_names, answer.searched = [], []
+        answer.charts, answer.charts_dropped = [], []
+        answer.support, answer.screen_withheld = NONE, out.verdict
+        withheld = Coverage(complete=True, summary="")
+        coverage_withhold(withheld, "screen", 1)
+        answer.coverage = finish_coverage(withheld, empty=True, view="summary", narrowed=True)
+        return held.released("")
+    read = len(texts) + len(links)
+    strings, numbers = iter(out.parts[:read]), iter(out.parts[read:])
+    screened = _restrung(shown, strings, numbers)
+    linked = _restrung(addresses, strings, numbers)
+    coverage_linked = _restrung(coverage_links, strings, numbers)
+    text: str = screened["text"]
+    kept = []
+    for c, now, address, was in zip(
+        answer.citations, screened["citations"], linked, addresses, strict=True
+    ):
+        if address != was:
+            if marker := now["text"]:
+                text = re.sub(" ?" + re.escape(marker), "", text)
+            continue
+        kept.append(_overlaid(c, now))
+    answer.text, answer.citations = [text], kept
+    answer.searched, answer.unknown_names = screened["searched"], screened["unknown_names"]
+    if coverage is not None:
+        answer.coverage = _overlaid(_overlaid(coverage, screened["coverage"]), coverage_linked)
+    # A masked title can outgrow the wire bound of a dropped chart's title.
+    dropped = [
+        d.model_copy(update={"title": title[:CHART_TITLE_MAX]})
+        for d, title in zip(answer.charts_dropped, screened["charts_dropped"], strict=True)
+    ]
+    charts: list[AssistantChart] = []
+    for chart, was, now in zip(answer.charts, shown["charts"], screened["charts"], strict=True):
+        if now == was:
+            charts.append(chart)
+            continue
+        title = now["title"].removesuffix(LOWER_BOUND_NOTE)[:CHART_TITLE_MAX]
+        dropped.append(ChartDropped(title=title, reason="screened"))
+        metrics.record_assistant_chart_dropped("screened")
+    answer.charts, answer.charts_dropped = charts, dropped
+    return held.released(text)
+
+
+def _chart_shown(chart: AssistantChart) -> dict[str, Any]:
+    """What a destination shows of `chart`, which the outbound screen reads with its answer:
+    its title, its columns and the values its spec plots (`charts.vega_lite`), not the
+    spec's fixed words."""
+    shown = chart.model_dump(include={"title", "x", "y", "color"})
+    return {**shown, "values": chart.spec["data"]["values"]}
+
+
+def _strings(value: Any, *, numbers: bool = False) -> Iterator[str]:
+    """Each non-empty string `value` holds through its dicts and lists, in order; with
+    `numbers`, each number it holds as text instead: a destination shows a number's
+    digits as it shows a string's."""
+    if isinstance(value, str):
+        if value and not numbers:
+            yield value
+    elif type(value) in (int, float):  # the exact types: a bool shows no digits
+        if numbers:
+            yield str(value)
+    elif isinstance(value, dict):
+        for v in value.values():
+            yield from _strings(v, numbers=numbers)
+    elif isinstance(value, list):
+        for v in value:
+            yield from _strings(v, numbers=numbers)
+
+
+def _restrung(value: Any, strings: Iterator[str], numbers: Iterator[str]) -> Any:
+    """`value` with each non-empty string it holds replaced by the next of `strings`, and
+    each number by the next of `numbers`, in the order `_strings` reads them; a number the
+    screen left as it was stays the number."""
+    if isinstance(value, str):
+        return next(strings) if value else value
+    if type(value) in (int, float):
+        return value if (text := next(numbers)) == str(value) else text
+    if isinstance(value, dict):
+        return {k: _restrung(v, strings, numbers) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_restrung(v, strings, numbers) for v in value]
+    return value
+
+
+def _overlaid(value: Any, part: Any) -> Any:
+    """`value` with `part`, a dump of some of its fields, put back in place: a model as a
+    copy updated with each field `part` holds, a string cut to its field's maximum length
+    (a mask can outgrow what it replaced, and the copy is not validated), a list of models
+    item by item."""
+    if isinstance(value, pydantic.BaseModel):
+        fields = type(value).model_fields
+        update = {k: _within(fields[k], _overlaid(getattr(value, k), v)) for k, v in part.items()}
+        return value.model_copy(update=update)
+    if isinstance(value, list) and value and isinstance(value[0], pydantic.BaseModel):
+        return [_overlaid(v, p) for v, p in zip(value, part, strict=True)]
+    return part
+
+
+def _within(field: FieldInfo, value: Any) -> Any:
+    """`value` cut to the maximum length `field` declares when it is a string."""
+    if isinstance(value, str):
+        for bound in field.metadata:
+            if isinstance(bound, MaxLen):
+                return value[: bound.max_length]
+    return value
 
 
 async def _ended(
@@ -1038,27 +1321,25 @@ async def _ended(
         done.cost_usd,
     )
     ignored = {"ignored_args": answer.ignored_args} if answer.ignored_args else {}
+    withheld = {"screen_withheld": answer.screen_withheld} if answer.screen_withheld else {}
     # No `choices`, unlike the events before it: a client may refuse any event that
     # carries them after `loom.citations` as text arriving after the final event.
     last = {"object": "loom.done", "id": answer.run_id, "completion": done.model_dump()}
-    yield f"data: {json.dumps({**last, **ignored})}\n\n".encode()
+    yield f"data: {json.dumps({**last, **withheld, **ignored})}\n\n".encode()
     yield b"data: [DONE]\n\n"
 
 
-async def _checked(ticket: Ticket, answer: Answer) -> bytes:
-    """Verify request-owned receipts inside the answer's slot, then emit citations,
-    support, what its searches covered (`searched`, `coverage`), whether it wrapped up and
-    what it did not check (`not_checked`), what it did with the caller's history
-    (`history_used`), the charts it left out (`charts_dropped`; its charts go out as
-    events of their own, `_ended`) and accumulated tool steps. The slot goes back once the
-    turn key ended (`_ended`), or with the stream on a failed check. A verified citation
-    carries the display fields of the item it matched, completed from its document's live
-    row (`citation_rows.fill`). A citation whose source this answer did not read, or whose
-    provider span quotes text its result does not hold, is marked with the reason, and
-    leaves the answer unsupported unless another citation verified; a name the build
-    neither serves nor documents, and that no receipt's result holds verbatim, is listed
-    and makes it unsupported. Neither withholds its text. The checks' outcome is the
-    answer's quality trail (`_note_trail`)."""
+async def _verify(ticket: Ticket, answer: Answer) -> None:
+    """Verify request-owned receipts inside the answer's slot: its citations, support, the
+    names it wrote, whether it wrapped up, what it did not check (`not_checked`) and its
+    charts. The slot goes back once the turn key ended (`_ended`), or with the stream on a
+    failed check. A verified citation carries the display fields of the item it matched,
+    completed from its document's live row (`citation_rows.fill`). A citation whose source
+    this answer did not read, or whose provider span quotes text its result does not hold,
+    is marked with the reason, and leaves the answer unsupported unless another citation
+    verified; a name the build neither serves nor documents, and that no receipt's result
+    holds verbatim, is listed and makes it unsupported. Neither withholds its text. The
+    checks' outcome is the answer's quality trail (`_note_trail`)."""
     text = "".join(answer.text)
     receipts = answer.state.receipts if answer.state else []
     spans = answer.state.spans if answer.state else []
@@ -1076,7 +1357,15 @@ async def _checked(ticket: Ticket, answer: Answer) -> bytes:
             answer.charts, answer.charts_dropped = list(charting.charts), charting.dropped()
             for dropped in answer.charts_dropped:
                 metrics.record_assistant_chart_dropped(dropped.reason)
-    steps = {"steps": _steps(answer)}
+
+
+def _citations_event(answer: Answer, *, held: bool) -> bytes:
+    """The answer's `loom.citations`: its citations, support, what its searches covered
+    (`searched`, `coverage`), whether it wrapped up and what it did not check, what it did
+    with the caller's history (`history_used`), the charts it left out (`charts_dropped`;
+    its charts go out as events of their own, `_ended`) and its steps, each `unnamed` for
+    an answer `held` for the outbound screen."""
+    steps = {"steps": _steps(answer, held=held)}
     return _event(
         "loom.citations",
         answer.run_id,

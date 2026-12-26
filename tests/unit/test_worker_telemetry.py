@@ -79,6 +79,7 @@ def test_record_pass_success_emits_counter_histogram_and_span(
     (span,) = in_memory_spans.get_finished_spans()
     assert span.name == "worker.code_ingest.pass"
     assert span.parent is None  # a root: no request exists here
+    assert span.attributes["loom.root"] == "worker"  # registered when it starts
     a = dict(span.attributes or {})
     assert a["loom.worker"] == "code_ingest"
     assert a["loom.operation"] == "worker.code_ingest"
@@ -337,7 +338,7 @@ def test_worker_cost_event_reaches_record_cost_and_drains(monkeypatch: pytest.Mo
 
 
 def test_langfuse_filter_drops_worker_pass_roots_only(monkeypatch: pytest.MonkeyPatch) -> None:
-    """25 workers on short intervals would each become an empty Langfuse trace
+    """Workers on short intervals would each become an empty Langfuse trace
     per pass. The root pass span is dropped; the generations it makes (children,
     and any other root) still go through."""
     from server.observability import otel_langfuse
@@ -347,13 +348,14 @@ def test_langfuse_filter_drops_worker_pass_roots_only(monkeypatch: pytest.Monkey
     f = otel_langfuse._LangfuseSpanFilter()
 
     class _Span:
-        def __init__(self, name: str, parent: Any) -> None:
+        def __init__(self, name: str, parent: Any, origin: str = "") -> None:
             self.name, self.parent = name, parent
+            self.attributes = {"loom.root": origin} if origin else {}
 
         def get_span_context(self) -> Any:
             raise AssertionError("rate=1.0 must decide before sampling")
 
-    assert f.keep(_Span("worker.code_ingest.pass", None)) is False
+    assert f.keep(_Span("worker.code_ingest.pass", None, "worker")) is False
     assert f.keep(_Span("llm.code_describe", "parent")) is True
-    assert f.keep(_Span("worker.code_ingest.pass", "parent")) is True  # not a root
-    assert f.keep(_Span("cli.code.scip-full", None)) is True  # CLI roots are rare; keep
+    assert f.keep(_Span("worker.code_ingest.pass", "parent", "worker")) is True  # not a root
+    assert f.keep(_Span("cli.code.scip-full", None, "cli")) is True  # CLI roots are rare; keep

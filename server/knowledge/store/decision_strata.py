@@ -1,5 +1,6 @@
 """loom.decision_strata: a namespace's measurement tasks of mined decisions
-(`server.knowledge.app.decision_strata`, docs/features/memory/decision-strata.md).
+(`server.knowledge.app.decision_strata` draws them, `server.knowledge.app.decision_labels`
+labels them; docs/features/memory/decision-strata.md).
 
 Every statement of the table is here, and the three reads a draw takes its documents by:
 `document_candidates` over the live documents a list scans, `linked_addresses` over the
@@ -89,6 +90,23 @@ BLANK: Final = {
     "body": "",
     "state": "",
 }
+# The columns of an item row that every claim, label and adjudication row on it copies,
+# so a privacy removal of its address takes them with one keyed delete.
+ITEM_COLUMNS: Final = (
+    "task_id",
+    "item_id",
+    "item_kind",
+    "origin",
+    "item_namespace",
+    "source_uri",
+    "revision",
+    "source_name",
+    "set_id",
+    "per_item",
+    "memory_id",
+    "memory_key",
+    "expires_at",
+)
 _SCOPE: Final = "org = {org:String} AND namespace = {ns:String}"
 _TASK_ROWS: Final = f"SELECT {', '.join(COLUMNS)} FROM {TABLE} FINAL WHERE {_SCOPE} AND"
 # The open task first, then the newest drawn.
@@ -111,6 +129,47 @@ SELECT origin, item_namespace,
 FROM {TABLE} FINAL
 WHERE {_SCOPE} AND task_id = {{task:String}} AND row_kind = 'item'
 GROUP BY origin, item_namespace"""
+# The task's item rows, for a subquery.
+_TASK_ITEMS: Final = (
+    f"FROM {TABLE} FINAL WHERE {_SCOPE} AND task_id = {{task:String}} AND row_kind = 'item'"
+)
+# Every row of some sets (`%s`): their items, claims, labels and adjudications, each with
+# when it was written (a claim's seat is by its time). The rows are found by their items'
+# ids, read from the sets' item rows: `item_id` is in the sort key and `set_id` is not, so
+# the read skips the rest of the task's rows and their label bodies.
+_SET_ROWS: Final = (
+    f"SELECT {', '.join(COLUMNS)}, ts FROM {TABLE} FINAL WHERE {_SCOPE}"
+    " AND task_id = {task:String} AND row_kind IN ('item', 'claim', 'label', 'adjudication')"
+    f" AND item_id IN (SELECT item_id {_TASK_ITEMS} AND set_id IN %s)"
+)
+_SETS: Final = "{sets:Array(String)}"
+# The set of one item, by the item's row.
+_SET_OF_ITEM: Final = f"(SELECT set_id {_TASK_ITEMS} AND item_id = {{item:String}})"
+# A page of the sets of a kind in which a labeller's newest claim row holds the set, to
+# label or to adjudicate it, by set id.
+_HELD_BY: Final = f"""
+SELECT DISTINCT set_id
+FROM {TABLE} FINAL
+WHERE {_SCOPE} AND task_id = {{task:String}} AND row_kind = 'claim'
+  AND labeller = {{labeller:String}} AND state IN ('held', 'adjudicating')
+  AND item_kind = {{kind:String}} AND set_id > {{after:String}}
+ORDER BY set_id
+LIMIT {{limit:UInt32}}"""
+# A claim's scan of the task's items of a kind and their claims: each item with its state,
+# its address, set and decision, and its set's place in the labeller's own hash order of
+# the task's seed, each claim with its labeller, state and time.
+_CLAIM_SCAN: Final = f"""
+SELECT row_kind, labeller, state, ts, {", ".join(ITEM_COLUMNS)},
+       cityHash64({{seed:UInt64}}, set_id, {{labeller:String}}) AS h
+FROM {TABLE} FINAL
+WHERE {_SCOPE} AND task_id = {{task:String}} AND row_kind IN ('item', 'claim')
+  AND item_kind = {{kind:String}}"""
+# What each item's progress counts: its claims, labels and adjudications, by labeller.
+_MARKS: Final = f"""
+SELECT row_kind, item_id, set_id, origin, item_kind, labeller, state, ts
+FROM {TABLE} FINAL
+WHERE {_SCOPE} AND task_id = {{task:String}}
+  AND row_kind IN ('claim', 'label', 'adjudication')"""
 # The origin keys' values of a document, as `lineage.origin_of` reads them.
 _ORIGIN_VALUES: Final = ", ".join(f"JSONExtractString(metadata, '{k}') AS {k}" for k in ORIGIN_KEYS)
 _SOURCE_NAME: Final = "JSONExtractString(metadata, 'source_name')"
@@ -311,4 +370,87 @@ async def linked_addresses(
     names = await _names(org, [namespace], params)
     return await query_all_sliced(
         ch.get_client(), _LINKED.replace("/*names*/", names), params, "keys"
+    )
+
+
+async def set_rows(
+    org: str, namespace: str, task_id: str, set_ids: Sequence[str]
+) -> list[dict[str, Any]]:
+    """Every item, claim, label and adjudication row of the task's sets `set_ids`, each
+    with its `ts`. A claim decides what the caller may act on, right after a write of
+    their own or another labeller's, so it is a decision read with sequential
+    consistency."""
+    if not set_ids:
+        return []
+    with ch.own_write_reads(), ch.decision_reads():
+        return await ch.get_client().query_all(
+            _SET_ROWS % _SETS,
+            {"org": org, "ns": namespace, "task": task_id, "sets": sorted(set(set_ids))},
+            settings=dict(FINAL_SETTINGS),
+        )
+
+
+async def item_set_rows(
+    org: str, namespace: str, task_id: str, item_id: str
+) -> list[dict[str, Any]]:
+    """`set_rows` of the set holding item `item_id`; none for an item the task does not
+    hold."""
+    with ch.own_write_reads(), ch.decision_reads():
+        return await ch.get_client().query_all(
+            _SET_ROWS % _SET_OF_ITEM,
+            {"org": org, "ns": namespace, "task": task_id, "item": item_id},
+            settings=dict(FINAL_SETTINGS),
+        )
+
+
+async def held_by(
+    org: str, namespace: str, task_id: str, labeller: str, kind: str, *, after: str, limit: int
+) -> list[str]:
+    """The task's sets of `kind` in which `labeller` holds a claim: the first `limit` by
+    set id past `after`."""
+    with ch.own_write_reads(), ch.decision_reads():
+        rows = await ch.get_client().query_all(
+            _HELD_BY,
+            {
+                "org": org,
+                "ns": namespace,
+                "task": task_id,
+                "labeller": labeller,
+                "kind": kind,
+                "after": after,
+                "limit": limit,
+            },
+            settings=dict(FINAL_SETTINGS),
+        )
+    return [str(r["set_id"]) for r in rows]
+
+
+async def claim_scan(
+    org: str, namespace: str, task_id: str, *, kind: str, labeller: str, seed: int
+) -> list[dict[str, Any]]:
+    """The task's item and claim rows of `kind`: `row_kind`, `labeller`, `state`, `ts`,
+    the `ITEM_COLUMNS`, and `h`, the set's place in the hash order of `seed` and
+    `labeller`, so two labellers scan the sets in different orders. It reads the caller's
+    own claims right after they wrote them, so it is a decision read with sequential
+    consistency: a set they just claimed never reads as free to them."""
+    with ch.own_write_reads(), ch.decision_reads():
+        return await ch.get_client().query_all(
+            _CLAIM_SCAN,
+            {
+                "org": org,
+                "ns": namespace,
+                "task": task_id,
+                "kind": kind,
+                "labeller": labeller,
+                "seed": seed,
+            },
+            settings=dict(FINAL_SETTINGS),
+        )
+
+
+async def marks(org: str, namespace: str, task_id: str) -> list[dict[str, Any]]:
+    """The task's claim, label and adjudication rows without their bodies: `row_kind`,
+    `item_id`, `set_id`, `origin`, `item_kind`, `labeller`, `state` and `ts`."""
+    return await ch.get_client().query_all(
+        _MARKS, {"org": org, "ns": namespace, "task": task_id}, settings=dict(FINAL_SETTINGS)
     )

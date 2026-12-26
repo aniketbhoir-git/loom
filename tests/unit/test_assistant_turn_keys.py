@@ -44,6 +44,7 @@ from tests.unit.test_assistant_authorization import (
     ROUTE,
     _caller,
     _org_slot,
+    _row,
 )
 from tests.unit.test_assistant_authorization import client as client  # the fixture
 from tests.unit.test_assistant_authorization import world as world  # the fixture
@@ -280,7 +281,7 @@ def test_a_client_that_leaves_releases_the_key_without_a_marker(
 
     async def leave() -> None:
         ticket = await runtime.open_answer(_caller(), ORG, NS, turn_key=KEY)
-        held = routes._Held(ticket, routes._Row(_caller(), ORG, NS, "rid-1"), _org_slot(ORG), [])
+        held = routes._Held(ticket, _row(), _org_slot(ORG), [])
         chunks = runtime.stream(ticket, QUESTION, held.answer, progress=True)
         response = routes._AnswerStream(routes._streamed(chunks, held), held)
 

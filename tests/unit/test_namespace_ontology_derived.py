@@ -180,7 +180,7 @@ async def test_a_rule_is_no_memory_verb(table: Ontology, fleet: list[int]) -> No
     # Nor does a pending rule make a fact's verb pending.
     await _register(name="reaches", derived=PATH, status="pending")
     snap = await onto.load_snapshot("acme", "eng")
-    assert [e.name for e in snap.entries] == ["closes"]
+    assert snap.offerable.verbs == ("closes",)
     assert list(snap.relation_map.defs) == ["closes"]
     assert snap.relations.relations["affects"].derived == STORED
     assert snap.states_by_key == {}

@@ -63,11 +63,15 @@ class _FakeExtractor:
         self.sent: list[str] = []
         self._worker = entity_extractor
 
-        async def extract(value: str) -> list[str]:
+        async def extract(value: str) -> entity_extractor.Named:
             self.sent.append(value)
-            return [n for n in NAMES if re.search(rf"\b{n}\b", value, re.I)]
+            return entity_extractor.Named(
+                [n for n in NAMES if re.search(rf"\b{n}\b", value, re.I)], {}
+            )
 
-        async def extract_batch(values: list[str]) -> list[list[str] | None]:
+        async def extract_batch(
+            values: list[str], types: Any = ()
+        ) -> list[entity_extractor.Named | None]:
             return [await extract(v) for v in values]
 
         async def no_walk(*_args: Any) -> None:

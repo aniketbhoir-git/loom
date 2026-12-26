@@ -658,3 +658,30 @@ def test_memory_ask_names_the_class_of_each_mention_window_chunk(monkeypatch: An
         "chunk:s:3": "external",
     }
     assert [h.memory_key for h in hits if h._repeats_unattested_external] == ["chunk:s:3"]
+
+
+def test_the_chunk_identities_are_found_by_the_names_alone_before_the_merge(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the subquery that finds chunk identities without FINAL tests a removal:
+    a version it reads may not be the one the merge keeps, so it takes the namespace's
+    names alone, and the read under FINAL tests the whole condition."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+
+    async def hiding(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={t: ("r#1:public",) for t in targets or ()})
+
+    monkeypatch.setattr(label_scope, "_loader", hiding)
+    ch = _SQLCH()
+    asyncio.run(
+        memory_repo.find_chunks_by_identifier(org="o", namespace="n", identifiers=["k1"], ch=ch)
+    )
+    asyncio.run(
+        memory_repo.find_chunks_by_session_date(
+            org="o", namespace="n", start_date="2024-05-01", end_date="2024-05-03", ch=ch
+        )
+    )
+    for sql, _ in ch.calls:
+        merged, before = sql.split("SELECT DISTINCT", 1)
+        assert "hasAny(" in merged and "hasAny(" not in before, sql

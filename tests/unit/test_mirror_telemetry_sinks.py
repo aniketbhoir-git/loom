@@ -226,7 +226,7 @@ def test_langfuse_does_not_inspect_count_or_export_marked_spans(monkeypatch):
     inner, span_filter = Mock(), Mock()
     span_filter.keep.return_value = True
     monkeypatch.setattr(otel_langfuse.genai, "stamp_identity", Mock())
-    processor = otel_langfuse._langfuse_processor_class()(inner, span_filter)
+    processor = otel_langfuse._LangfuseSpanProcessor(inner, span_filter)
     span = object()
     with request_work.http_owner({}):
         mark()

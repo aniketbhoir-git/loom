@@ -523,10 +523,19 @@ _INSTEAD: dict[str, str] = {
         "their own credential",
         "the CLI's `loom call` with this operation, the answer's run id and the label",
     ),
+    "assistant.feedback.close": person_decision(
+        "on the dashboard's Review queue → Reports → Answers → Close, which a namespace admin uses",
+        "the CLI's `loom call` with this operation, the run id and the labeler",
+    ),
     "assistant.feedback.list": operator_read(
         "over HTTP or an SDK, where a namespace admin lists the labels people gave its "
         "assistant answers",
         "the CLI's `loom call` with this operation and the namespace",
+    ),
+    "knowledge.suites.decision_label": person_decision(
+        "over HTTP or an SDK, where a writer of the namespace claims sampled items of its "
+        "decision sample and labels them with their own credential",
+        "the CLI's `loom call` with this operation, the namespace and the action",
     ),
     "knowledge.suites.decision_sample": operator_read(
         "over HTTP or an SDK, where a namespace admin draws, reads and closes a decision "
@@ -669,6 +678,14 @@ _INSTEAD: dict[str, str] = {
         "on the dashboard's Guardrails page, where an org admin switches the org's model "
         "calls off or on",
         "the CLI's `loom call` with this operation",
+    ),
+    "content.screen_terms.set": person_decision(
+        "on the dashboard's Guardrails page, under Outbound screen terms",
+        "`loom guardrails screen-terms set --file` (the SDK CLI)",
+    ),
+    "content.screen_terms.list": operator_read(
+        "on the dashboard's Guardrails page, under Outbound screen terms",
+        "`loom guardrails screen-terms list` (the SDK CLI)",
     ),
     "admin.users": (
         f"{OPERATOR_READ}, on the dashboard's Users page, or the CLI's `loom call` with this "

@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel
 
 from server.memory.domain.prompt_fence import UNTRUSTED_ANY_CLASS_FIELDS, UNTRUSTED_TEXT_FIELDS
+from server.operations.base import mcp_hidden_names, nested_unmarked, without_properties
 from server.transport.arg_check import asks_namespace
 from server.transport.mcp_runs import CLAIM_RUN_OPS
 
@@ -343,42 +344,6 @@ _HIDDEN_OP_PROPS: dict[str, frozenset[str]] = {
 }
 
 
-def _marked_hidden(schema: dict[str, Any]) -> frozenset[str]:
-    """Top-level properties carrying `MCP_HIDDEN`."""
-    props = schema.get("properties")
-    if not isinstance(props, dict):
-        return frozenset()
-    return frozenset(k for k, v in props.items() if isinstance(v, dict) and v.get("x-mcp-hidden"))
-
-
-def _without(schema: dict[str, Any], hidden: frozenset[str]) -> dict[str, Any]:
-    """`schema` without the properties `hidden` names."""
-    out = dict(schema)
-    props = out.get("properties")
-    if isinstance(props, dict):
-        out["properties"] = {k: v for k, v in props.items() if k not in hidden}
-    req = out.get("required")
-    if isinstance(req, list):
-        out["required"] = [r for r in req if r not in hidden]
-    return out
-
-
-def _nested_unmarked(schema: dict[str, Any]) -> dict[str, Any]:
-    """`schema` with each nested model in `$defs` stripped of its fields marked
-    `MCP_HIDDEN`, as the top level is."""
-    defs = schema.get("$defs")
-    if not isinstance(defs, dict):
-        return schema
-    marked = {name: _marked_hidden(body) for name, body in defs.items() if isinstance(body, dict)}
-    if not any(marked.values()):
-        return schema
-    stripped = {
-        name: _without(body, marked[name]) if marked.get(name) else body
-        for name, body in defs.items()
-    }
-    return {**schema, "$defs": stripped}
-
-
 def _strip_blob_fields_from_knowledge(op_name: str, schema: Any) -> Any:
     """Hide the op's dashboard-only input fields (`_HIDDEN_OP_PROPS`) from
     its MCP schema.
@@ -392,12 +357,12 @@ def _strip_blob_fields_from_knowledge(op_name: str, schema: Any) -> Any:
     """
     if not isinstance(schema, dict):
         return schema
-    schema = _nested_unmarked(schema)
-    marked = _marked_hidden(schema)
+    schema = nested_unmarked(schema)
+    marked = mcp_hidden_names(schema)
     hidden = (_HIDDEN_OP_PROPS.get(op_name) or frozenset()) | marked
     if not hidden:
         return schema
-    return _without_unused_defs(_without(schema, hidden))
+    return _without_unused_defs(without_properties(schema, hidden))
 
 
 def _refs(node: Any) -> set[str]:

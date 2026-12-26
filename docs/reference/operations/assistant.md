@@ -30,6 +30,12 @@ Ask the Loom assistant one question about this namespace and get one cited answe
 | `charts` | `bool` | `True` | Charts in this answer: false offers no chart tool; true (the default) lets the answer declare charts over the rows of its own queries. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
+The options each MCP listing of this op leaves out; a call that sends one is served under that option's own rules ([toolsets](../mcp.md#toolsets)):
+
+| MCP toolset | Tool | Options not listed |
+| --- | --- | --- |
+| `all` | `loom_assistant_ask` | `audience`, `include_per_item`, `org` |
+
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
@@ -51,6 +57,23 @@ Ask the Loom assistant one question about this namespace and get one cited answe
 | `namespaces_read` | `list[str] \| None` | The namespaces this answer read, the home namespace first: exactly what its token holds. |
 | `namespaces_unread_count` | `int \| None` | The namespaces of the answer's set (those named, or the home namespace's default set) left out: unknown, unreadable, outside the audience or not delegable, counted together and never named. |
 | `live` | `bool \| None` | The `live` option this answer applied; null when the request left it unset. |
+| `screen_withheld` | `Literal['', 'block', 'unavailable']` | Why the outbound screen withheld the answer, for an audience wider than the asker: block (it holds what the org keeps out of shared conversations) or unavailable (the screen could not run); '' when it did not. |
+
+## `assistant.feedback.close`
+
+Close the labeler's label on the run when it waits as an answer report.
+
+`POST /v1/assistant.feedback.close` · not served over MCP · role `admin` · idempotent · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `run_id` | `str` | required | The answer's run id. |
+| `labeler` | `str` | required | The labeler of the label to close, as the list and the worklist name it. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `closed` | `bool` | False when that labeler's label on the run is not a waiting answer report: not a person's wrong, partly_correct or unsure with a note, or already closed. |
 
 ## `assistant.feedback.list`
 
@@ -63,12 +86,13 @@ One page of the namespace's labelled answers, newest first.
 | `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `since` | `datetime \| None` | `None` | Answers finished at or after this time; default 30 days before `until`, or answer_feedback_retention_days before it when `run_id` is set. |
+| `since` | `datetime \| None` | `None` | Answers finished at or after this time; default 30 days before `until`, or answer_feedback_retention_days before it when `run_id` or `open_only` is set. |
 | `until` | `datetime \| None` | `None` | Answers finished before this time; default now. |
 | `labels` | `list[Literal['correct', 'partly_correct', 'wrong', 'unsure']]` | *(computed)* | Effective labels to keep; empty keeps every labelled answer. |
 | `labeler_kind` | `Literal['person', 'automation', 'judge'] \| None` | `None` | Keep answers whose effective label is of this kind; default any. |
 | `run_id` | `str` | `''` | One answer's run; empty for every run. |
 | `include_notes` | `bool` | `False` | Return notes; a note shows only when you read every namespace the answer read, otherwise its label comes with note_withheld. |
+| `open_only` | `bool` | `False` | Only answers with a waiting answer report; `since` then defaults to the retention window. |
 | `limit` | `int` | `50` | Answers per page, at most 200. |
 | `cursor` | `str` | `''` | next_cursor of the previous page; empty for the first. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
@@ -83,7 +107,7 @@ One page of the namespace's labelled answers, newest first.
 
 Label an assistant answer's run: correct, partly_correct, wrong, unsure, or retracted, replacing your earlier label.
 
-`POST /v1/assistant.feedback.submit` · not served over MCP · role `viewer` · idempotent · contract 1 (stable)
+`POST /v1/assistant.feedback.submit` · not served over MCP · role `viewer` · idempotent, no replay · contract 1 (stable)
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -98,5 +122,7 @@ Label an assistant answer's run: correct, partly_correct, wrong, unsure, or retr
 | `label` | `Literal['correct', 'partly_correct', 'wrong', 'unsure', 'retracted']` | The label stored. |
 | `labeler_kind` | `Literal['person', 'automation']` | person or automation, from the credential. |
 | `recorded_at` | `datetime` | When the server stored the label. |
+| `drafts_opened` | `int` | Review drafts (knowledge reports on the items the answer cited) this submit filed or found, whatever their state, on the items still at their cited version in a namespace the labeler reads; 0 for any label but a person's wrong. |
+| `answer_report` | `bool` | True when the label waits for the home namespace's admins as an answer report. |
 
 <!-- prettier-ignore-end -->

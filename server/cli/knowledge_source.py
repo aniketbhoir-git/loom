@@ -100,6 +100,7 @@ from server.cli._client import (
     stored_without,
     typed_command,
     unapplied,
+    undeclared_hint,
 )
 from server.cli._paths import create_private
 from server.cli._transcript_exports import sanitize_display_title
@@ -1859,8 +1860,8 @@ def _call(
         refusal = detail if isinstance(detail, dict) else {}
         code = str(refusal.get("code") or "")
         lines = [f"{op} → {line}"] if refused is None else refused(args, f"{op} → {line}", refusal)
-        if code == "SESSION_PROTECTION_REQUIRED" and not declares():
-            lines.append(UNDECLARED_HINT)
+        if hint := undeclared_hint(code):
+            lines.append(hint)
         if status == 401 and not token:
             lines.append(not_signed_in(args))
         if lines:
@@ -2711,9 +2712,16 @@ def _retention_command(args: argparse.Namespace) -> str:
 
 def _profile_command(args: argparse.Namespace) -> str:
     """The update that sets the profile an add sent, from the same file, in the run's
-    namespace, org and server (`_again`)."""
-    flags = ["--name", args.name, "--profile-file", args.profile_file, "--apply"]
+    namespace, org and server (`_again`); a profile read from standard input is printed as
+    `<file>`, as `_replayed_flags` prints it."""
+    flags = ["--name", args.name, "--profile-file", _replayed_path(args.profile_file), "--apply"]
     return _again(args, "update", flags, notified=False)
+
+
+def _replayed_path(path: str) -> str:
+    """A file flag's value in a printed command: `<file>` for `-`, standard input, which a
+    replayed command would wait on with nothing to read."""
+    return "<file>" if path == "-" else path
 
 
 def _add_items(args: argparse.Namespace) -> dict[str, Any] | None:
@@ -3083,7 +3091,7 @@ def _replayed_flags(
     for meeting in args.meeting_id:
         flags += ["--meeting-id", meeting]
     if args.config is not None:
-        flags += option("--config", "<file>" if args.config == "-" else args.config)
+        flags += option("--config", _replayed_path(args.config))
     flags += [*_option_flags(args), *_private_flags(args)]
     flags += _credential_flags(args)
     for kind in args.include or []:
@@ -3097,9 +3105,7 @@ def _replayed_flags(
         flags += option("--rule-json", rule)
     flags += _rate_flags(args) + _tier_flags(args)
     if args.profile_file is not None:
-        flags += option(
-            "--profile-file", "<file>" if args.profile_file == "-" else args.profile_file
-        )
+        flags += option("--profile-file", _replayed_path(args.profile_file))
     days = out.get("backfill_days")
     return flags, [] if days is None else option("--backfill-days", str(days))
 
@@ -4214,7 +4220,7 @@ def _config_refusal(args: argparse.Namespace, detail: Mapping[str, Any]) -> list
     if args.mining is not None:
         flags.append("--mining" if args.mining else "--no-mining")
     flags += _option_flags(args)
-    flags += option("--config", "<file>" if args.config == "-" else args.config)
+    flags += option("--config", _replayed_path(args.config))
     command = _again(args, "update", flags, confirm=_PARTICIPANTS)
     return _notice_lines(str(detail.get("notice") or ""), _TELL_PARTICIPANTS, command)
 

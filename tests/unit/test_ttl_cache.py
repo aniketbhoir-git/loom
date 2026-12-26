@@ -424,6 +424,8 @@ UNTIMED_CACHES: dict[str, str] = {
     "code.registered": "none: the branches registered",
     "code.unknown_indexer_logged": "none: a registry row read as external, logged once",
     "code.unsandboxed_logged": "none: a skip logged once",
+    "content.directory": "none: the ids, shards and states of an org's namespaces",
+    "content.registry": "none: the shards and warehouses the deployment registers",
     "identity.autoregistered": "none: the namespaces registered",
     "identity.vocabulary_generations": "none: a generation count per namespace",
     "insights.incident_locks": "none: a lock per incident read",

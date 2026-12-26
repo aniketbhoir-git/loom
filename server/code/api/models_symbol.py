@@ -172,6 +172,12 @@ class CodeSymbolInput(_NamedNamespace, _WorkingTree, ReplyResume, PerItemInput, 
     )
     # Attach `recent_prs` (merged PRs over the definitions' paths) to the first definition.
     include_history: bool = True
+    include_relationships: bool = Field(
+        default=True,
+        description="Include citations, type hierarchy, registrations and fan-in by default, "
+        "keeping fan-in for filtering and sorting even when false.",
+        json_schema_extra=MCP_HIDDEN,
+    )
     # Attach `examples` (call sites that use the symbol) to the first definition.
     include_examples: bool = True
     test_examples_only: bool = Field(

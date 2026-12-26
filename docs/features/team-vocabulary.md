@@ -23,7 +23,7 @@ Each field left out (`null`) keeps the stored value, so a write that changes a t
 
 Write facts, not instructions: "Excludes test accounts (`is_test`)." tells a reader what a number means; "Always filter test accounts." is a rule, which belongs in the namespace's instructions.
 
-A description holds at most 4000 characters. A stored one longer than that, written before the bound, is accepted back unchanged, so retiring or restoring such a term never fails; only a new or changed description is held to the bound. The extraction prompt shows an entity type's first 160 characters.
+A description holds at most 4000 characters. A stored one longer than that, written before the bound, is accepted back unchanged, so retiring or restoring such a term never fails; only a new or changed description is held to the bound. The extraction prompt shows an entity type's first 160 characters, with its parent type and first 3 aliases; every alias of a type lets an input name it ([entity types](entity-graph.md#entity-types)).
 
 A term retired while it was never accepted (a pending term retired, never a seed relation) is served `rejected: true`. Restoring it brings it back as pending, so extraction does not read it unreviewed; any other retired term comes back accepted.
 
@@ -206,7 +206,7 @@ A register of a seed relation never changes whether it applies or whether memory
 
 `namespace.ontology_verbs` (viewer) lists the verbs the namespace's facts store, as stored (lemmatised, `manag_by`), that no relation of the vocabulary resolves and that at least two memories state, most memories first, with their fact and memory counts and `truncated` past `limit`. `stored_form_of` answers the stored form of up to 8 spellings without a read, so a caller can check that a name it registers covers a stored verb. A namespace holding no memories' facts answers `skipped: "not_memory"`.
 
-Each listed term carries `warnings`, each a `code` and a `text` with the fix: `relation_lemma_collision` when two of its spellings are stored as one verb another relation's spelling is stored as too, and `alias_ambiguous` when an entity type shares an alias with another. `section_warnings` holds `types_over_offer` when more entity types are accepted than extraction offers per input (`extraction`).
+Each listed term carries `warnings`, each a `code` and a `text` with the fix: `relation_lemma_collision` when two of its spellings are stored as one verb another relation's spelling is stored as too, and `alias_ambiguous` when an entity type shares an alias with another. `section_warnings` holds `types_over_offer` when more entity types are accepted than extraction offers per input (`extraction`, 20): an input is offered the types it names first, so its text says to retire the types the namespace doesn't need or to add aliases that inputs use. `namespace.validate` reports the same warning as its `types_over_offer` check, left out of a report scoped to `keys`.
 
 ## The `loom ontology` command
 

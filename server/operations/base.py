@@ -6,7 +6,8 @@ Adding an operation = creating one declaration; both transports auto-generate.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from enum import IntEnum
 from typing import TYPE_CHECKING, Any, Literal, get_args
@@ -69,6 +70,44 @@ MATURITIES: tuple[Maturity, ...] = get_args(Maturity)
 # for on every turn of every session); the op still ACCEPTS it, over MCP by
 # name and over HTTP / the SDKs, so a hidden field is unlisted, not removed.
 MCP_HIDDEN: JsonDict = {"x-mcp-hidden": True}
+
+
+def mcp_hidden_names(schema: Mapping[str, Any]) -> frozenset[str]:
+    """The top-level properties of a JSON schema marked `MCP_HIDDEN`."""
+    props = schema.get("properties")
+    if not isinstance(props, dict):
+        return frozenset()
+    return frozenset(k for k, v in props.items() if isinstance(v, dict) and v.get("x-mcp-hidden"))
+
+
+def without_properties(schema: dict[str, Any], names: AbstractSet[str]) -> dict[str, Any]:
+    """`schema` without the properties `names` names, in `properties` and `required`."""
+    out = dict(schema)
+    props = out.get("properties")
+    if isinstance(props, dict):
+        out["properties"] = {k: v for k, v in props.items() if k not in names}
+    req = out.get("required")
+    if isinstance(req, list):
+        out["required"] = [r for r in req if r not in names]
+    return out
+
+
+def nested_unmarked(schema: dict[str, Any]) -> dict[str, Any]:
+    """`schema` with each nested model in `$defs` stripped of its fields marked
+    `MCP_HIDDEN`, as the MCP listing strips the top level; the assistant's tool
+    descriptors read it too, so both offer one nested shape."""
+    defs = schema.get("$defs")
+    if not isinstance(defs, dict):
+        return schema
+    marked = {name: mcp_hidden_names(body) for name, body in defs.items() if isinstance(body, dict)}
+    if not any(marked.values()):
+        return schema
+    stripped = {
+        name: without_properties(body, marked[name]) if marked.get(name) else body
+        for name, body in defs.items()
+    }
+    return {**schema, "$defs": stripped}
+
 
 # An input field that carries an upstream credential: a password, token or secret. No op
 # whose input holds one is served over MCP (tests/unit/test_mcp_credential_ops_hidden.py),

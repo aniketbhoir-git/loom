@@ -20,6 +20,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "sdk_example",
     ),
+    "assistant.feedback.close": (
+        "sdk_method",
+        "dashboard",
+    ),
     "assistant.feedback.list": (
         "sdk_method",
         "dashboard",
@@ -381,6 +385,15 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "consolidations.list": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "content.screen": ("sdk_method",),
+    "content.screen_terms.list": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "content.screen_terms.set": (
         "sdk_method",
         "dashboard",
     ),
@@ -1160,6 +1173,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "knowledge.suites.add_draft": ("sdk_method",),
+    "knowledge.suites.decision_label": ("sdk_method",),
     "knowledge.suites.decision_sample": ("sdk_method",),
     "knowledge.suites.dismiss_drafts": (
         "sdk_method",
@@ -1652,6 +1666,11 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "mentor.guide": ("sdk_method",),
+    "namespace.apply_ontology": (
+        "sdk_method",
+        "sdk_example",
+        "dashboard",
+    ),
     "namespace.audit": (
         "sdk_method",
         "plugin_hook",
@@ -1742,6 +1761,11 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "namespace.ontology_verbs": (
         "sdk_method",
+        "dashboard",
+    ),
+    "namespace.plan_ontology": (
+        "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "namespace.register": (

@@ -669,6 +669,24 @@ async def test_a_runner_that_ignores_its_cancel_is_left_behind(engine: ScriptedE
     assert cancels == 2
 
 
+async def test_each_leg_is_in_flight_against_the_runs_deadline_under_its_callers_transport(
+    engine: ScriptedEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.observability import inflight, invocation
+
+    monkeypatch.setattr(inflight, "_entries", set())
+    engine.script("live:a", Answer(delay_s=0.3))
+    began = time.monotonic()
+    with invocation.bind({"transport": "mcp"}):
+        run = asyncio.create_task(broker.run([leg(registration("a"), engine)], began + 2, reach()))
+    await asyncio.sleep(0.1)
+    (entry,) = inflight._entries
+    assert (entry.kind, entry.transport) == ("live_leg", "mcp")
+    assert entry.budget_s is not None and 1.5 < entry.budget_s <= 2
+    [result] = await run
+    assert result.state == "searched" and inflight._entries == set()
+
+
 async def test_a_cancelled_run_cancels_its_legs_and_audits_each(
     engine: ScriptedEngine, rows: list[dict[str, Any]]
 ) -> None:
@@ -788,8 +806,13 @@ async def test_a_leg_runs_in_a_span_named_after_it_and_sends_its_traceparent(
         time.monotonic() + 2,
         reach(),
     )
-    spans = {s.name: s for s in exporter.get_finished_spans()}
+    finished = exporter.get_finished_spans()
+    # Each leg runs in a trace of its own, under its `live.leg` root.
+    leg_roots = {s.context.span_id: s for s in finished if s.name == "live.leg"}
+    spans = {s.name: s for s in finished if s.name != "live.leg"}
+    assert len(leg_roots) == 2
     assert set(spans) == {"live search docs", "live recent"}
+    assert {s.parent.span_id for s in spans.values()} == set(leg_roots)
     span = spans["live search docs"]
     context = span.get_span_context()
     assert engine.traceparents["live:docs"] == (

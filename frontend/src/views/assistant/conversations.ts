@@ -24,11 +24,14 @@ import {
 } from "../../lib/assistantStorage";
 import { isOwner, readIndex, storedSets } from "./storedIndex";
 import {
+  ANSWER_LABELS,
   amountOf,
   chartOf,
   coverageOf,
   droppedOf,
+  runOf,
   scopeOf,
+  type AnswerLabel,
   type AnswerScope,
   type Chart,
   type ChartDropped,
@@ -74,8 +77,8 @@ export interface Turn {
   steps?: Step[];
   /** The run held more calls than `steps` lists. */
   stepsCut?: boolean;
-  /** How the answer ran: its cost and time; absent until it ends, and from a server that
-   *  sends none. */
+  /** How the answer ran: its cost and time, and the run a label names and whether it takes
+   *  one; absent until it ends, and from a server that sends none. */
   completion?: Completion;
   /** How many namespaces of its set the answer did not read, never named; absent when it
    *  read them all, or from a server that sends no count. */
@@ -97,6 +100,9 @@ export interface Turn {
   /** The answer is done but Loom's check of its sources never finished (cut off after its
    *  text): it reads "Check didn't finish" until a label lands. */
   checkLost?: true;
+  /** The person's own label of the answer, so a reload shows the pressed thumb. The note
+   *  sent with it is never kept in the browser. */
+  feedback?: AnswerLabel;
   /** When the turn last changed (ms): two tabs' copies of one turn merge to the newer. */
   at: number;
 }
@@ -281,10 +287,12 @@ function keptCompletion(raw: unknown): Completion | undefined {
   const durationMs = amountOf(raw.durationMs);
   if (durationMs === null) return undefined;
   const { costStatus } = raw;
-  if (costStatus === "unknown") return raw.costUsd === null ? { costUsd: null, costStatus, durationMs } : undefined;
+  const run = runOf(raw.runId, raw.feedbackRecorded, raw.feedbackNoteChars);
+  if (costStatus === "unknown")
+    return raw.costUsd === null ? { costUsd: null, costStatus, durationMs, ...run } : undefined;
   const costUsd = amountOf(raw.costUsd);
   if ((costStatus === "reported" || costStatus === "estimated") && costUsd !== null)
-    return { costUsd, costStatus, durationMs };
+    return { costUsd, costStatus, durationMs, ...run };
   return undefined;
 }
 
@@ -310,6 +318,13 @@ function keptTurn(t: Turn): Turn {
   };
 }
 
+/** A stored turn without a label this build does not know, which no thumb could show. */
+function knownLabel(t: Turn): Turn {
+  if (t.feedback === undefined || ANSWER_LABELS.includes(t.feedback)) return t;
+  const { feedback: _unknown, ...rest } = t;
+  return rest;
+}
+
 /** The stored conversation `id`, when it is `owner`'s. */
 export function readConversation(
   id: string,
@@ -330,7 +345,7 @@ export function readConversation(
           t.state === "answering" && (answering === "stopped" || Date.now() - t.at > ANSWER_MAX_MS) ? cutOffTurn(t) : t,
         )
         .filter((t) => answering !== "omit" || t.state !== "answering")
-        .map((t) => storedCoverage(storedScope(t))),
+        .map((t) => knownLabel(storedCoverage(storedScope(t)))),
     };
   } catch {
     return null;

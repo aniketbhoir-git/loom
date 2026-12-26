@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 from server.core import request_tail, request_work, write_deadline
 from server.core.naming import SENTINEL, present
 from server.observability import audit
+from server.operations.content_writes import WRITES
 
 if TYPE_CHECKING:
     from server.core.idempotency import Scope
@@ -199,12 +200,19 @@ async def post_handler_rows(
     # replay of the call. An answer rebuilt from what an earlier send committed is not
     # stored: each resend rebuilds it, and so is answered and counted as a committed
     # replay. A call that kept a publication proof stores none: its answer is checked
-    # against the caller's access before each send, so its resend runs the handler.
+    # against the caller's access before each send, so its resend runs the handler. Nor
+    # does a read that served an item whose namespace could not be read: a replay would
+    # record what the answer keeps as the whole of what it served, so its resend runs the
+    # handler, which records the run as incomplete again. A write stores its answer
+    # anyway: running its resend would apply the write a second time, which costs more
+    # than a replay that records less than the call read (the call marked its own run
+    # incomplete).
     if (
         idem_scope is not None
         and idem_body_hash is not None
         and not request_work.replayed()
         and not request_tail.retains_publication()
+        and (op.name in WRITES or not request_work.served_unknown())
         and recorded is not None
         and checks is not None
     ):

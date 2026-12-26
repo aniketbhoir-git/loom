@@ -7,7 +7,7 @@ from typing import Any
 
 from server.code.api.models_search import CodeDeliveredRange
 from server.code.app.read import PreviewReader
-from server.code.app.search import delivery
+from server.code.app.search import delivery, preview_index
 from server.code.app.search.calibrate import _calibrate
 from server.code.app.search.fusion import _fuse
 from server.code.app.search.gather import _gather_legs
@@ -17,7 +17,7 @@ from server.code.app.search.rank import _rank_units
 from server.code.app.search.rerank import _cause_stage
 from server.code.app.search.routes import _route_before_legs
 from server.code.app.search.serve import _explain_score, _serve_page, _serve_unfused
-from server.code.app.search.state import CodeSearchResult, _model_name
+from server.code.app.search.state import CodeSearchResult, _model_name, _SearchState
 from server.code.app.search.vector import _resolve_vector_arm
 from server.code.app.search.window import _order_window
 from server.code.app.search_legs import resolve_deadline_ms
@@ -49,6 +49,19 @@ def _search_text(query: str, report: str, work: dict[str, int]) -> str:
 def _asks(text: str) -> tuple[bool, bool]:
     """Whether `text` asks for tests, and for documentation."""
     return asks_for_tests(text), asks_for_docs(text)
+
+
+def _uses_preview_index(st: _SearchState, bodies: str, vector_model: str) -> bool:
+    return (
+        settings.storage == "chdb"
+        and bodies == "preview"
+        and st.run_lexical
+        and not st.constrained
+        and st.result.budget is None
+        and not st.result.path_prefix
+        and not vector_model
+        and st.model == settings.embedding_model
+    )
 
 
 async def search(
@@ -138,6 +151,8 @@ async def search(
     if st is None:
         return result
     # ---- route 2: hybrid ----------------------------------------------------
+    if _uses_preview_index(st, bodies, vector_model):
+        repo = await preview_index.prepare(repo, org, ns, model)
     await _gather_legs(
         repo,
         org,
@@ -155,6 +170,7 @@ async def search(
         extra_terms=extra_terms,
         pr_leg_before=pr_leg_before,
         llm_legs=llm_legs,
+        location_mode=bodies if rerank_endpoint == "none" and not track_path else "",
     )
     fused, fusion_kind = _fuse(st)
     if not fused:
@@ -218,12 +234,8 @@ async def search(
                 delivered_ranges if delivered_ranges and delivery.eligible(asked, report) else None
             ),
         )
-        if (
-            bodies == "preview"
-            and sort_by == "score"
-            and not min_fan_in
-            and not (focus_paths or delivered_ranges or user_recent_dirs or exclude_unit_ids)
-        ):
+        plain = not (focus_paths or delivered_ranges or user_recent_dirs or exclude_unit_ids)
+        if bodies == "preview" and sort_by == "score" and not min_fan_in and plain:
             result.preview_terms = preview_terms(st, asked, report)
         section_tokens = await _serve_page(
             repo,

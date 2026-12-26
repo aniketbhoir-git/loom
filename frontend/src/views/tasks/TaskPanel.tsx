@@ -53,7 +53,7 @@ import { ListTime } from "../../components/ui/ListTime";
 import { KindTag, PanelSection as Section, PriorityBadge, StatusPill, copyTaskId } from "./TaskBits";
 import { QuestionPanel } from "./QuestionPanel";
 import { MenuTrigger } from "../../components/ui/Menu";
-import { keepOpenOnToasts } from "../../components/Toast";
+import { keepOpenOnToasts } from "../../components/ui/Modal";
 
 /**
  * The detail panel: what it is, what to do, then the document. Header — status, priority,

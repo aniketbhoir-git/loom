@@ -18,11 +18,13 @@ class _CH:
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> Any:
         self.statements.append(" ".join(sql.split()))
-        if "FROM loom.code_symbol_ids" in sql:
-            ids = set((params or {}).get("ids") or [])
-            return [r for r in self.side_rows if r["symbol_id"] in ids]
         assert "FROM loom.code_symbols FINAL" in sql
-        keys = {tuple(k) for k in (params or {})["keys"]}
+        ids = set((params or {}).get("ids") or [])
+        keys = {
+            (r["tier"], r["qualified_name"], r["symbol_id"])
+            for r in self.side_rows
+            if r["symbol_id"] in ids
+        }
         return [
             r for r in self.main_rows if (r["tier"], r["qualified_name"], r["symbol_id"]) in keys
         ]
@@ -52,18 +54,23 @@ async def test_keys_come_from_the_side_table_and_rows_by_full_key() -> None:
     ch = _CH(SIDE, MAIN)
     rows = await _repo(ch).symbols_by_ids("o", "n", ["s1", "s2", "missing"])
     assert {(r["tier"], r["symbol_id"]) for r in rows} == {("scip", "s1"), ("treesitter", "s2")}
-    main_reads = [s for s in ch.statements if "FROM loom.code_symbols FINAL" in s]
-    assert len(main_reads) == 1 and "(tier, qualified_name, symbol_id) IN" in main_reads[0]
-    assert not any("symbol_id IN" in s and "code_symbols FINAL" in s for s in ch.statements)
+    (sql,) = ch.statements
+    assert (
+        "(tier, qualified_name, symbol_id) IN ( SELECT tier, qualified_name, symbol_id FROM loom.code_symbol_ids"
+        in sql
+    )
+    assert sql.count("org = {org:String} AND namespace = {ns:String}") == 2
+    assert "symbol_id IN {ids:Array(String)}" in sql
+    assert "tombstoned_at IS NULL" in sql
 
 
 @pytest.mark.asyncio
-async def test_no_keys_means_no_main_read() -> None:
+async def test_empty_input_skips_the_query_and_missing_ids_return_no_rows() -> None:
     ch = _CH(SIDE, MAIN)
     repo = _repo(ch)
     assert await repo.symbols_by_ids("o", "n", ["nope"]) == []
-    assert not [s for s in ch.statements if "FROM loom.code_symbols FINAL" in s]
     assert await repo.symbols_by_ids("o", "n", []) == []
+    assert len(ch.statements) == 1
 
 
 @pytest.mark.asyncio
@@ -71,4 +78,4 @@ async def test_unranked_ids_preserve_both_tiers_in_the_same_reads() -> None:
     ch = _CH(SIDE, MAIN)
     rows = await _repo(ch).symbols_by_ids("o", "n", ["s1"], collapse=False)
     assert {row["tier"] for row in rows} == {"scip", "treesitter"}
-    assert len(ch.statements) == 2
+    assert len(ch.statements) == 1

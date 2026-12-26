@@ -772,7 +772,10 @@ def test_a_degraded_listing_refuses_a_code_ref_edit_and_says_why(
 
 
 def test_help_and_output_say_term_never_entry(capsys: pytest.CaptureFixture[str]) -> None:
-    for action in ("list", "show", "set", "stale", "confirm", "retire", "restore", "try"):
+    for action in (
+        *("list", "show", "set", "stale", "confirm", "retire", "restore", "try"),
+        *("apply", "applied", "accept"),
+    ):
         with pytest.raises(SystemExit):
             cli.main(["ontology", action, "--help"])
         text = capsys.readouterr().out
@@ -1851,6 +1854,27 @@ def test_hiding_an_own_term_names_its_retire(
         f"loom ontology {command}: customer is billing's own term; {verb} it with `loom "
         f"ontology {verb} customer --kind entity_type --org acme --namespace billing`\n",
     )
+
+
+def test_a_write_past_the_namespace_s_live_terms_names_the_limit_not_the_setting(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the server's text, which names the setting an operator raises, reaches
+    the person in place of the CLI's words, from a register or a seed relation's move."""
+    server = wired(RETIRED, HIDDEN_COPY)
+    text = (
+        "Not saved: billing holds 5,000 live terms, the limit (namespace_ontology_entries_max); "
+        "retire terms first, or ask an operator to raise the limit."
+    )
+    detail = {"code": "VALIDATION_FAILED", "message": text, "reason": "ontology_entries_max"}
+    server.refusal = (422, {"detail": {**detail, "count": 5000, "limit": 5000}})
+    said = (
+        "billing holds 5,000 live terms, the limit; retire terms first, or ask an operator to "
+        "raise the limit\n"
+    )
+    for argv in (["set", "invoice"], ["restore", "customers"], ["unhide", "caused_by"]):
+        code, out, err = _run(capsys, *argv, "--apply")
+        assert (code, out, err) == (1, "", f"loom ontology {argv[0]}: {said}"), argv
     # follow has no command of its own term to name: the server's text stands
     text = "Not changed: customer is billing's own term; it follows nothing."
     server.refusal = (

@@ -74,7 +74,7 @@ change between releases, and ops MCP does not serve with ‡.
    them). In TypeScript, pass `runId` in the scope argument of writes,
    working-memory calls and `contextPack`, never of `recall` or `ask`; over
    MCP, the connection's own run labels reads.
-3. **Search once per question.** `search.query`† (`loom_search` over MCP)
+3. **Search once per question.** `search.query` (`loom_search` over MCP)
    covers memory, profile, knowledge and conversations in one call;
    `memory.ask` returns a cited answer. Do not search before writing a fact
    the user just told you.
@@ -154,7 +154,7 @@ cover the loop:
 - **Every author: send `agent: "*"` on `memory.search`‡, `memory.ask`,
   `memory.list` and `memory.update`.** A raw `agent.call` stamps your own
   `agent`, which narrows them to rows you wrote. On `memory.ask`, `"*"`
-  also serves every bot's promoted rules, not only yours. `search.query`†
+  also serves every bot's promoted rules, not only yours. `search.query`
   already reads every author: keep your own `agent` there, which picks the
   bot rules it serves you. Never on `memory.get` or `memory.delete`:
   there your stamped `agent` and `user_id` already fall back to the same
@@ -172,7 +172,7 @@ cover the loop:
   narrowed to one user, which refuses `user_id: "*"` but takes
   `session_id: "*"` for that user's rows across sessions).
 - **Narrow only on purpose.** A `user_id`, `session_id` or `run_id` on a
-  read narrows it to those rows. `search.query`† has none of them; to read
+  read narrows it to those rows. `search.query` has none of them; to read
   one user's rows, use `memory.ask` with `user_id`.
 - **`session_id` on `context.pack` picks a session.** Send it when you
   resume one: the pack then loads that session's working-memory blocks,
@@ -186,7 +186,7 @@ scope argument, not the body.
 A token minted with an `own_user` read scope refuses a read without
 `user_id` (400 `IDENTITY_INCOMPLETE`) rather than widening it, unless it is
 pinned to one user (as an end user's token is), which reads that user's
-rows. `search.query`† has no `user_id`, so under an unpinned `own_user`
+rows. `search.query` has no `user_id`, so under an unpinned `own_user`
 token it always answers 400; use `memory.ask` or `memory.search`‡ with
 `user_id` there. Such a token, and an end user's, reaches only ops that keep their
 answer inside that user: any other op answers 403 `AUTH_INSUFFICIENT`

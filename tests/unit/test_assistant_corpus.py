@@ -159,7 +159,8 @@ class Replay:
         self.offered.append(descriptors)
         self.system.append(messages[0]["content"] if messages[0]["role"] == "system" else "")
         self.sent.append(list(messages))
-        turn.sent = turn.usage_complete = True
+        turn.mark_sent()
+        turn.usage_complete = True
         turn.usage = Usage(100, 10)
         step = len(self.offered) - 1
         if step < len(self.calls):

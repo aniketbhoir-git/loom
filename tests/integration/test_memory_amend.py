@@ -449,8 +449,8 @@ async def test_actor_and_source_class_set(
 
 
 async def test_amend_is_audited(client, me, ch_client) -> None:
-    """Fails when the call leaves other than one audit row, or the row lacks a version
-    or the hash, or holds the corrected text."""
+    """Fails when the call leaves other than one audit row, or the row lacks a version, or
+    holds the corrected text or its hash."""
     await _set(client, me, "oncall", valid_at=_ago(30))
     out = await _amend(client, me, "oncall", B, 20, 10, reason="roster fix")
 
@@ -466,9 +466,9 @@ async def test_amend_is_audited(client, me, ch_client) -> None:
         return await asyncio.to_thread(audit)
 
     rows = await eventually(audited, description="the amend's audit row")
-    assert len(rows) == 1 and B not in rows[0]
+    assert len(rows) == 1 and B not in rows[0] and out["content_sha256"] not in rows[0]
     subject = json.loads(rows[0])
-    for field in ("correction_version", "head_version", "content_sha256", "memory_id"):
+    for field in ("correction_version", "head_version", "memory_id"):
         assert subject[field] == out[field], field
     assert (subject["reason"], subject["amended"], subject["source_class"]) == (
         "roster fix",

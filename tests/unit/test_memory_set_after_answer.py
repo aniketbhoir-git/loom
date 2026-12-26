@@ -1102,7 +1102,7 @@ async def test_a_late_refinement_retires_its_peers_while_the_row_holds_the_conte
         refined_peers=[_peer()],
         expected_sha256=sha256_value({"limit": 5.0}),
         record_into={},
-        by_decision=True,
+        decided=[_PEER_ID],
         ch=object(),
     )
     assert retired == ([_PEER_ID] if retires else [])

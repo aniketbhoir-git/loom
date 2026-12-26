@@ -182,8 +182,9 @@ async def test_the_put_keeps_every_link_the_registry_takes(
     keywords = [AttributeDef(f"k{n:02}", "keyword") for n in range(RELATION_ATTRIBUTES_CEILING - 1)]
     wide = RelationDef("cites_widely", attributes=(*keywords, AttributeDef("origin", "address")))
     registry = relations.index([wide])
+    spelled = relations.spelled_by(registry.relations.values())
     assert (
-        relations.check_definition(wide, registry, attributes_max=RELATION_ATTRIBUTES_CEILING)
+        relations.check_definition(wide, spelled, attributes_max=RELATION_ATTRIBUTES_CEILING)
         is None
     )
 
@@ -372,9 +373,9 @@ async def test_inspect_answers_an_assigned_sources_profile_with_no_re_derivation
     monkeypatch.setattr(source_profile, "read", read)
     monkeypatch.setattr(item_derive, "shown_derivation", shown)
     out = KnowledgeSourceInspectOutput(name="helper", kind="mcp", namespace=NS)
-    await source_ops._fill_profile(ASSIGNED, out, counts=True)
+    await source_ops._fill_inspected_profile(ASSIGNED, out, counts=True)
     assert out.profile is not None and [r.id for r in out.profile.facets] == ["priority"]
     assert (out.profile_version, out.derivation, asked) == (3, None, [])
     none = KnowledgeSourceInspectOutput(name="helper", kind="mcp", namespace=NS)
-    await source_ops._fill_profile(REGISTERED, none)
+    await source_ops._fill_inspected_profile(REGISTERED, none, counts=False)
     assert (none.profile, none.profile_version) == (None, None)

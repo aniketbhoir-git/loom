@@ -21,7 +21,8 @@ LIVE_LEDGER_DAYS = LEDGER_TTL_DAYS - 1
 # near the end an older checkpoint can outlive the terminal row and read as the saga's state.
 # A session saga ends within about 25 minutes (the recovery worker's 5 attempts 300 s apart),
 # so a reader takes a session row for 6 days only and never acts on such a straggler.
-SESSION_ROW_LIVE = "requested_at > now() - INTERVAL 6 DAY"
+SESSION_ROW_LIVE_DAYS = 6  # not a setting: the table's TTL fixes it
+SESSION_ROW_LIVE = f"requested_at > now() - INTERVAL {SESSION_ROW_LIVE_DAYS} DAY"
 # Every row but a session row past those 6 days.
 LIVE_SESSION_ROWS = f"(scope_type != 'session' OR {SESSION_ROW_LIVE})"
 

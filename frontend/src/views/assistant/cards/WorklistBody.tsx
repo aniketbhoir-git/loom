@@ -10,6 +10,7 @@ import {
   type WorklistKind,
   type WorklistNotListed,
 } from "../../../api";
+import { answerLabelWords } from "../../../api/answerFeedback";
 import { reviewQuery as reviewDraftQuery } from "../../../api/documentDrafts";
 import { listTasks } from "../../../api/tasks";
 import { AgentBadge, NameBadge } from "../../../components/AgentBadge";
@@ -325,6 +326,19 @@ const KINDS: Record<string, KindSpec> = {
     // The Reports tab's words for a report's kind and state.
     labelWords: reportKindLabel,
     stateWords: reportStateLabel,
+  },
+  answer_report: {
+    label: "Answer reports",
+    // The Reports tab's Answers view at the answer, where an admin reads the note and
+    // closes the report. Its key is the answer's run id.
+    link: (e) => ({
+      view: "admin:review_queue",
+      query: { tab: "reports", reports_view: "answers", answer_run: e.target_key },
+      // The name holds the link's visible text, the label in words.
+      name: `Open the ${answerLabelWords(e.label).toLowerCase()} label on this answer in the Review queue`,
+    }),
+    labelWords: answerLabelWords,
+    stateWords: () => "Waiting for an admin",
   },
   review: {
     label: "Reviews",

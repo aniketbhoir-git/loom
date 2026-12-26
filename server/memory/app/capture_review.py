@@ -198,10 +198,11 @@ async def peer_heads(
     per link only while a row read is retired, at most `HOPS`. No row naming a peer
     issues no statement.
 
-    None is left out by the request's label scope (`heads_by_ids_for_write`): an accept
-    supersedes and flags the peers it holds by id and lands `conflicted` beside a live one
-    whoever decides, and the listing counts each of them, naming only those its caller
-    may read."""
+    The request's label scope leaves no row out (`heads_by_ids_for_write`): an accept
+    flags the peers it holds by id and lands `conflicted` beside a live one whoever
+    decides, and supersedes them, reading the standing of each the decider may not read
+    (`proposals._retire_replaced`); the listing counts each of them, naming only those its
+    caller may read."""
     import server.memory.store as memory_repo
 
     want = {str(p) for r in rows for p in (row_field(r, "conflict_with") or []) if p}

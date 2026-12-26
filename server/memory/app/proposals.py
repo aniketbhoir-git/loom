@@ -40,9 +40,9 @@ from typing import Any, Literal
 
 from fastapi import HTTPException
 
-from server.core import pg, pg_registry
+from server.core import label_scope, pg, pg_registry
 from server.core.ch import sequential_reads
-from server.core.errors import ChecksRequiredError, ValidationError
+from server.core.errors import ChecksRequiredError, ValidationError, error_kind
 from server.core.hashing import hash_text, sha256_value
 from server.core.registry_snapshots import NamedEntries
 from server.core.repo_base import query_all_sliced
@@ -1060,9 +1060,15 @@ async def _retire_replaced(org: str, namespace: str, kept: list[tuple[Any, list[
     """A capture kept where the namespace is the decider's own replaces its writer's live
     rows under the same base key (`kept`: each kept row and those rows, `split_peers`'
     `gone`): each is superseded behind it, never deleted, so `memory.restore` brings it
-    back. It is the writer's decision on rows it was shown, so their standing is not read
-    (`apply_refines(by_decision=True)`); a pin, a lock or a definition still refuses,
-    which is why `split_peers` flags those instead. `kept` holds only rows that landed.
+    back. A row the decider's label scope admits is the decider's to replace, so its
+    standing is not read (`apply_refines(decided=...)`), whether or not the listing named
+    it: one outside the read scope of a token narrowed below the namespace, or past the
+    `REPLACES_SHOWN` rows a listing names (`proposals_ops._name_replaced`), is admitted all
+    the same. A row the label scope hides is retired only when its standing does not
+    outrank the kept row, and otherwise stays live and goes to review. When the label
+    scope cannot be read, every row is judged so, and the answer's `degraded` says so. A
+    pin, a lock or a definition still refuses, which is why `split_peers` flags those
+    instead. `kept` holds only rows that landed.
 
     In key order. Two siblings of one old row kept in one call: the later replaces the
     earlier, which already replaced the old row, so one stays served."""
@@ -1070,6 +1076,15 @@ async def _retire_replaced(org: str, namespace: str, kept: list[tuple[Any, list[
     from server.memory.app.conflicts import apply_refines
     from server.memory.domain.conflicts import conflict_peer
 
+    if not kept:
+        return
+    label: label_scope.LabelScope | None
+    try:
+        label = await label_scope.scope(org, [namespace])
+    except Exception as e:  # noqa: BLE001 — the keep landed; standing judges every replaced row
+        log.warning("proposals: label scope unread for %s/%s: %s", org, namespace, e)
+        degradations.partial("memory", "label_scope_unread", error_kind(e))
+        label = None
     # A replaced row's id -> the row this call last kept over it.
     holder: dict[str, Any] = {}
     for row, gone in sorted(kept, key=lambda k: str(k[0].memory_key)):
@@ -1078,6 +1093,9 @@ async def _retire_replaced(org: str, namespace: str, kept: list[tuple[Any, list[
         # `apply_refines` reads it again, by then the kept version.
         replaced = {str(p.memory_id): p for p in (holder.get(str(g.memory_id), g) for g in gone)}
         holder.update({str(g.memory_id): row for g in gone})
+        admitted = [
+            i for i, p in replaced.items() if label is not None and label_scope.admits(p, label)
+        ]
         try:
             # `apply_refines` first reads the kept row, which must not answer the proposal.
             with sequential_reads():
@@ -1089,7 +1107,7 @@ async def _retire_replaced(org: str, namespace: str, kept: list[tuple[Any, list[
                     refined_peers=[conflict_peer(p) for p in replaced.values()],
                     expected_sha256=str(row.content_sha256 or ""),
                     reason=KEPT_IN_REVIEW,
-                    by_decision=True,
+                    decided=admitted,
                 )
         except Exception as e:  # noqa: BLE001 — the keep already landed; the old row stays live
             log.warning("proposals: replaced rows not retired for %s: %s", row.memory_key, e)

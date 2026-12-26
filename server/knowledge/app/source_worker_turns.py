@@ -2903,11 +2903,11 @@ async def screen_policy(turn: Turn) -> screening.ScreenPolicy:
 
 
 async def kept_by_controls(
-    turn: Turn, date: str, *, holds_copy: Callable[[], Awaitable[bool]]
+    turn: Turn, date: str, *, copy_held: Callable[[], Awaitable[bool]]
 ) -> bool:
     """Whether the source's retention or first-run window keeps out an upload whose stored
     source date is `date` ('' for none): its item time is past retention, or before the
-    window with no copy stored (`holds_copy` answers false). `holds_copy` is awaited only
+    window with no copy stored (`copy_held` answers false). `copy_held` is awaited only
     for an upload before the window and within retention, so a put inside the window
     reads no copy here. An upload with no item time, or one of a source that takes no
     retention (a mirrored one, whatever controls row it kept from before an access
@@ -2922,7 +2922,7 @@ async def kept_by_controls(
     if controls.past_retention(at, now):
         return True
     anchor = window_anchor(turn.src.created_at, now)
-    return controls.before_window(at, anchor) and not await holds_copy()
+    return controls.before_window(at, anchor) and not await copy_held()
 
 
 def turn_profiles(turn: Turn) -> source_profile.ProfileMemo:
@@ -3359,7 +3359,7 @@ async def _store_upload(
         or await kept_by_controls(
             turn,
             upload.date,
-            holds_copy=functools.partial(holds_copy, src, home, uri, input.moved_from),
+            copy_held=functools.partial(holds_copy, src, home, uri, input.moved_from),
         )
         or (kept := await keep_out(turn, address, uri, upload.title, text)).held
     ):

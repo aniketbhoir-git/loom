@@ -26,6 +26,7 @@ export type {
   AssistantTurn,
   AssistantUsage,
   ChartDropped,
+  CitationDecision,
 } from "./assistant.js";
 export type { Postable } from "./audience.js";
 export {

@@ -208,6 +208,9 @@ class _Tracker:
     async def reads_loom(self) -> bool:
         return False
 
+    async def admitted_on_loom(self) -> bool:
+        return await self.reads_loom()
+
     async def similar_item(self, org: str, ns: str, number: int) -> dict[str, Any]:
         return {"kind": "pr", "number": number, "title": f"crash in {ns}", "body": "the trace"}
 

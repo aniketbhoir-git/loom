@@ -181,7 +181,11 @@ async def test_an_unknown_looping_too_deep_or_pending_parent_type_is_refused(
     )
     await _type("draft", status="pending")
     pending = await _refused(name="ticket", parent_type="draft")
-    assert pending.extra == {"reason": "parent_type_pending", "field": "parent_type"}
+    assert pending.extra == {
+        "reason": "parent_type_pending",
+        "field": "parent_type",
+        "parent": "draft",
+    }
     assert pending.message == (
         "Not registered: ticket's parent type draft is pending; accept draft first."
     )

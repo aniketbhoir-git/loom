@@ -75,13 +75,14 @@ async def test_findings_cite_the_revision_memory_get_serves(
         assert [(e["agent"], e["content_sha256"]) for e in stale["evidence"]] == [
             ("t", upd["content_sha256"])
         ]
-        # the org indexes no repository: `event_stale` does not apply, nor does the
-        # vocabulary check to a report scoped to keys, and each is named without making the
+        # the org indexes no repository: `event_stale` does not apply, nor do the
+        # vocabulary checks to a report scoped to keys, and each is named without making the
         # report incomplete
         assert rep["coverage"]["rules_skipped"] == [] and rep["coverage"]["complete"]
         assert rep["skipped"] == [
             "event_stale: repo_not_indexed",
             "ontology_warnings: keys_scoped",
+            "types_over_offer: keys_scoped",
         ]
 
 

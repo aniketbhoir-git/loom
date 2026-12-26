@@ -1695,17 +1695,19 @@ def _not_searched(
 def _type_check_lines(memory: dict[str, Any], arguments: dict[str, Any]) -> list[str]:
     """The lines of the memory section's `type_check`, so a short typed answer never reads
     as complete: each namespace checked on its ranked results, each not searched, and the
-    hits left out unchecked."""
+    hits left out unchecked. A call that sent no type, such as a page call, reads the
+    lines without it."""
     checked = memory.get("type_check")
     if not checked:
         return []
     asked = arguments.get("entity_type")
+    typed = f"entity_type {asked}" if asked else "The search's entity_type"
     lines = [
-        f"entity_type {asked} checked on ranked results alone in {ns}, so fewer results may show."
+        f"{typed} checked on ranked results alone in {ns}, so fewer results may show."
         for ns in checked.get("ranked_only") or ()
     ]
     lines += [
-        f"entity_type {asked} is not an accepted entity type in {ns}; {ns} not searched."
+        f"{typed} is not an accepted entity type in {ns}; {ns} not searched."
         for ns in checked.get("skipped") or ()
     ]
     if checked.get("partial"):

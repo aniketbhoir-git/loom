@@ -27,7 +27,7 @@ from server.core.naming import shadow_of
 from server.knowledge.app import suite_checks
 from server.knowledge.domain.suite_pins import Current
 from server.memory import store
-from server.memory.app import suite_holds
+from server.memory.app import suite_holds, update
 from server.memory.domain import suite_gate as gate
 from server.memory.domain.admission import admit, other_names
 from server.memory.domain.labels import Pair
@@ -629,7 +629,16 @@ _VERIFIED = {
 @pytest.mark.parametrize("held", ["ns", shadow_of("ns")])
 @pytest.mark.parametrize("proposal", [None, "live", "deleted"])
 @pytest.mark.parametrize(
-    "columns", [{}, {"user_id": ""}, _PROPOSED, _VERIFIED, {**_PROPOSED, **_VERIFIED}]
+    "columns",
+    [
+        {},
+        {"agent": ""},
+        {"user_id": ""},
+        _PROPOSED,
+        _VERIFIED,
+        _VERIFIED | {"agent": ""},
+        {**_PROPOSED, **_VERIFIED},
+    ],
 )
 async def test_a_hidden_versions_text_is_refused_as_its_commit_refuses_another_text(
     monkeypatch: pytest.MonkeyPatch,
@@ -647,8 +656,8 @@ async def test_a_hidden_versions_text_is_refused_as_its_commit_refuses_another_t
     if proposal:
         gone = None if proposal == "live" else datetime(2026, 1, 1)
         name = "ns" if held != "ns" else shadow_of("ns")
-        other = {"user_id": hidden.user_id, "tombstoned_at": gone, **_PROPOSED}
-        heads.append(_row(namespace=name, value="Later.", **other))
+        other = {"agent": hidden.agent, "user_id": hidden.user_id, "tombstoned_at": gone}
+        heads.append(_row(namespace=name, value="Later.", **other, **_PROPOSED))
     row = {"namespace": written, "status": "active", "requires_review": False}
     row |= {"verified_by": "", "verified_at": None, "verified_sha256": ""}
     repeats, another = (_next(hidden, value=v, **row) for v in (_NEW, _OLD))
@@ -667,14 +676,16 @@ async def test_a_hidden_versions_text_is_refused_as_its_commit_refuses_another_t
     monkeypatch.setattr(gate_read, "_reader", reader)
     monkeypatch.setattr(review_gate, "rules_for", rules_for)
     monkeypatch.setattr(early_admission, "memory_rows_by_identity_keys", read)
+    suite = _answer(another)
+    asked = [identity_key(another), *other_names([another], RULE_OFF, protection, suite)]
     with pytest.raises(LoomServerError) as commit:
         admit(
             [another],
-            _heads(*heads),
+            {k: h for k, h in _heads(*heads).items() if k in asked},
             writer=review_gate.writer(),
             rules=RULE_OFF,
             protection=protection,
-            suite=_answer(another),
+            suite=suite,
         )
     live = tuple(h for h in heads if h.tombstoned_at is None)
     with pytest.raises(LoomServerError) as early:
@@ -683,6 +694,44 @@ async def test_a_hidden_versions_text_is_refused_as_its_commit_refuses_another_t
     assert early.value.message.replace(sha256_value(_NEW), "") == commit.value.message.replace(
         sha256_value(_OLD), ""
     )
+
+
+@pytest.mark.suite_gate
+async def test_a_revision_to_a_hidden_versions_text_is_refused_as_any_other(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an update of a labelled row to the text its target holds, which the caller is
+    not served, passes where another text is held; or when an update that changes no text, or
+    of a row of the target, reads the key's other version."""
+    hidden = _row(value=_NEW)
+    labelled = _row(namespace=shadow_of("ns"), value=_OLD)
+    read: list[str] = []
+
+    async def key_pair(identity: Any, memory_key: str, **_: Any) -> Pair[MemoryRow]:
+        read.append(memory_key)
+        return Pair(labelled, (hidden,), (labelled, hidden))
+
+    async def reader(org: str, namespace: str, pairs: Any, _ch: Any) -> SuiteAnswer:
+        return _answer(_next(labelled, value=_NEW))
+
+    async def rules_for(*_a: Any, **_k: Any) -> review_gate.CommitRules:
+        return review_gate.CommitRules(RULE_OFF, frozenset())
+
+    async def heads(*_a: Any, **_k: Any) -> dict[Any, Any]:
+        return _heads(labelled, hidden)
+
+    monkeypatch.setattr(update.labels, "key_pair", key_pair)
+    monkeypatch.setattr(gate_read, "_reader", reader)
+    monkeypatch.setattr(review_gate, "rules_for", rules_for)
+    monkeypatch.setattr(early_admission, "memory_rows_by_identity_keys", heads)
+    for existing, value in ((labelled, _OLD), (hidden, _OLD)):
+        await update.refuse_hidden_text(existing, _next(existing, value=value), ch=None)
+    assert read == []
+    unserved = labelled.model_copy(update={"value": _NEW, "status": "duplicate"})
+    for existing in (labelled, unserved):
+        with pytest.raises(ChecksRequiredError):
+            again = _next(existing, value=_NEW, status="active")
+            await update.refuse_hidden_text(existing, again, ch=None)
 
 
 async def test_the_store_reads_once_a_namespace_and_never_for_a_batch_that_serves_nothing(

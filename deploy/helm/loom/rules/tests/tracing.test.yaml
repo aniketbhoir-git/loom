@@ -1,0 +1,78 @@
+# promtool tests for rules/tracing.rules.yaml, run by `make check-alerts` against the
+# rendered rules (scripts/gates/alerts_promtool.py). Every series carries the job a
+# release named loom in namespace loom exports under, and every attribute its
+# instrument records. The window's first sample is 0, so increase() reads exactly 1: the
+# count Health shows.
+rule_files:
+  - alerts.rules.yaml
+evaluation_interval: 1m
+tests:
+  - name: one orphan root, held for 15 minutes, fires with its count
+    interval: 1m
+    input_series:
+      - series: loom_trace_orphan_roots_total{job="loom/loom.loom",instance="web-1",scope="loom.genai"}
+        values: 0x100 1x100
+    alert_rule_test:
+      - eval_time: 115m
+        alertname: LoomTraceOrphans
+        exp_alerts: []
+      - eval_time: 116m
+        alertname: LoomTraceOrphans
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              instance: web-1
+            exp_annotations:
+              summary: web-1 exported 1 orphan trace roots in the last hour
+              description: Spans that no request, worker pass or registered origin opened, counted per process. A server process shows the same count as trace_orphans on its /v1/health; a workers child process answers none, so its count shows in its loom.health.problems series. In the backend the configured trace exporter sends to, each one carries loom.trace.orphan = true.
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomtraceorphans
+  - name: no orphan root, and one that ages out of the hour
+    interval: 1m
+    input_series:
+      - series: loom_trace_orphan_roots_total{job="loom/loom.loom",instance="web-1",scope="loom.genai"}
+        values: 0x200
+      - series: loom_trace_orphan_roots_total{job="loom/loom.loom",instance="web-2",scope="other"}
+        values: 0x10 1x200
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: LoomTraceOrphans
+        exp_alerts: []
+  # The answer's ratio grows by 0.1 a minute (a TTL of 600 s): it reaches 2.0 at 20m, so
+  # the rule fires at 30m, ten minutes after twice the time-to-live, when it reads 3.0.
+  - name: an answer at twice its time-to-live fires ten minutes later
+    interval: 1m
+    input_series:
+      - series: loom_inflight_oldest_budget_ratio{job="loom/loom.loom",instance="web-1",kind="answer",loom_transport="http"}
+        values: 0+0.1x40
+      - series: loom_inflight_oldest_budget_ratio{job="loom/loom.loom",instance="web-1",kind="request",loom_transport="http"}
+        values: 0x40
+    alert_rule_test:
+      - eval_time: 29m
+        alertname: LoomStuckWork
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: LoomStuckWork
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              kind: answer
+            exp_annotations:
+              summary: The oldest answer in flight has run 3.0 times its budget
+              description: loom_inflight_oldest_budget_ratio{kind="answer"} by instance names the process. When the work reached twice its budget, that process logged one warning "work in flight at N times its budget" naming the kind, the operation and the request id; the ledger row the work writes when it ends names it too.
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomstuckwork
+  - name: work that ends within ten minutes at twice its budget, and work under it
+    interval: 1m
+    input_series:
+      - series: loom_inflight_oldest_budget_ratio{job="loom/loom.loom",instance="web-1",kind="answer",loom_transport="mcp"}
+        values: 0+0.1x20 2.1x8 0x20
+      - series: loom_inflight_oldest_budget_ratio{job="loom/loom.loom",instance="web-2",kind="request",loom_transport="http"}
+        values: 1.9x60
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: LoomStuckWork
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: LoomStuckWork
+        exp_alerts: []

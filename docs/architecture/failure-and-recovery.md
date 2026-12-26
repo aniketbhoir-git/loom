@@ -1798,14 +1798,14 @@ is needed. On content shards the census also lists each table the content-shard 
 creates, each worker of `server/workers/registry.py` whose module is a content module or
 imports one, and each lease kind in the `LEASE_KINDS` tuple of a content module, of a module
 of its package that a content module imports, at any depth (where a lease helper sits), or
-of a content worker's module. A content module imports the content directory, or a content
-module of its own package under `server/` (such as `server/knowledge/`), at any depth: a
-worker sits a few imports above the store module that reads a shard. A module that imports
-`server/core/leases.py` must assign `LEASE_KINDS` only when it imports the directory, is a
-module of its package that a module importing the directory imports or is a content worker's
-module. Each such table, worker and lease kind needs a content case that covers it or a row;
-a row may name the change whose case will cover it, and only a case of that change replaces
-it.
+of a content worker's module. A content module imports the content directory, the shard
+reader (`server/core/content_placement.py`) or a content module of its own package under
+`server/` (such as `server/knowledge/`), at any depth: a worker sits a few imports above the
+store module that reads a shard. A module that imports `server/core/leases.py` must assign
+`LEASE_KINDS` only when it imports the directory or the reader, is a module of its package
+that a module importing one of them imports or is a content worker's module. Each such
+table, worker and lease kind needs a content case that covers it or a row; a row may name
+the change whose case will cover it, and only a case of that change replaces it.
 
 `scripts/gates/testsupport/fault_gate/cases.py` registers the content cases. Each case has
 one owner, the change that adds the mechanism it faults, and lands with that change; the
@@ -1813,12 +1813,20 @@ plan there names every case and its owner. The registry refuses a case registere
 case its owner's plan does not hold and a case that does not name what its fault acts on.
 The `content` profile runs the registered cases on local containers.
 
-The full timelines run each night and on dispatch, from about one hour on Lite to about
-three under the Postgres authority; the `content` profile's timeline joins them in the
-change that registers the first content case. A pull request that changes the gate runs
-`--self-check` on each profile, which plants a violation of each invariant and of the store
-comparison the profile checks, a cold search included on content shards, and passes only
-when the gate names each of them and nothing else.
+The content directory's cases run in a child under the cell's environment against the
+run's shards (`scripts/gates/testsupport/fault_gate/directory_cases.py`): a reader whose
+cached directory row is a generation behind the shard's `placement` row answers from the
+new generation after one directory read, and refuses with a 503 when two behind; a
+directory read the fault proxy cuts refuses the read; two orgs placed from two cells with
+the same sequence values on one pooled shard get distinct ids and read only their own; and
+`place` refuses the ids a rewound sequence issues again
+([content directory](content-directory.md)).
+
+The full timelines run each night and on dispatch, from about one hour on Lite and an hour
+and a half on content shards to about three under the Postgres authority. A pull request
+that changes the gate runs `--self-check` on each profile, which plants a violation of each
+invariant and of the store comparison the profile checks, a cold search included on content
+shards, and passes only when the gate names each of them and nothing else.
 
 ### Hosted rungs
 

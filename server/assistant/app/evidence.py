@@ -104,6 +104,11 @@ def _cited_version(citation: Citation) -> str:
 
 # The section of a `search.query` result whose hits a citation of each kind names.
 _SEARCH_SECTION = {"memory": "memory", "doc": "knowledge"}
+# The reads whose results `_matching_node` walks (`result_nodes`) for a memory citation's version.
+_MEMORY_WALKED = frozenset({"memory.search", "memory.get", "memory.list", "memory.inspect"})
+# Those and the reads it finds the version in directly: a `search.query` section's hit and
+# a `memory.history` row.
+_MEMORY_READS = _MEMORY_WALKED | {"search.query", "memory.history"}
 
 
 def _memory_node(citation: Citation, node: dict[str, Any], key: object = None) -> bool:
@@ -171,12 +176,7 @@ def _matching_node(citation: Citation, receipt: Receipt) -> dict[str, Any] | Non
             None,
         )
     for node in result_nodes(result):
-        if citation.kind == "memory" and op in (
-            "memory.search",
-            "memory.get",
-            "memory.list",
-            "memory.inspect",
-        ):
+        if citation.kind == "memory" and op in _MEMORY_WALKED:
             key = None
             if op == "memory.get" and node is result and result.get("found"):
                 key = result.get("canonical_key") or receipt.arguments.get("memory_key")
@@ -252,17 +252,30 @@ def cited_nodes(text: str, receipts: Sequence[Receipt]) -> list[dict[str, Any]]:
 def _matched(citation: Citation, receipts: list[Receipt]) -> tuple[dict[str, Any] | None, str]:
     """The display fields of the item `citation` names (`display_fields`), from the
     receipt it binds to: a statement's own call (`_sql_match`), else the first receipt
-    that holds the item. None and the reason when no receipt does."""
+    that holds the item. A memory citation's decision is read off every receipt that
+    holds its version, since a later read can serve its quote more fully. None and the
+    reason when no receipt holds the item."""
     if citation.kind == "sql":
         bound, reason = _sql_match(citation, receipts)
         if bound is None:
             return None, reason
         return display_fields(bound.op, bound.result, bound.result, _applied(bound.arguments)), ""
-    for receipt in receipts:
-        node = _matching_node(citation, receipt)
-        if node is not None:
-            return display_fields(receipt.op, node, receipt.result, receipt.arguments), ""
-    return None, _UNREAD
+    if citation.kind != "memory":
+        for receipt in receipts:
+            node = _matching_node(citation, receipt)
+            if node is not None:
+                return display_fields(receipt.op, node, receipt.result, receipt.arguments), ""
+        return None, _UNREAD
+    matches = [
+        (receipt, node)
+        for receipt in receipts
+        if receipt.op in _MEMORY_READS and (node := _matching_node(citation, receipt)) is not None
+    ]
+    if not matches:
+        return None, _UNREAD
+    receipt, node = matches[0]
+    reads = [node for _, node in matches]
+    return display_fields(receipt.op, node, receipt.result, receipt.arguments, reads), ""
 
 
 def _applied(arguments: dict[str, Any]) -> dict[str, Any]:

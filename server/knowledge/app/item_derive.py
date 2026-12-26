@@ -1228,7 +1228,7 @@ async def set_derivation(
     try:
         stored = await source_profile.read(src)
     except ProfileUnreadable as e:
-        raise source_profile.unreadable_refusal(e) from e
+        raise source_profile.unreadable_refusal(e.row) from e
     if (links := await source_profile.kind_gate(src.kind)) is None:
         raise rollout_refusal()
     wanted = _wanted(

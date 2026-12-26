@@ -72,7 +72,7 @@ import { EntityKindEditor } from "./EntityKindEditor";
 import { TermDialog, pastCap, statusWord, termKey } from "../flows/TermDialog";
 import { docsCount, docsText, shortCommit } from "../lib/docsText";
 import { DerivedRuleDialog } from "../flows/DerivedRuleDialog";
-import { fmtInt } from "../lib/format";
+import { andList, fmtInt, relativeTime } from "../lib/format";
 import { openButtonRows, useRowNav } from "../lib/useRowNav";
 import { MORE_SHOWN, useShowMore } from "../lib/useShowMore";
 import { namesakeRepos } from "./structure/CodeRefChip";
@@ -84,6 +84,9 @@ import { TryPrompt } from "./structure/TryPrompt";
 import { type Placed, treeOrder } from "./structure/treeOrder";
 import { VerbsOutsidePanel } from "./structure/VerbsOutsidePanel";
 import { ExportDialog } from "./structure/ExportDialog";
+import { ApplyFileDialog } from "./structure/ApplyFileDialog";
+import { SubtypesDialog, liveChildren } from "./structure/SubtypesDialog";
+import { applyTerms, entriesMax, termsFailure } from "../lib/ontologyRefusals";
 import {
   AddTermButton,
   DraftFromCode,
@@ -109,8 +112,8 @@ export function StructureTab() {
   const whoami = useStore((s) => s.whoami);
   const roleRead = useNamespaceRoleRead(identity.namespace);
   const why = (op: Parameters<typeof callReason>[0]) => callReason(op, roleRead, whoami, identity.namespace);
-  // Each re-read of the vocabulary, which follows a change there, re-reads the derived rules:
-  // a relation registered or retired changes the steps a rule may follow.
+  // Every re-read of the vocabulary re-reads the derived rules: a relation registered or
+  // retired changes the steps a rule may follow.
   const [vocabularyReads, setVocabularyReads] = useState(0);
   return (
     <div className="max-w-4xl space-y-6">
@@ -121,6 +124,7 @@ export function StructureTab() {
         confirmReason={why("namespace.confirm_ontology")}
         inheritedReason={why("namespace.set_inherited_ontology")}
         onReread={() => setVocabularyReads((n) => n + 1)}
+        applyReason={why("namespace.apply_ontology")}
       />
       <DerivedRules registerReason={why("namespace.register_ontology")} vocabularyReads={vocabularyReads} />
       <EntityIdentityPanel readReason={why("entity.history")} decideReason={why("entity.decide")} />
@@ -768,6 +772,19 @@ const NO_LIST: OntologyList = { entries: NO_TERMS, delivery: null };
 /** How the rows are told apart, and each one's open button found. */
 const TERM_ROWS = { key: termKey, rows: openButtonRows };
 
+/** Every live entity type below `name`, its subtypes' subtypes included. */
+function liveBelow(entries: readonly OntologyEntry[], name: string): string[] {
+  const below: string[] = [];
+  const stack = liveChildren(entries, name);
+  while (stack.length > 0) {
+    const next = stack.pop() as string;
+    if (below.includes(next)) continue;
+    below.push(next);
+    stack.push(...liveChildren(entries, next));
+  }
+  return below;
+}
+
 /** The status each row action writes. */
 const ACTION_STATUS: Record<RowAction, OntologyStatus> = {
   accept: "accepted",
@@ -801,12 +818,14 @@ function Vocabulary({
   confirmReason,
   inheritedReason,
   onReread,
+  applyReason,
 }: {
   registerReason: Reason;
   confirmReason: Reason;
   inheritedReason: Reason;
   /** Called at each re-read of the list. */
   onReread: () => void;
+  applyReason: Reason;
 }) {
   const identity = useIdentity();
   const section = useSection<OntologyList>((signal) => listOntology(identity, { signal }));
@@ -837,10 +856,15 @@ function Vocabulary({
   const [notice, setNotice] = useState("");
   const [settled, setSettled] = useState<Settled | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [applying, setApplying] = useState(false);
+  // The entity type a retire asks about, with the live types naming it as their parent type.
+  const [subtypes, setSubtypes] = useState<{ entry: OntologyEntry; children: string[] } | null>(null);
+  const [subtypesBusy, setSubtypesBusy] = useState(false);
   const headingId = useId();
   const filterBox = useRef<HTMLDivElement>(null);
   const vocab = data ?? NO_LIST;
   const { entries, delivery, warnings = [] } = vocab;
+  const latestFile = vocab.files?.[0] ?? null;
   const namesakes = useMemo(() => namesakeRepos(entries), [entries]);
   const staleCount = useMemo(() => entries.filter(isStale).length, [entries]);
   const decisions = useMemo(() => decisionSpellings(entries), [entries]);
@@ -1009,12 +1033,28 @@ function Vocabulary({
       const key = termKey(e);
       if (busy.current.has(key)) return;
       settle();
+      // A type that is the parent type of live types: the dialog asks what becomes of them.
+      const children =
+        action === "retire" && e.kind === "entity_type" ? liveChildren(latest.current.entries, e.name) : [];
+      if (children.length > 0) return setSubtypes({ entry: e, children });
       busy.current.add(key);
       setBusyKeys(new Set(busy.current));
       const name = e.name;
       // A change refused because the term changed after the list was read says who changed
-      // it, and the list is read again, so a retry sends the term's new digest.
+      // it, and the list is read again, so a retry sends the term's new digest. A list read
+      // before a subtype was added opens the subtypes dialog from the refusal, and a restore
+      // past the namespace's live terms names the limit.
       const failed = (err: unknown) => {
+        if (
+          err instanceof ApiError &&
+          err.detail.reason === "type_has_children" &&
+          Array.isArray(err.detail.children)
+        ) {
+          refresh();
+          return setSubtypes({ entry: e, children: err.detail.children as string[] });
+        }
+        const full = entriesMax(err, identity.namespace);
+        if (full) return toast(full, "info");
         const moved = termMoved(err);
         if (!moved) return toastError(docsText("ui.structure.change_failed", { name }), err);
         toast(movedWords("ui.structure.moved_row", moved, name), "info");
@@ -1065,7 +1105,8 @@ function Vocabulary({
 
   // How a seed term's change says it failed: one refused because the term changed after the
   // list was read says who changed it and reads the list again, so a retry sends the new
-  // digest; a server without the op says it does not support the change yet.
+  // digest; a server without the op says it does not support the change yet, and a show past
+  // the namespace's live terms names the limit.
   const inheritedFailed = useCallback(
     (name: string, sent: InheritedAction | "copy") => (err: unknown) => {
       const moved = termMoved(err);
@@ -1082,9 +1123,11 @@ function Vocabulary({
           ),
           "info",
         );
+      const full = entriesMax(err, identity.namespace);
+      if (full) return toast(full, "info");
       toastError(docsText("ui.structure.change_failed", { name }), err);
     },
-    [refresh],
+    [identity.namespace, refresh],
   );
 
   // A shadowed decision relation's copy of relation fields, dropped from the row's menu once
@@ -1117,6 +1160,87 @@ function Vocabulary({
       }
     },
     [identity, refresh, settle, inheritedFailed],
+  );
+
+  // A multi-term change is one apply of the terms as exported with one field changed, each
+  // keeping its recorded source; it has no Undo. A refusal, a term changed after the list
+  // was read, a busy server or another save says so in the toast and the list is read again.
+  const multiFailed = useCallback(
+    (context: string) => (err: unknown) => {
+      const said = termsFailure(err, identity.namespace);
+      if (said) toast(said, "info");
+      else toastError(context, err);
+      refresh();
+    },
+    [identity.namespace, refresh],
+  );
+
+  // The subtypes dialog's two actions: retire the type with every live type below it, or
+  // make its subtypes top-level and then retire it, in one apply.
+  const retireTypes = async (detach: boolean) => {
+    if (!subtypes) return;
+    const { entry: e, children } = subtypes;
+    const below = detach ? children : liveBelow(latest.current.entries, e.name);
+    const keys = [...below, e.name].map((name) => ({ kind: "entity_type" as const, name }));
+    setSubtypesBusy(true);
+    try {
+      await applyTerms(identity, keys, (t) => {
+        if (t.name === e.name || !detach) return { ...t, status: "retired" };
+        const { parent_type: _dropped, ...top } = t;
+        return top as typeof t;
+      });
+      toast(
+        detach
+          ? docsCount("ui.structure.subtypes.retired_detached", children.length, {
+              name: e.name,
+              children: andList(children),
+            })
+          : docsCount("ui.structure.subtypes.retired_with", below.length, { name: e.name }),
+        "ok",
+      );
+      refresh();
+    } catch (err) {
+      multiFailed(docsText("ui.structure.change_failed", { name: e.name }))(err);
+    } finally {
+      setSubtypesBusy(false);
+      setSubtypes(null);
+    }
+  };
+
+  // Accept on a pending subtype whose parent type is pending too: both, parent first, in
+  // one apply, after a confirm; the focus stays on the subtype's row.
+  const acceptWithParent = useCallback(
+    async (e: OntologyEntry, parent: string) => {
+      const key = termKey(e);
+      if (busy.current.has(key)) return;
+      const ok = await confirmAction({
+        title: docsText("ui.structure.accept_parent_title", { name: e.name, parent }),
+        message: docsText("ui.structure.accept_parent_body", { parent }),
+        confirmLabel: docsText("ui.structure.accept"),
+      });
+      if (!ok) return;
+      settle();
+      busy.current.add(key);
+      setBusyKeys(new Set(busy.current));
+      try {
+        const keys = [parent, e.name].map((name) => ({ kind: "entity_type" as const, name }));
+        await applyTerms(identity, keys, (t) => ({ ...t, status: "accepted" }));
+        toast(docsText("ui.structure.accepted_both", { name: e.name, parent }), "ok");
+        document.querySelector<HTMLElement>(`[data-row-open][data-key="${CSS.escape(key)}"]`)?.focus();
+        refresh();
+      } catch (err) {
+        multiFailed(docsText("ui.structure.change_failed", { name: e.name }))(err);
+      } finally {
+        busy.current.delete(key);
+        setBusyKeys(new Set(busy.current));
+      }
+    },
+    [identity, refresh, settle, multiFailed],
+  );
+  // The pending entity types: a pending subtype of one is accepted with it.
+  const pendingTypes = useMemo(
+    () => new Set(entries.filter((e) => e.kind === "entity_type" && e.status === "pending").map((e) => e.name)),
+    [entries],
   );
 
   // A seed term's change: Use for memory facts asks first, with what a dry run says it
@@ -1280,8 +1404,47 @@ function Vocabulary({
         registerReason={registerReason}
         onAdd={add}
         onExport={() => setExporting(true)}
+        onApply={() => setApplying(true)}
       />
       {exporting && <ExportDialog scope={identity} onExported={setNotice} onClose={() => setExporting(false)} />}
+      {applying && (
+        <ApplyFileDialog
+          scope={identity}
+          applyReason={applyReason}
+          onApplied={(said) => {
+            setNotice(said);
+            refresh();
+          }}
+          onClose={() => setApplying(false)}
+        />
+      )}
+      {subtypes && (
+        <SubtypesDialog
+          name={subtypes.entry.name}
+          children={subtypes.children}
+          below={liveBelow(entries, subtypes.entry.name).length}
+          busy={subtypesBusy}
+          onRetireAll={() => void retireTypes(false)}
+          onDetach={() => void retireTypes(true)}
+          onCancel={() => setSubtypes(null)}
+        />
+      )}
+      {latestFile && (
+        <p className="m-0 mt-1 break-all text-xs text-text-muted">
+          {latestFile.commit
+            ? docsText("ui.structure.file_notice_at", {
+                source: latestFile.source,
+                commit: shortCommit(latestFile.commit),
+                by: latestFile.by,
+                ago: relativeTime(latestFile.at),
+              })
+            : docsText("ui.structure.file_notice", {
+                source: latestFile.source,
+                by: latestFile.by,
+                ago: relativeTime(latestFile.at),
+              })}
+        </p>
+      )}
       <SectionState error={error} loading={data === null} things="the team vocabulary" onRetry={refresh} />
       {firstRun && (
         <EmptyState
@@ -1291,6 +1454,10 @@ function Vocabulary({
             <>
               <AddTermButton primary reason={registerReason} onAdd={add} />
               <DraftFromCode />
+              {/* A viewer previews what a file would change. */}
+              <Button type="secondary" htmlType="button" onClick={() => setApplying(true)}>
+                {docsText(applyReason ? "ui.structure.review.preview_first" : "ui.structure.review.open_first")}
+              </Button>
             </>
           }
         />
@@ -1334,6 +1501,12 @@ function Vocabulary({
               onConfirmed={confirmed}
               onChanged={refresh}
               onDropCopy={dropCopy}
+              pendingParent={
+                e.kind === "entity_type" && e.status === "pending" && e.parent_type && pendingTypes.has(e.parent_type)
+                  ? e.parent_type
+                  : ""
+              }
+              onAcceptWithParent={acceptWithParent}
             />
           ))}
         </ul>
@@ -1388,6 +1561,10 @@ function Vocabulary({
           }}
           onSaved={saved}
           onOpenOther={openOther}
+          onSubtypes={(entry, children) => {
+            refresh();
+            setSubtypes({ entry, children });
+          }}
           onCloseAutoFocus={afterDialog}
         />
       )}

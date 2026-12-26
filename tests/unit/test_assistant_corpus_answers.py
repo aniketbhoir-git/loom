@@ -32,6 +32,9 @@ from server.knowledge.api.models_query import (
 )
 from server.knowledge.app import facet_reads
 from server.knowledge.domain.facet_counts import DeclaredField
+from server.knowledge.domain.facet_query import resolve_facets
+from server.knowledge.domain.query import param_text
+from server.knowledge.store import facet_query as facet_query_store
 from server.llm import agent as model
 from server.memory.app.loom_search import fanout
 from server.memory.domain import prompt_fence
@@ -79,15 +82,24 @@ PLAN = _facet_plan(
     group_by=[{"column": {"column": "priority"}}],
     aggregates=[{"fn": "count", "name": "n"}],
 )
-# The statement as the compiler writes it: the field it groups by, like every value, is a
+
+
+def _compiled(plan: dict[str, Any]) -> tuple[str, dict[str, str]]:
+    """`plan`'s statement and parameters as the facet query writes them into its receipt,
+    over a count set of every visible chunk."""
+    body = KnowledgeQueryInput.model_validate({"org": ORG, "namespace": NAMESPACE, **plan})
+    fp = resolve_facets(
+        body.model_dump(exclude={"org", "namespace"}),
+        {"priority": DeclaredField(frozenset({"keyword"}))},
+    )
+    bound = {"org": ORG, "nss": [NAMESPACE]}
+    sql, params = facet_query_store.compile_facet_plan(fp, ["hidden = 0"], bound, mirrors=False)
+    return sql, {k: param_text(v) for k, v in params.items()}
+
+
+# The statement the compiler writes: the field it groups by, like every value, is a
 # parameter, so a count grouped by another field returns the same text.
-PLAN_SQL = (
-    "SELECT arrayJoin(f0) AS c0, count() AS c1 FROM (SELECT item, groupUniqArrayIf(value, "
-    "field = {fq0:String} AND toString(value_type) = {fq1:String}) AS f0 FROM facets FINAL "
-    "WHERE field IN {fq2:Array(String)} GROUP BY item) GROUP BY c0 ORDER BY c1 DESC "
-    "LIMIT {fq3:UInt32}"
-)
-PLAN_PARAMS = {"fq0": "priority", "fq1": "keyword", "fq2": '["priority"]', "fq3": "51"}
+PLAN_SQL, PLAN_PARAMS = _compiled({**PLAN, "limit": 50})
 FACET_ROWS = KnowledgeQueryOutput(
     columns=[
         QueryResultColumn(name="priority", type="string"),
@@ -400,7 +412,8 @@ def _facet_receipt(result: dict[str, Any] = FACET_ROWS) -> Receipt:
 def test_a_fenced_plan_statement_verifies_against_its_receipt() -> None:
     (cited,) = evidence.verify(_fenced(PLAN_SQL), [_facet_receipt()])
     assert cited.verified and cited.complete
-    (other,) = evidence.verify(_fenced(PLAN_SQL.replace("DESC", "ASC")), [_facet_receipt()])
+    another = PLAN_SQL.replace("ORDER BY c0", "ORDER BY c1")
+    (other,) = evidence.verify(_fenced(another), [_facet_receipt()])
     assert not other.verified and other.reason == evidence._UNREAD
 
 

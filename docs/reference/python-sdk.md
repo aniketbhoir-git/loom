@@ -473,7 +473,10 @@ usage, and the `citations` the server checked, each an `AssistantCitation` with
 `verified`, `reason` and `ref`, and for a verified one the display fields of the item it
 matched, such as `title`, `link`, `date` and `snippet`
 ([citation fields](../architecture/assistant.md#citation-fields); empty from an older
-server); `.verified` holds the verified ones), and its `support`
+server); a citation of a decision also carries `decision`, the server's dict
+([decision citations](../architecture/assistant.md#decision-citations); None for any
+other citation and from an older server); `.verified` holds the verified ones), and its
+`support`
 ([support](../architecture/assistant.md#support): `supported`, `unsupported`, `unchecked`
 or `none`; a value the SDK does not know, or none from an older server, reads as
 `unchecked`), and `steps`: what it did, one `AssistantStep` (`op`, `ok`, `origin`,
@@ -525,7 +528,10 @@ queries, each an `AssistantChart` (`title`, `mark`, `x`, `y`, `color`, `receipt`
 `points`, `lower_bound` and `spec`, a Vega-Lite v5 spec whose inline values are the rows
 it plots), and `charts_dropped` those it left out, each a `ChartDropped` with `title` and
 `reason` ([charts](../architecture/assistant.md#charts); `()` from an older server);
-`charts=False`, sent in the `loom` object, offers the answer no chart. A
+`charts=False`, sent in the `loom` object, offers the answer no chart. `screen_withheld`
+says why the [outbound screen](../features/memory/conflicts-and-refusal.md#outbound-screen)
+withheld an answer written for an audience wider than its asker, `block` or `unavailable`,
+with no text, citation or chart; `""` when it did not, and from an older server. A
 verified `live` citation names the call it verified against: `operation` (also its
 `ref`), `operation_title`, `parameter_digest`, `fetched_at`, `row_count`, the live
 `source` and `complete` ([live operations](../architecture/assistant.md#live-operations)).
@@ -566,8 +572,10 @@ run the caller cannot read, of another org, past retention or with no record rai
 404 `RESOURCE_NOT_FOUND` of a missing run. A note longer than
 `completion.feedback_note_chars` (the server's `answer_feedback_note_chars`, 2,000 by
 default) raises the 422 with `reason` `note_too_long` and the `limit`; it is never cut. It
-returns the server's output: `run_id`, `label`, `labeler_kind` (`person` or `automation`)
-and `recorded_at`.
+returns the server's output: `run_id`, `label`, `labeler_kind` (`person` or `automation`),
+`recorded_at`, `drafts_opened` (the review drafts a person's `wrong` filed or found on
+the cited items) and `answer_report` (whether the label waits for the namespace's admins).
+An older server sends neither of the last two.
 
 ### Audience labels
 

@@ -731,8 +731,9 @@ A namespace's pass reads from its watermark, a `code_index_state` row
 mention address it read and the `(version, kind, key)` of the last record. One write gives many
 rows one version, so a window ends at a row, not at a version, and the next pass reads on from
 that row. A window leaves out rows less than 2 minutes old, since such a row may still land
-behind one already read (a slow insert, a replica behind); they wait for a later pass. Both
-windows read with sequential consistency:
+behind one already read (a slow insert, a replica behind); they wait for a later pass. The
+watermark is read with sequential consistency, since the window before may have moved it a moment
+ago on another replica, and so are both windows:
 
 1. **Mentions.** The entity addresses the namespace's live `mentions` links wrote since the
    watermark, at most 2,000 a pass. An address that an alias row or a record key of the namespace
@@ -882,18 +883,17 @@ step deletes last, so a release leg would have nothing left to find the held lin
 document itself, and its text, stay.
 
 A user erasure reaches every namespace of the org: a document anywhere may mention the person. A
-speaker erasure reaches every namespace under an org-wide confirmation, a namespace that holds
-only the person's records included, and the namespaces of its stored scope and the mirrors it
-includes under a namespace admin's; there, a mention link in a namespace outside that reach, and a
-record outside it, stay
-until an org-wide confirmation, and the receipt neither counts nor names them. The user census
-counts the records (`user_id` or a person key) and the pair rows (a person key, or the user as a
-principal). The census and the step read the two record columns apart, through `idx_user` and
-`idx_person_keys`: the census in two counts, the second without the first's rows, and the plan's
-first read in two branches of one statement. The step's own count
-is the residue check of the links and alias rows, which carry `user_id` `-` and so match no user
-predicate. A speaker erasure's census plans again in the same reach and counts the seven tables
-the step deletes from: records, pairs, links, end rows, target checks and both alias tables.
+speaker erasure reaches every namespace under an org-wide confirmation, a namespace that holds only
+the person's records included, and the namespaces of its stored scope and the mirrors it includes
+under a namespace admin's; there, a mention link in a namespace outside that reach, and a record
+outside it, stay until an org-wide confirmation, and the receipt neither counts nor names them. The
+user census counts the records (`user_id` or a person key) and the pair rows (a person key, or the
+user as a principal). The census and the step read the two record columns apart, through `idx_user`
+and `idx_person_keys`: the census in two counts, the second without the first's rows, and the plan's
+first read in two branches of one statement. The step's own count is the residue check of the links
+and alias rows, which carry `user_id` `-` and so match no user predicate. A speaker erasure's census
+plans again in the same reach and counts the seven tables the step deletes from: records, pairs,
+links, end rows, target checks and both alias tables.
 
 The keep-out entries a speaker erasure writes refuse a later record of the person in its stored
 scope's namespaces (`person_excluded`). A user erasure writes no keep-out entry, and an org-wide

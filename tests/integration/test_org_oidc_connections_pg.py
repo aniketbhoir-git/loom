@@ -15,6 +15,7 @@ import pytest
 from server.auth import org_connections
 from server.cli import secrets
 from server.core import pg
+from server.core.sealed_columns import STORED_PG
 from server.core.secrets_at_rest import unseal
 from server.settings import settings
 from tests.integration._pg_database import own_database
@@ -176,7 +177,7 @@ async def test_each_connection_is_listed_until_it_is_deleted(
                 "acme",
                 "org",
                 "loom",
-                "jwt",
+                "sealing",
             )
             assert row.age_days == 0 and row.holder is None
         return {row.scope[0]: [(u.kind, u.name) for u in row.uses] for row in out.credentials}
@@ -198,16 +199,10 @@ async def test_reseal_seals_the_secret_again_under_the_new_root(
     monkeypatch.setattr(settings, "sealing_secret_previous", settings.sealing_secret)
     monkeypatch.setattr(settings, "sealing_secret", "replacement-sealing-root-long-enough-0123")
     key = "loom.org_oidc_connections.client_secret_sealed"
-    # None of the others in this database.
-    others = dict.fromkeys(
-        (
-            "loom.signing_keys.sealed_key",
-            "loom.code_repos.github_token_enc",
-            "loom.provider_configuration.envelope",
-            "loom.provider_configuration.progress",
-        ),
-        0,
-    )
+    # `reseal_postgres` answers a count for each `STORED_PG` column: none of the others
+    # holds a value in this database.
+    others = {f"{c.table}.{c.column}": 0 for c in STORED_PG}
+    assert key in others
     assert await secrets.reseal_postgres(dry_run=False) == ({**others, key: 1}, {})
     monkeypatch.setattr(settings, "sealing_secret_previous", "")
     sealed = await pg.fetchval(

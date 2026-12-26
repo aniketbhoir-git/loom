@@ -26,7 +26,7 @@ from server.code.domain.reading_order import Node, reading_order
 from server.core.background import detached_task, register_deferred_task
 from server.core.ch import set_query_tag, set_quota_key
 from server.core.ttl_cache import TtlCache
-from server.observability import degradations
+from server.observability import degradations, roots
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -241,7 +241,8 @@ async def _read_conventions(
 
     set_query_tag("code.review_brief.conventions")
     set_quota_key(org_quota_key(key[0]))
-    with degradations.scoped() as noted:
+    # A read every caller shares: a trace root of its own.
+    with roots.background("review_brief_conventions"), degradations.scoped() as noted:
         out = await call_code_op("code.conventions", body)
         kept = degradations.keepable()
     rules: list[dict[str, Any]] = out.get("rules") or []

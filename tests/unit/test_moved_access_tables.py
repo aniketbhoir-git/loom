@@ -96,13 +96,13 @@ GOVERNANCE_SITES = {
     "server/cli/journal_widening.py::_key": f"{_KEYS}, which a record's entry names",
     "server/cli/journal_widening.py::_readable": f"{_KEYS}, whether the head is read by it (head_store)",
     "server/core/backup_groups.py::group_of": "mention: the backup groups' table lists",
+    "server/core/backup_groups.py::listed": "mention: the backup groups' table lists, by which a restore cuts the retention ledgers' entries",
     "server/core/governance_journal.py::refuse_keyed_apart": "mention: the Postgres heads (PG_GOVERNANCE_TABLES), by which it refuses a head keyed apart under Postgres",
     "server/core/governance_replay.py::_field_updates": _RULES,
     "server/core/governance_replay.py::_new_row": _RULES,
     "server/core/governance_replay.py::head_store": "mention: the Postgres heads (PG_GOVERNANCE_TABLES), where a replay finds the table's head",
     "server/core/governance_replay.py::key_of": _KEYS,
     "server/core/governance_replay.py::pg_unwritable": f"{_KEYS}, whether its Postgres head takes a replayed version",
-    "server/storage/retention_state.py::reset_after_restore": "mention: the backup groups' table lists, bound to the retention ledgers' reset",
     "server/workers/governance_journal_drainer.py::coverage_steps": "mention: the governed fields a coverage record lists",
 }
 # The governance journal's read and write of a head with the ClickHouse table's key
@@ -146,7 +146,6 @@ SITES = {
     "server/auth/login.py::_refreshed_account": "pg: the heads joined",
     "server/auth/login.py::refreshed_roles": "ch_only: _refreshed_account joins the heads under Postgres",
     "server/auth/login.py::resolve_identity_for_email": "ch_only: pg_sso_links.reaching joins the heads under Postgres",
-    "server/auth/login.py::widen_with_restricted_grants": "ch_only: _PG_RESTRICTED_GRANTS reads the heads under Postgres",
     "server/auth/machines.py::active_namespaces": "ch_only: the head's writer or reader under Postgres",
     "server/auth/namespace_rows.py::_journalled": (
         "mention: the table its governed write classifies, in the head's transaction"
@@ -196,6 +195,9 @@ SITES = {
     "server/cli/journal_replay.py::rebuild_mirrors": "pg: the restore's rebuild of the mirror from the head a replay wrote (pg_registry.rebuild_mirror)",
     "server/code/app/index/ingest_pass.py::_inactive_namespaces": "ch_only: the head's writer or reader under Postgres",
     "server/code/app/repos.py::_policy_rows": "ch_only: the head's writer or reader under Postgres",
+    "server/core/content_directory.py::_read_org": (
+        "pg: the head, whether a name with no content directory row was created"
+    ),
     "server/core/governance_replay.py::version_column": "mention: the version column a replay writes for a table not versioned by `version` (VERSION_COLUMNS)",
     "server/core/grant_cache.py::_pg_read_sql": "pg: the heads joined",
     "server/core/grant_cache.py::_read": "ch_only: _read_in_postgres joins the heads under Postgres",
@@ -371,7 +373,6 @@ GRANT_SITES = {
     "server/auth/delegation.py::_creator_account": "pg: the heads joined (_PG_ACCOUNT)",
     "server/auth/jit.py::_admission": "ch_only: the head under Postgres",
     "server/auth/jit.py::_ever_granted": "ch_only: the head under Postgres",
-    "server/auth/login.py::widen_with_restricted_grants": "ch_only: the head under Postgres",
     "server/auth/personal_namespace.py::ensure_personal_namespace_cached": "ch_only: the head under Postgres",
     "server/auth/scim.py::_orgs_beyond": "ch_only: the head under Postgres",
     "server/auth/self_signup.py::_write_grant": "mention: the table its governed write classifies",

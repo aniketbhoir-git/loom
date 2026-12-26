@@ -16,6 +16,7 @@ viewer role writes no more than its audit row."""
 
 from __future__ import annotations
 
+import dataclasses
 import importlib
 import json
 import typing
@@ -107,17 +108,17 @@ def test_every_content_op_records_what_it_serves() -> None:
     )
 
 
-def test_an_op_addressed_to_one_namespace_names_it() -> None:
-    """The recorder takes the gate's namespace for what an op addressed to one serves:
-    an op whose input names none has no such namespace, and must record what it serves
-    by its handler's notes or its answer's items."""
-    unnamed = sorted(
-        op.name
-        for op in ALL_OPERATIONS
-        if addresses_one(op) and "namespace" not in op.input_model.model_fields
-    )
-    assert not unnamed, f"addressed to one namespace, but their input names none: {unnamed}"
+def test_an_op_is_addressed_to_the_one_namespace_its_input_names_and_the_gate_checks() -> None:
+    """The recorder takes the gate's namespace for what an op addressed to one serves.
+    An op whose input names none, one that names more than one, one the gate checks on
+    its row and one the gate does not check record what they serve by their handler's
+    notes or their answer's items."""
+    get = OPERATIONS_BY_NAME["memory.get"]
+    assert addresses_one(get)
     assert not addresses_one(OPERATIONS_BY_NAME["erasure.export"])
+    assert not addresses_one(OPERATIONS_BY_NAME["memory.search"])
+    assert not addresses_one(dataclasses.replace(get, row_scoped=True))
+    assert not addresses_one(dataclasses.replace(get, skip_namespace_authz=True))
 
 
 def test_every_listed_file_notes_what_it_serves() -> None:

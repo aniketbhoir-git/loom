@@ -53,7 +53,8 @@ def slim_sweep_system_prompt(system_prompt: str, types_block: str) -> str:
     ~45k input tokens. The
     second reading needs the role, the output schema (taken verbatim from
     the live prompt so the two never drift), the sweep addendum and the
-    namespace's entity types block (`entity_types_block`, "" without types).
+    system prompt part of the namespace's entity types block (`offer_blocks`, ""
+    without types).
     Falls back to the full prompt, which already holds the block, when the
     schema header is not found. Pure."""
     i = system_prompt.find("OUTPUT SCHEMA")
@@ -233,6 +234,7 @@ async def _coverage_sweep(
     max_turns: int,
     gate_reason: str = "",
     client: Any | None = None,
+    types_input: str = "",
 ) -> tuple[list[ExtractedFact], LLMResult | None, int]:
     """One more extraction call over the turns the first pass
     cited nowhere. With `memory_extract_coverage_sweep_batch_items` > 0 the listed items are
@@ -244,7 +246,9 @@ async def _coverage_sweep(
     least one listed turn; the rest are dropped (the addendum forbids
     repeating the first pass, and an uncited fact has no evidence to link).
     Fail-open: a provider error or an unparseable reply leaves the first
-    pass's facts as they were (per batch, when batched)."""
+    pass's facts as they were (per batch, when batched). `types_input`, an input's own
+    entity-types block (`offer_blocks`), ends each call's user prompt as it ends the
+    first pass's."""
     del last_messages  # the prior session is context the first pass had; see below
     idxs = uncovered_turn_indices(messages, facts, min_chars=min_chars)
     if max_turns > 0 and len(idxs) > max_turns:
@@ -267,7 +271,9 @@ async def _coverage_sweep(
     sem = asyncio.Semaphore(4)
 
     async def _one(g_idxs: list[int], g_sents: dict[int, list[str]]) -> LLMResult | None:
-        user_prompt = _sweep_user_prompt(messages, facts, g_idxs, g_sents, observation_date)
+        user_prompt = (
+            _sweep_user_prompt(messages, facts, g_idxs, g_sents, observation_date) + types_input
+        )
         try:
             async with sem:
                 with (

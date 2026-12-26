@@ -52,6 +52,7 @@ const NO_FIELDS = {
   parameterDigest: "",
   fetchedAt: "",
   rowCount: null,
+  decision: null,
 };
 
 function sse(...events: unknown[]): string {
@@ -148,6 +149,7 @@ describe("loom.assistant.stream", () => {
         live: null,
         charts: [],
         chartsDropped: [],
+        screenWithheld: "",
       },
     });
     expect(out).toHaveLength(3);
@@ -460,6 +462,19 @@ describe("loom.assistant.stream", () => {
     expect(last?.type === "answer" && last.answer.ignoredArgs).toEqual(["loom.colour"]);
   });
 
+  it("carries why the outbound screen withheld the answer, '' when it did not", async () => {
+    const withheld = async (fields: Record<string, unknown> = {}) => {
+      const done = { object: "loom.done", id: "chatcmpl-1", completion: { steps: 1 }, ...fields };
+      const { loom } = client(() => new Response(body(sse(chunk("Seven."), done))));
+      const last = (await collect(loom)).at(-1);
+      return last?.type === "answer" ? last.answer.screenWithheld : undefined;
+    };
+    expect(await withheld({ screen_withheld: "block" })).toBe("block");
+    expect(await withheld({ screen_withheld: "unavailable" })).toBe("unavailable");
+    expect(await withheld()).toBe("");
+    expect(await withheld({ screen_withheld: 1 })).toBe("");
+  });
+
   it("reads an unknown cost, or a status it does not know, as null and unknown, never 0", async () => {
     const answerWith = async (cost: unknown, status: unknown) => {
       const done = { object: "loom.done", id: "chatcmpl-1", completion: { cost_usd: cost, cost_status: status } };
@@ -602,6 +617,7 @@ describe("loom.assistant.stream", () => {
         parameterDigest: "",
         fetchedAt: "",
         rowCount: null,
+        decision: null,
       },
     ]);
   });
@@ -728,6 +744,76 @@ describe("loom.assistant.stream", () => {
         fetchedAt: "2026-03-02T09:30:00Z",
         rowCount: 3,
       },
+    ]);
+  });
+
+  it("reads a decision citation's decision, and a field or decision of another shape as none", async () => {
+    const decision = {
+      origin: "meeting",
+      source_title: "Weekly planning",
+      speaker: "Ana Diaz",
+      said_at: "2026-03-04T10:12:34+00:00",
+      offset_ms: 754000,
+      recording_file: 0,
+      decision_maker: "Ana Diaz",
+      decision_maker_basis: "stated",
+      decision_maker_resolved: true,
+      owner: "Bo Chen",
+      owner_basis: "field",
+      owner_resolved: false,
+      version: "7",
+      line: 'Decision, meeting: Weekly planning, said by "Ana Diaz" on 4 Mar 2026 (at 12:34); decided by Ana Diaz; owner "Bo Chen" (unconfirmed)',
+    };
+    const cited = { kind: "memory", text: "[memory:decision:0a1b@v7]", verified: true, ref: "decision:0a1b" };
+    const older = {
+      ...cited,
+      decision: { line: "Decision", offset_ms: "12", owner_basis: null, owner_resolved: "yes" },
+    };
+    const odd = [-1000, 1.5].map((offset_ms) => ({ ...cited, decision: { ...decision, offset_ms } }));
+    const stream = sse(chunk("Seven."), {
+      object: "loom.citations",
+      id: "chatcmpl-1",
+      citations: [{ ...cited, decision }, older, ...odd, { ...cited, decision: "a decision" }],
+    });
+    const { loom } = client(() => new Response(body(stream, [])));
+    const last = (await collect(loom)).at(-1);
+    const read = last?.type === "answer" ? last.answer.citations.map((c) => c.decision) : [];
+    const sent = {
+      origin: "meeting",
+      sourceTitle: "Weekly planning",
+      speaker: "Ana Diaz",
+      saidAt: "2026-03-04T10:12:34+00:00",
+      offsetMs: 754000,
+      recordingFile: 0,
+      decisionMaker: "Ana Diaz",
+      decisionMakerBasis: "stated",
+      decisionMakerResolved: true,
+      owner: "Bo Chen",
+      ownerBasis: "field",
+      ownerResolved: false,
+      version: "7",
+      line: decision.line,
+    };
+    expect(read).toEqual([
+      sent,
+      {
+        origin: "",
+        sourceTitle: "",
+        speaker: "",
+        saidAt: "",
+        offsetMs: null,
+        recordingFile: 0,
+        decisionMaker: "",
+        decisionMakerBasis: "",
+        decisionMakerResolved: false,
+        owner: "",
+        ownerBasis: "",
+        ownerResolved: false,
+        version: "",
+        line: "Decision",
+      },
+      ...odd.map(() => ({ ...sent, offsetMs: null })),
+      null,
     ]);
   });
 

@@ -1176,6 +1176,21 @@ def test_the_text_of_a_typed_search_names_what_it_did_not_search() -> None:
     ]
 
 
+def test_a_later_page_names_its_check_without_a_type_its_call_did_not_send() -> None:
+    """A page call answers the `type_check` its search parked, and may send no
+    `entity_type`: the page is read as parked. Fails when its text names a type the call
+    did not send, such as `None`, or leaves a line of the check out."""
+    check = {"ranked_only": ["team"], "skipped": ["ops"], "partial": False}
+    page = _rendered(_typed_payload(check), page="page/abc@2", sections=["memory"])
+    lines = str(page["content"][0]["text"]).splitlines()
+    assert lines[1:3] == [
+        "The search's entity_type checked on ranked results alone in team, so fewer results "
+        "may show.",
+        "The search's entity_type is not an accepted entity type in ops; ops not searched.",
+    ]
+    assert not any("None" in line for line in lines)
+
+
 @pytest.mark.parametrize(
     "toolset", ["core", "tasks", "tracker", "readonly", "all", "coding", "atomic"]
 )

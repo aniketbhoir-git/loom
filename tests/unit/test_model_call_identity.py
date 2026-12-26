@@ -378,9 +378,9 @@ def test_the_entity_extractor_calls_for_each_rows_writer(directory, monkeypatch)
 
     call = _Headers()
 
-    async def extract(value: str) -> list[str]:
+    async def extract(value: str) -> ee.Named:
         await call()
-        return ["alice"]
+        return ee.Named(["alice"], {})
 
     monkeypatch.setattr(ee, "namespaces_over_cap", under_cap)
     monkeypatch.setattr(ee, "emit_split_cost_events", lambda *a, **kw: None)

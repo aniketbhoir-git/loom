@@ -139,10 +139,14 @@ async def require_fleet() -> None:
     """503 `rollout_incomplete` until every live process runs the archive import table's
     migration (docs/architecture/rolling-upgrades.md): a build before it would sweep an
     open job's upload parts and retire an imported copy the chat API no longer returns. An
-    unread fleet refuses too."""
+    unread fleet refuses too. The op checks first, before it writes anything, so the
+    refusal is resendable on an op that is not idempotent too (`retryable`)."""
     if not await machines.fleet_at(ch.get_client(), ARCHIVE_IMPORT_MIGRATION):
         raise OverloadedError(
-            machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
+            machines.ROLLOUT_INCOMPLETE,
+            retry_after_s=30,
+            reason="rollout_incomplete",
+            retryable=True,
         )
 
 

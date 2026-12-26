@@ -417,9 +417,9 @@ async def _written(
     """Write the members whose link is new, or whose attributes or head's label columns
     changed, and tombstone the `live` links of items the listing no longer holds, an item
     listed but not stored yet (`pending`) excepted, and of members held back until every
-    live build copies their label columns (`_held_back`): the writer's counts."""
+    live build copies their label columns (`_held_owners`): the writer's counts."""
     owners = {uri: _owner(src, uri, heads.get(uri)) for uri in {*planned.members, *live}}
-    held = await _held_back(src.namespace, [owners[uri] for uri in planned.members])
+    held = await _held_owners(src.namespace, [owners[uri] for uri in planned.members])
     members = {uri: attrs for uri, attrs in planned.members.items() if uri not in held}
     owned = [
         item_links_write.Asserted(
@@ -457,11 +457,11 @@ def _holds(end: OwnedEnd | None, attrs: Mapping[str, str], owner: ItemRef) -> bo
     )
 
 
-async def _held_back(namespace: str, owners: Sequence[ItemRef]) -> frozenset[str]:
+async def _held_owners(namespace: str, owners: Sequence[ItemRef]) -> frozenset[str]:
     """The members whose links wait until every live build copies an owner head's label
     columns onto the rows derived from it, as `item_links_write` holds such an item's
-    other links back (`item_links_write.held_back`)."""
-    held = await item_links_write.held_back(
+    other links back (`item_links_write.held_positions`)."""
+    held = await item_links_write.held_positions(
         [{"namespace": namespace, **o.label_columns()} for o in owners]
     )
     return frozenset(owners[i].owner_uri for i in held)

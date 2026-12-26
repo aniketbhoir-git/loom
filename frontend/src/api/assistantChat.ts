@@ -188,6 +188,8 @@ export interface Completion {
   costUsd: number | null;
   costStatus: "reported" | "estimated" | "unknown";
   durationMs: number;
+  /** The run a label names; absent from a completion that carries none. */
+  runId?: string;
   /** Whether the answer's run takes a label (`submitAnswerFeedback`); absent from a server
    *  that does not say, which predates answer feedback. */
   feedbackRecorded?: boolean;
@@ -200,6 +202,21 @@ export interface Completion {
 export const amountOf = (v: unknown): number | null =>
   typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null;
 
+/** A completion's run: its id when it is a non-empty string, and whether it takes a label,
+ *  with the characters a note may hold, when that is a boolean; each absent otherwise. */
+export function runOf(
+  runId: unknown,
+  recorded: unknown,
+  noteChars: unknown,
+): Pick<Completion, "runId" | "feedbackRecorded" | "feedbackNoteChars"> {
+  return {
+    ...(typeof runId === "string" && runId ? { runId } : {}),
+    ...(typeof recorded === "boolean"
+      ? { feedbackRecorded: recorded, feedbackNoteChars: amountOf(noteChars) ?? 0 }
+      : {}),
+  };
+}
+
 /** The completion `loom.done` carried; null when it holds no time. A cost with a status this
  *  dashboard does not know, or none, reads as unknown. */
 export function completionOf(raw: unknown): Completion | null {
@@ -208,26 +225,32 @@ export function completionOf(raw: unknown): Completion | null {
   if (durationMs === null) return null;
   const cost = amountOf(raw.cost_usd);
   const status = raw.cost_status === "reported" || raw.cost_status === "estimated" ? raw.cost_status : null;
-  const feedback =
-    typeof raw.feedback_recorded === "boolean"
-      ? { feedbackRecorded: raw.feedback_recorded, feedbackNoteChars: amountOf(raw.feedback_note_chars) ?? 0 }
-      : {};
+  const run = runOf(raw.run_id, raw.feedback_recorded, raw.feedback_note_chars);
   return cost !== null && status
-    ? { costUsd: cost, costStatus: status, durationMs, ...feedback }
-    : { costUsd: null, costStatus: "unknown", durationMs, ...feedback };
+    ? { costUsd: cost, costStatus: status, durationMs, ...run }
+    : { costUsd: null, costStatus: "unknown", durationMs, ...run };
 }
 
-/** A label an answer's run can hold; a submit also takes `retracted`, which withdraws the
- *  caller's label. */
-export type AnswerLabel = "correct" | "partly_correct" | "wrong" | "unsure";
+/** The labels an answer's run can hold; a submit also takes `retracted`, which withdraws
+ *  the caller's label. */
+export const ANSWER_LABELS = ["correct", "partly_correct", "wrong", "unsure"] as const;
+export type AnswerLabel = (typeof ANSWER_LABELS)[number];
 
 /** POST /v1/assistant.feedback.submit (viewer): label one answer's run, or withdraw your
  *  label with `retracted`. The label is stored under the person the session stands for and
- *  replaces their earlier one; a run the caller cannot read answers as missing. */
+ *  replaces their earlier one; a run the caller cannot read answers as missing.
+ *  `drafts_opened` counts the review drafts a person's `wrong` holds on the items the
+ *  answer cited; a server a release behind sends none. */
 export async function submitAnswerFeedback(
   body: { org: string; run_id: string; label: AnswerLabel | "retracted"; note?: string },
   signal?: AbortSignal,
-): Promise<{ run_id: string; label: AnswerLabel | "retracted"; labeler_kind: string; recorded_at: string }> {
+): Promise<{
+  run_id: string;
+  label: AnswerLabel | "retracted";
+  labeler_kind: string;
+  recorded_at: string;
+  drafts_opened?: number;
+}> {
   return post("/v1/assistant.feedback.submit", body, signal);
 }
 

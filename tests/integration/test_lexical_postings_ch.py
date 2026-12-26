@@ -1,10 +1,11 @@
 """knowledge.search's lexical leg over a namespace whose postings are complete, on a
 live ClickHouse: its pages equal the text statement's on real text, the ranking reads
-the ranges of the query's terms and no column of loom.chunks, the key read and the row
-read stay at the keys, the retired versions cost their own rows, a hybrid search reads
-the stored text of its page's hits alone, and ten searches a second beside writes, a
-delete, an erasure and a merge return no row they should not, through the handler
-`knowledge.search` runs.
+the ranges of the query's terms and no column of loom.chunks, the key read, the row
+read and the read of the row's distance stay at the keys, the retired versions cost
+their own rows, a hybrid search reads stored text for the candidates of its semantic
+leg and, once its legs returned, for no more keys than its page's hits ranked without
+a row, and ten searches a second beside writes, a delete, an erasure and a merge
+return no row they should not, through the handler `knowledge.search` runs.
 
 A defect these fail on: a posting that scores another number than the chunk's text, a
 ranking that scans a namespace's postings or its chunks, a key read that is not one, a
@@ -33,6 +34,7 @@ from server.core.vectors.index import state as index_state
 from server.knowledge.app import bm25 as knowledge_bm25
 from server.knowledge.app import lexical_leg, search_legs
 from server.knowledge.app.search import HybridSearchQuery
+from server.knowledge.domain.vector_index import CANDIDATE_SPARE_KEYS
 from server.knowledge.store import chunks as chunks_repo
 from tests.integration import _copy_vectors, _postings, lexical_reference
 from tests.integration._resources import past_rate_limit, unique_org
@@ -43,6 +45,7 @@ from tests.integration.test_chunk_terms_ch import (
     ch,  # noqa: F401 — the fixture: the process's client, which reads the state
 )
 from tests.integration.test_lexical_ranked_parity_ch import (
+    COPY,
     DIM,
     NS,
     _query,
@@ -51,18 +54,23 @@ from tests.integration.test_lexical_ranked_parity_ch import (
     _vector_sql,
     _words_sql,
     exact_group_order,  # noqa: F401 — the fixture
+    tie_fills,  # noqa: F401 — the fixture
 )
 
 pytestmark = [pytest.mark.oldest_clickhouse, pytest.mark.usefixtures("ch_target_required")]
 
-# Rows a granule of loom.chunk_terms and of loom.chunk_supersessions holds.
-TERMS_GRANULE, RETIRED_GRANULE = 1024, 8192
+# Rows a granule of loom.chunk_terms, of loom.chunk_supersessions and of the copy holds.
+TERMS_GRANULE, RETIRED_GRANULE, COPY_GRANULE = 1024, 8192, 256
 # The chunks of the namespace the read bounds and the soak are measured on.
 CHUNKS = 20_000
 # The chunks of the namespace a hybrid search's reads at keys are counted on.
 FUSED_CHUNKS = 4_000
 # What the statement of a read at exact keys of loom.chunks selects after the key.
 _KEYED_READ = "doc_version, JSONExtractUInt(chunk_metadata, 'revision') AS revision"
+# What the statement of a read of distances at exact keys of the copy names them by, as
+# the query log writes a bound array. A ranking of the copy among the keys a scope
+# selects names them by a subquery.
+_KEYED_DISTANCES = "(namespace, source_uri, chunk_idx, doc_version) IN _CAST("
 
 
 def _forget() -> None:
@@ -143,15 +151,24 @@ async def _tagged(ch: CHClient, tag: str) -> list[dict[str, Any]]:  # noqa: F811
     )
 
 
+def _distance_read(statement: dict[str, Any]) -> bool:
+    """Whether `statement` reads distances at exact keys of the copy and names no other
+    table (`vector_copy.distances`)."""
+    return statement["tables"] == [COPY] and _KEYED_DISTANCES in statement["query"]
+
+
 def _kinds(statements: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
     """The leg's statements by what each is: the ranking, the key read, the row read,
-    and the reads of the org's state beside them."""
-    kinds: dict[str, list[dict[str, Any]]] = {"ranking": [], "keys": [], "rows": [], "state": []}
+    the read of the rows' distances, and the reads of the org's state beside them."""
+    names = ("ranking", "keys", "rows", "distances", "state")
+    kinds: dict[str, list[dict[str, Any]]] = {name: [] for name in names}
     for s in statements:
         if "loom.chunk_terms" in s["tables"]:
             kinds["ranking" if "lexical_bits" in s["query"] else "keys"].append(s)
         elif "loom.chunks" in s["tables"]:
             kinds["rows"].append(s)
+        elif _distance_read(s):
+            kinds["distances"].append(s)
         else:
             kinds["state"].append(s)
     return kinds
@@ -174,12 +191,15 @@ async def test_the_real_text_replay_gives_the_text_statement_s_pages(
     ch: CHClient,  # noqa: F811
     exact_group_order: None,  # noqa: F811
     ranked_by: list[tuple[str, int]],
+    tie_fills: list[bool],  # noqa: F811
 ) -> None:
     """Pages of this repository's `docs/`, chunked and embedded as a write does, with
     the postings the view wrote, asked for their own headings and for one and two words
     of them. Fails when a page ranked from postings differs from the page one statement
     over the chunks' text orders by `(BM25 DESC, distance ASC)`, in a row, its order, a
-    score, a distance or a hit column."""
+    score, a distance or a hit column. Of the chunks of one text and context that the
+    group statement ordered at a cut, the page holds any (`lexical_reference.page`).
+    Prints how many pages hold such a chunk that the key order does not name."""
     org, model = unique_org("postings-real"), "fake-ngram-fixture"
     set_query_tag("test.lexical_postings.real")
     rows, headings = _real_rows(org, model)
@@ -205,9 +225,15 @@ async def test_the_real_text_replay_gives_the_text_statement_s_pages(
         for top_k in (5, 20):
             q = await _query(ch, org, model, tokens, vector=vector, top_k=top_k)
             page = await lexical_leg.rank(q, ch=ch)
-            assert page.hits == await lexical_reference.page(q, ch=ch), (tokens, top_k)
+            expected = await lexical_reference.page(q, ch=ch, beside=page)
+            assert page.hits == expected, (tokens, top_k)
             pages += 1
     assert pages >= 120 and ranked_by == [("postings", 1)] * pages
+    print(
+        f"\n{pages} pages over {len(rows)} chunks: the group statement ordered the tie "
+        f"group of {len(tie_fills)}, and {sum(tie_fills)} of them hold a tied chunk the key "
+        "order does not name"
+    )
 
 
 async def test_the_ranking_reads_only_the_query_terms_ranges(
@@ -290,9 +316,9 @@ async def test_the_key_read_and_the_row_read_are_bounded_by_the_keys(
     ranked_by: list[tuple[str, int]],
 ) -> None:
     """The same namespace, searched for a page of one. Fails when the read that names
-    the ranked ids, or the read of their rows, selects more granules than two a key in
-    each part it touches (a key's rows can lie across the edge of two): a scan that
-    grows with the namespace selects more."""
+    the ranked ids, the read of their rows or the read of their distances from the copy
+    selects more granules than two a key in each part it touches (a key's rows can lie
+    across the edge of two): a scan that grows with the namespace selects more."""
     org, model, run = unique_org("postings-keys"), "keys-fixture", secrets.token_hex(4)
     set_query_tag("test.lexical_postings.seed")
     await _seed_words(ch, org, model, n=CHUNKS)
@@ -302,20 +328,32 @@ async def test_the_key_read_and_the_row_read_are_bounded_by_the_keys(
     page, sent = await _leg(ch, q, f"test.lexical_postings.{run}.keys")
     assert len(page.hits) == 1 and ranked_by == [("postings", 1)]
     assert page.hits == await lexical_reference.page(q, ch=ch)
-    # One ranking, one key read and one row read, and no other read of either table.
-    assert [len(sent[kind]) for kind in ("ranking", "keys", "rows")] == [1, 1, 1]
-    [keys], [rows] = sent["keys"], sent["rows"]
+    # One ranking, one key read, one row read and one read of the row's distance, and
+    # no other read of the postings, the chunks or the copy.
+    kinds = ("ranking", "keys", "rows", "distances")
+    assert [len(sent[kind]) for kind in kinds] == [1, 1, 1, 1]
+    assert not any(COPY in s["tables"] for s in sent["state"])
+    [keys], [rows], [distances] = sent["keys"], sent["rows"], sent["distances"]
     read = 1  # the page's one id
     assert keys["tables"] == ["loom.chunk_terms"]
     assert 0 < int(keys["marks"]) <= 2 * read * int(keys["parts"]), keys
     assert int(keys["read_rows"]) <= TERMS_GRANULE * int(keys["marks"])
     assert "loom.chunks" in rows["tables"] and "loom.chunk_terms" not in rows["tables"]
     assert 0 < int(rows["marks"]) <= 2 * read * int(rows["parts"]), rows
+    # The copy sorts a row by its set and cluster before its key. The fixture's copy
+    # rows are all of one set and cluster (`_copy_vectors.COPY_WRITTEN`), so they lie in
+    # the order of their keys, as the chunk rows do, and a key's are in two granules at
+    # most, of the `CHUNKS / COPY_GRANULE` the namespace's fill.
+    assert 0 < int(distances["marks"]) <= 2 * read * int(distances["parts"]), distances
+    assert int(distances["read_rows"]) <= COPY_GRANULE * int(distances["marks"])
     print(
         f"\nkey read of {read} id: {keys['marks']} granule(s) of {keys['parts']} part(s), "
         f"{keys['read_rows']} rows, {keys['read_bytes']} B, {keys['cpu_us']} us CPU\n"
         f"row read of {read} key: {rows['marks']} granule(s) of {rows['parts']} part(s), "
-        f"{rows['read_rows']} rows, {rows['read_bytes']} B, {rows['cpu_us']} us CPU"
+        f"{rows['read_rows']} rows, {rows['read_bytes']} B, {rows['cpu_us']} us CPU\n"
+        f"distance read of {read} key: {distances['marks']} granule(s) of "
+        f"{distances['parts']} part(s), {distances['read_rows']} rows, "
+        f"{distances['read_bytes']} B, {distances['cpu_us']} us CPU"
     )
 
 
@@ -327,24 +365,30 @@ async def _fused(
     pooled_rows: bool,
 ) -> tuple[list[Any], int, dict[str, list[dict[str, Any]]]]:
     """One hybrid search of the legs: its page, how many hits of the page were ranked
-    without their row, and the reads it made at exact keys of loom.chunks by what each
-    names: `rows` (the stored text), `distances` (the vector and no stored text) and
-    `held` (neither)."""
-    set_query_tag(tag)
+    without their row, and the reads it made at exact keys by what each names: `pool`
+    (the stored text, read by a leg for hits of its own), `rows` (the stored text, read
+    once the legs returned), `distances` (a vector and no stored text, of loom.chunks
+    or of the copy) and `held` (neither), the last two in the legs or after them."""
+    set_query_tag(f"{tag}.legs")
     legs = await search_legs.collect(
         q, "hybrid", fusion=search_legs.read_fusion(1.0), pooled_rows=pooled_rows
     )
+    set_query_tag(tag)
     ranked = await legs.ranked()
     page, _ = await legs.read(ranked)
     set_query_tag("")
-    keyed: dict[str, list[dict[str, Any]]] = {"rows": [], "distances": [], "held": []}
-    for s in await _tagged(ch, tag):
-        # A read at exact keys returns each row's revision beside its key.
-        if "loom.chunks" not in s["tables"] or _KEYED_READ not in s["query"]:
-            continue
-        columns = _columns(s, "loom.chunks")
-        kind = "rows" if "content" in columns else "distances" if "embedding" in columns else "held"
-        keyed[kind].append(s)
+    keyed: dict[str, list[dict[str, Any]]] = {"pool": [], "rows": [], "distances": [], "held": []}
+    sent = {"pool": await _tagged(ch, f"{tag}.legs"), "rows": await _tagged(ch, tag)}
+    for text, statements in sent.items():
+        for s in statements:
+            if _distance_read(s):
+                keyed["distances"].append(s)
+            # A read at exact keys of loom.chunks returns each row's revision beside its key.
+            if "loom.chunks" not in s["tables"] or _KEYED_READ not in s["query"]:
+                continue
+            columns = _columns(s, "loom.chunks")
+            vector = "distances" if "embedding" in columns else "held"
+            keyed[text if "content" in columns else vector].append(s)
     return page, sum(hit.unread for hit in ranked), keyed
 
 
@@ -358,10 +402,14 @@ async def test_a_hybrid_search_reads_at_most_one_block_per_page_hit_and_tie(
 ) -> None:
     """A hybrid search of a namespace ranked from its postings, for a page of five, and
     the same search with a lexical leg that reads the row of every pooled hit. Fails
-    when the two pages differ, when the stored text is read at a key that is no hit of
-    the page, when a vector is read without text for more keys than the ranked window
-    and a tie at the fused cut hold, when such a read names a text column, or when a
-    read at keys selects more than two granules a key in each part it touches."""
+    when the two pages differ; when the legs read stored text for more keys than the
+    semantic leg's candidates (the rows it fetches and `CANDIDATE_SPARE_KEYS`); when
+    the second search's legs read it for fewer than a lexical pool more; when, once the
+    legs returned, stored text is read for another number of keys than the page's hits
+    ranked without a row, or in the second search for any; when a vector is read
+    without text for more keys than the ranked window and a tie at the fused cut hold,
+    or from a chunk row; or when a read at keys, the legs' reads of stored text aside,
+    selects more than two granules a key in each part it touches."""
     org, model, run = unique_org("postings-fused"), "fused-fixture", secrets.token_hex(4)
     set_query_tag("test.lexical_postings.seed")
     await _seed_words(ch, org, model, n=FUSED_CHUNKS)
@@ -381,28 +429,44 @@ async def test_a_hybrid_search_reads_at_most_one_block_per_page_hit_and_tie(
     page, unread, late = await _fused(ch, q, f"{tag}.late", pooled_rows=False)
     assert ranked_by == [("postings", 1), ("postings", 1)]
     assert page == expected and len(page) == top_k
-    # The stored text: of every pooled key for the leg that reads its pool, and of the
-    # page's hits no other leg returned for the read after fusion.
-    assert _returned(pooled["rows"]) >= wide
+    # The stored text. The semantic leg reads it for the candidates it ranked from the
+    # copy, and the lexical leg for every pooled key where it reads its pool. Once the
+    # legs returned it is read only for the page's hits no leg returned a row for.
+    semantic = wide + CANDIDATE_SPARE_KEYS
+    assert 0 < _returned(late["pool"]) <= semantic
+    assert _returned(pooled["pool"]) >= _returned(late["pool"]) + wide
+    assert _returned(pooled["rows"]) == 0
     assert 0 < _returned(late["rows"]) == unread <= top_k
-    # A vector without text: only of keys that share a score, inside the leg's ranked
-    # window or at the fused cut.
-    assert _returned(late["distances"]) <= 2 * wide + wide
-    for s in late["distances"]:
-        assert not {"content", "context", "content_lc", "context_lc"} & _columns(s, "loom.chunks")
+    # A vector without text is a copy row's, read for the keys that share a score, inside
+    # the leg's ranked window or at the fused cut, and for the page's hits whose rows are
+    # read once the legs returned. No read at keys of loom.chunks names the vector, so
+    # none reads a text column beside one.
+    assert 0 < _returned(late["distances"]) <= 2 * wide + wide
+    keyed = [*late["pool"], *late["rows"], *late["distances"], *late["held"]]
+    assert not any("embedding" in _columns(s, "loom.chunks") for s in keyed)
+    # A read at keys selects two granules a key at most in each part it touches. Here
+    # that tells a read of the copy from a scan, for fewer keys than half the
+    # `FUSED_CHUNKS / COPY_GRANULE` granules the namespace's copy rows fill. The legs'
+    # reads of stored text are left out: the namespace's chunk rows are fewer than the
+    # 8,192 one granule of loom.chunks may hold, so a scan of them selects no more than
+    # a read at the semantic leg's candidates does.
+    # `test_the_key_read_and_the_row_read_are_bounded_by_the_keys` tells those two
+    # apart, on a larger namespace.
     for s in [*late["rows"], *late["distances"], *late["held"]]:
         assert 0 < int(s["marks"]) <= 2 * int(s["result_rows"]) * int(s["parts"]), s
 
     def cost(statements: list[dict[str, Any]]) -> str:
+        marks = sum(int(s["marks"]) for s in statements)
         rows = sum(int(s["read_rows"]) for s in statements)
         size = sum(int(s["read_bytes"]) for s in statements)
-        return f"{_returned(statements)} key(s), {rows} rows, {size} B"
+        return f"{_returned(statements)} key(s), {marks} granule(s), {rows} rows, {size} B"
 
     print(
-        f"\npooled leg, text and vector at keys: {cost(pooled['rows'])}\n"
-        f"after fusion, text and vector at keys: {cost(late['rows'])}\n"
-        f"after fusion, vector alone at keys: {cost(late['distances'])}\n"
-        f"after fusion, keys alone: {cost(late['held'])}"
+        f"\nlegs, the lexical one reading its pool, text at keys: {cost(pooled['pool'])}\n"
+        f"legs, the lexical one reading no row, text at keys: {cost(late['pool'])}\n"
+        f"after those legs, text at keys: {cost(late['rows'])}\n"
+        f"in those legs and after them, distances at keys: {cost(late['distances'])}\n"
+        f"in those legs and after them, keys alone: {cost(late['held'])}"
     )
 
 

@@ -115,7 +115,7 @@ def _registered(monkeypatch: pytest.MonkeyPatch, verbs: dict[str, tuple[Any, ...
         if defs and isinstance(defs[0], Exception):
             raise defs[0]
         return namespace_ontology.OntologySnapshot(
-            entries=(), relations=relations.index(defs), relation_map=relation_map.build(defs)
+            relations=relations.index(defs), relation_map=relation_map.build(defs)
         )
 
     monkeypatch.setattr(namespace_ontology, "load_snapshot", load)

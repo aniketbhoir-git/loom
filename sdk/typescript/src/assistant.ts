@@ -56,15 +56,16 @@ export interface AssistantCitation {
   ref: string;
   /** A verified help citation's section anchor on its page; '' otherwise. */
   anchor: string;
-  /** The cited item's title. */
+  /** The cited item's title; for a decision, the title of the source its quote is from. */
   title: string;
-  /** The item's https link at its source. */
+  /** The item's https link at its source; for a decision, its quote's link, at the quote's
+   *  offset when the read places the quote on the recording it opens. */
   link: string;
-  /** The date to show, ISO UTC: the modified date, else the created one. */
+  /** The date to show, ISO UTC: the modified date (for a decision, its said time), else the created one. */
   date: string;
-  /** Which date `date` is: `created`, `modified`, or '' for none. */
+  /** Which date `date` is: `created`, `modified` (for a decision, its said time), or '' for none. */
   dateKind: "created" | "modified" | "";
-  /** When the item last changed at its source, ISO UTC. */
+  /** When the item last changed at its source, ISO UTC; for a decision, its `decision.saidAt`. */
   modifiedAt: string;
   /** When the item was created at its source, ISO UTC. */
   createdAt: string;
@@ -107,6 +108,50 @@ export interface AssistantCitation {
   fetchedAt: string;
   /** For live: how many rows the call's reply carried; null otherwise. */
   rowCount: number | null;
+  /** For a citation of a decision, where it came from, its quote, who decided it and owns
+   *  it, and the line to show; null for any other, and from an older server. Its `title`,
+   *  `link` and `date` are then the quote's source title, its link at the quote's offset
+   *  and when it was said. */
+  decision: CitationDecision | null;
+}
+
+/** The decision a verified memory citation names, as the read it matched served it. A text
+ *  field the read did not carry is ''. */
+export interface CitationDecision {
+  /** Where the decision came from: `meeting`, `chat`, `document` or `recorded`. */
+  origin: string;
+  /** The title of the source the decision's quote is from, on one line. */
+  sourceTitle: string;
+  /** Who said the decision's quote, as the source labels them. */
+  speaker: string;
+  /** When the quote was said, else when the decision was made, ISO UTC. */
+  saidAt: string;
+  /** Milliseconds into the recording where the quote starts; null for none. */
+  offsetMs: number | null;
+  /** The recording file `offsetMs` counts from, 1-based, when there are several; 0 for one
+   *  file or none, and for file 1 when only a search hit gives the quote. */
+  recordingFile: number;
+  /** Who made the decision, as its row names them. */
+  decisionMaker: string;
+  /** How the decision maker is known: `stated`, `field`, `asserted`, `reviewed` or `self`;
+   *  `field` and `asserted` are leads no person confirmed. '' with no decision maker. */
+  decisionMakerBasis: string;
+  /** Whether the decision maker resolved to a person the reader can read; the line quotes a
+   *  name that did not. */
+  decisionMakerResolved: boolean;
+  /** Who carries the decision out, as its row names them. */
+  owner: string;
+  /** How the owner is known: `stated`, `field`, `asserted` or `reviewed`; `field` and
+   *  `asserted` are leads no person confirmed. '' with no owner. */
+  ownerBasis: string;
+  /** Whether the owner resolved to a person the reader can read; the line quotes a name that
+   *  did not. */
+  ownerResolved: boolean;
+  /** The memory version the citation names, as a decimal string. */
+  version: string;
+  /** The line every client shows; each name and title in it is folded to NFKC, without
+   *  double quotes, semicolons or their look-alikes, and cut to 80 characters. */
+  line: string;
 }
 
 /** One document set a sql citation's statement read: every filter of the set as the op
@@ -306,18 +351,30 @@ export interface AssistantAnswer {
   charts: AssistantChart[];
   /** The charts it left out, each with why; [] from an older server. */
   chartsDropped: ChartDropped[];
+  /** Why the outbound screen withheld an answer written for an audience wider than its
+   *  asker, with no text, citation or chart: `block` (it held what the org keeps out of
+   *  shared conversations) or `unavailable` (the screen could not run); '' when it did
+   *  not, and from an older server. */
+  screenWithheld: string;
 }
 
 /** A label on an answer's run; `retracted` withdraws the caller's label. */
 export type AnswerLabel = "correct" | "partly_correct" | "wrong" | "unsure" | "retracted";
 
-/** What `feedback` answers: the label stored, whether a person or automation gave it, and
- *  when. */
+/** What `feedback` answers: the label stored, whether a person or automation gave it, when,
+ *  and what it opened for the namespace's maintainers. */
 export interface AnswerFeedback {
   run_id: string;
   label: AnswerLabel;
   labeler_kind: string;
   recorded_at: string;
+  /** The review drafts (open knowledge reports on the items the answer cited) the label
+   *  holds, filed now or by an earlier send of it; 0 for any label but a person's `wrong`,
+   *  and absent from an older server. */
+  drafts_opened?: number;
+  /** True when the label waits for the admins of the answer's namespace as an answer report
+   *  (a person's thumbs-down with a note); absent from an older server. */
+  answer_report?: boolean;
 }
 
 export type AssistantEvent = { type: "text"; text: string } | { type: "answer"; answer: AssistantAnswer };
@@ -479,6 +536,7 @@ export function assistantChat(transport: Transport): AssistantChat {
         live: null,
         charts: [],
         chartsDropped: [],
+        screenWithheld: "",
       };
       // What the answer echoed of what it read, as the server sent it.
       const echo: Record<string, unknown> = {};
@@ -675,6 +733,7 @@ function citationOf(c: Record<string, unknown>): AssistantCitation {
     parameterDigest: text(c.parameter_digest),
     fetchedAt: text(c.fetched_at),
     rowCount: typeof c.row_count === "number" && Number.isInteger(c.row_count) ? c.row_count : null,
+    decision: isObject(c.decision) ? decisionOf(c.decision) : null,
   };
 }
 
@@ -702,6 +761,27 @@ function docSetOf(d: Record<string, unknown>): AssistantCitationDocSet {
     documents: count(d.documents),
     truncated: d.truncated === true,
     cut: text(d.cut),
+  };
+}
+
+/** A citation's decision as the server sent it; a field it leaves out reads as empty, and an
+ *  offset that is no whole count of milliseconds as null. */
+function decisionOf(d: Record<string, unknown>): CitationDecision {
+  return {
+    origin: text(d.origin),
+    sourceTitle: text(d.source_title),
+    speaker: text(d.speaker),
+    saidAt: text(d.said_at),
+    offsetMs: typeof d.offset_ms === "number" && Number.isInteger(d.offset_ms) && d.offset_ms >= 0 ? d.offset_ms : null,
+    recordingFile: count(d.recording_file),
+    decisionMaker: text(d.decision_maker),
+    decisionMakerBasis: text(d.decision_maker_basis),
+    decisionMakerResolved: d.decision_maker_resolved === true,
+    owner: text(d.owner),
+    ownerBasis: text(d.owner_basis),
+    ownerResolved: d.owner_resolved === true,
+    version: text(d.version),
+    line: text(d.line),
   };
 }
 
@@ -819,6 +899,7 @@ function fold(event: Record<string, unknown>, answer: AssistantAnswer, echo: Rec
   if (event.object === "loom.done") {
     answer.completion = completionOf(event.completion);
     answer.ignoredArgs = (Array.isArray(event.ignored_args) ? event.ignored_args : []).map(String);
+    answer.screenWithheld = typeof event.screen_withheld === "string" ? event.screen_withheld : "";
     return "";
   }
   // The steps so far while the answer streams, which the answer carries; the end of its

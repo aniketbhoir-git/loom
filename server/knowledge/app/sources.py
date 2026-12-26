@@ -634,7 +634,7 @@ async def _probe_new(
         # An attestation, if any, is the call's own: it covers every private repository.
         attested = bool(input.kind_options and input.kind_options.private_repositories_attested)
         rules = bool(input.kind_options and input.kind_options.board_rules)
-        probed = _probe_options(kind, probed, attested, board_rules=rules)
+        probed = _probe_options(kind, probed, attested, projects_read=rules)
         found, checked, items = await _probed(kind, items, probed, input.credential)
         return _sample_answer(found, checked, kind, items), items, config, {}, found
     from server.knowledge.app import slack_sources
@@ -761,19 +761,19 @@ def _probe_options(
     config: dict[str, Any],
     attested: bool | Collection[int],
     *,
-    board_rules: bool = False,
+    projects_read: bool = False,
 ) -> dict[str, Any]:
     """`config` as a probe of the kind's items reads it: a github source's with the private
     repositories a person `attested` (GitHub's ids, or True for every one the call attests),
     the only private ones its sample may read (`source_probes.GITHUB_ATTESTED`), and
-    whether it has board rules or boards on items the probe does not read
-    (`source_probes.GITHUB_BOARD_RULES`)."""
+    whether it needs the projects read for board rules or for boards on items the probe
+    does not read (`source_probes.GITHUB_PROJECTS_READ`)."""
     if kind != "github":
         return config
     return {
         **config,
         source_probes.GITHUB_ATTESTED: attested,
-        source_probes.GITHUB_BOARD_RULES: board_rules,
+        source_probes.GITHUB_PROJECTS_READ: projects_read,
     }
 
 
@@ -1798,8 +1798,8 @@ async def _source_access(src: KnowledgeSource, caller: _Caller) -> tuple[bool, b
     current operator's (`crawl_sources.require_operator`); a crawl source is never owned.
     A worker source shows none of its private details, and whether the caller owns a
     source worker's registration is `_worker_registration`'s answer."""
-    if domain.is_worker_source(src) or src.credential_mode == "shared":
-        return False, _details_for_any_reader(src)
+    if (anyone := _details_for_any_reader(src)) is not None:
+        return False, anyone
     if src.credential_mode == "crawl":
         from server.knowledge.app.crawl_sources import require_operator
 
@@ -1828,10 +1828,13 @@ async def _source_access(src: KnowledgeSource, caller: _Caller) -> tuple[bool, b
             return True, False
 
 
-def _details_for_any_reader(src: KnowledgeSource) -> bool:
-    """Whether every reader of `src`'s namespace is shown its private details, as for a
-    shared source, whose details are the namespace's, and never a worker source."""
-    return src.credential_mode == "shared" and not domain.is_worker_source(src)
+def _details_for_any_reader(src: KnowledgeSource) -> bool | None:
+    """Whether every reader of `src`'s namespace is shown its private details: true for a
+    shared source, whose details are the namespace's, false for a worker source, which
+    shows none; None for any other, whose details turn on the caller (`_source_access`)."""
+    if domain.is_worker_source(src):
+        return False
+    return True if src.credential_mode == "shared" else None
 
 
 async def _admin_reads(src: KnowledgeSource, viewer: _WorkerViewer) -> bool:
@@ -2023,15 +2026,12 @@ async def handle_knowledge_source_list(
     )
     rated: list[KnowledgeSource] = []  # the sources whose budget the caller may be shown
     shown_details: list[bool] = []  # per source, whether the caller is shown its details
-    counted: set[str] = set()  # the sources whose sync counts the caller is shown
     synced: set[str] = set()  # the sources whose sync block the caller is shown
     for s in found:
         owned, details = await _source_access(s, caller)
         shown_details.append(details)
         if _rate_shown(s, details):
             rated.append(s)
-        if details and domain.served(s):
-            counted.add(s.name)
         if _sync_block_shown(s, details):
             synced.add(s.name)
         detail = sync_details[s.name]
@@ -2115,12 +2115,14 @@ async def handle_knowledge_source_list(
         sync_block_shown=synced,
     )
     applied = await _fill_unresolved(input, found, entries)
-    await _fill_profiles(
+    # The sources whose sync counts the caller is shown.
+    counted = {s.name for s, d in zip(found, shown_details, strict=True) if d and domain.served(s)}
+    await _fill_listed_profiles(
         input.org,
         input.namespace,
         found,
         entries,
-        states,
+        sync_details,
         counted,
         admin=lambda: viewer.admin(found[0]),
     )
@@ -2276,12 +2278,12 @@ async def _fill_mailboxes(
         entry.mailboxes = mail_guard.shown(config, stored, verdicts)
 
 
-async def _fill_profiles(
+async def _fill_listed_profiles(
     org: str,
     namespace: str,
     found: Sequence[KnowledgeSource],
     entries: Sequence[KnowledgeSourceEntry],
-    states: Mapping[str, Mapping[str, str]],
+    sync_details: Mapping[str, Mapping[str, Any]],
     counted: Set[str],
     *,
     admin: Callable[[], Awaitable[bool]],
@@ -2289,12 +2291,11 @@ async def _fill_profiles(
     """Each listed source's reference extractors and re-derivation, from its stored
     profile, read for every source this server syncs in one statement per batch of
     sources (`source_profile.read_profile_rows`). Its extractors: id, version and origin
-    wherever the source is listed, the counters its sync state holds since each
-    version first ran for the sources in `counted`, zero for the others, and each one's
-    audit for a namespace admin (`admin`, `link_audits.fill_serving`); its
-    re-derivation from the same profiles (`_fill_derivations`).
-    A failed read, or a source's row that does not decode, leaves both empty and is
-    noted."""
+    wherever the source is listed, the counters its sync detail (`sync_details`) holds
+    since each version first ran for the sources in `counted`, zero for the others, and
+    each one's audit for a namespace admin (`admin`, `link_audits.fill_serving`); its
+    re-derivation from the same profiles (`_fill_derivations`). A failed read, or a
+    source's row that does not decode, leaves both empty and is noted."""
     synced = [s for s in found if not domain.is_worker_source(s)]
     if not synced:
         return
@@ -2313,8 +2314,7 @@ async def _fill_profiles(
             degradations.partial("knowledge.source.list", "profile_unread", e)
             continue
         out[s.name] = stored
-        detail = _state_detail(states.get(s.name)) if s.name in counted else {}
-        counts = detail.get("extractor_counts")
+        counts = sync_details[s.name].get("extractor_counts") if s.name in counted else None
         counts = counts if isinstance(counts, Mapping) else {}
         by_name[s.name].extractors = [
             SourceExtractor(
@@ -2419,7 +2419,7 @@ async def source_syncs(org: str, namespace: str) -> list[tuple[str, str, Knowled
             state,
             _state_detail(state),
             now,
-            details=_details_for_any_reader(s),
+            details=_details_for_any_reader(s) is True,
             excluded=_exclusions(s, lists.get(s.name)),
         )
         out.append((s.name, domain.wire_kind(s), sync))
@@ -2732,7 +2732,7 @@ async def handle_knowledge_source_inspect(
         await _fill_decisions(src, output)
         await _fill_retirements(src, output, viewer)
         await _fill_rate(src, output, viewer, detail, details=details)
-        await _fill_profile(src, output, counts=details and domain.served(src))
+        await _fill_inspected_profile(src, output, counts=details and domain.served(src))
         await _fill_controls(src, output, views, viewer)
         await _fill_tiers([src], [output], viewer)
         output.archive_imports = await _archive_imports(src, viewer)
@@ -2847,8 +2847,8 @@ async def _inspect_plan(input: KnowledgeSourceInspectInput) -> source_access.Rea
     return await source_access.prepare(input.org, [input.namespace])
 
 
-async def _fill_profile(
-    src: KnowledgeSource, output: KnowledgeSourceInspectOutput, *, counts: bool = False
+async def _fill_inspected_profile(
+    src: KnowledgeSource, output: KnowledgeSourceInspectOutput, *, counts: bool
 ) -> None:
     """The source's stored link profile and its version, as the profile file of
     `update --profile-file` holds it, and its re-derivation, with the lap's counts where
@@ -4039,7 +4039,7 @@ async def probe_config(
     if src.kind != "slack":
         rules = bool(src.kind_options.get(github.BOARD_RULES.key))
         attested = github.attested_ids(src.kind_options)
-        return _probe_options(src.kind, src.config, attested, board_rules=rules)
+        return _probe_options(src.kind, src.config, attested, projects_read=rules)
     from server.knowledge.app.slack_sources import config_of
 
     if detail is None:
@@ -5441,7 +5441,7 @@ async def _update_plan(
         {"include": include}
         if include is not None
         else _probe_options(
-            src.kind, src.config, github.attested_ids(src.kind_options), board_rules=boards
+            src.kind, src.config, github.attested_ids(src.kind_options), projects_read=boards
         )
     )
     probed = new

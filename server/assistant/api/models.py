@@ -1,6 +1,7 @@
 """Wire models of `assistant.ask`, one question to the Loom assistant answered whole, of
-`assistant.feedback.submit`, a label on an answer's run, and of `assistant.feedback.list`,
-the labelled answers of a namespace."""
+`assistant.feedback.submit`, a label on an answer's run, of `assistant.feedback.list`, the
+labelled answers of a namespace, and of `assistant.feedback.close`, an admin settling a
+label that waits as an answer report."""
 
 from __future__ import annotations
 
@@ -32,6 +33,8 @@ from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.knowledge.api.models_docset import DateBasis
 from server.knowledge.api.models_knowledge import NamedNamespaces
+from server.memory.api.models_trust import Origin
+from server.memory.domain.decision_schema import Basis
 from server.operations.arguments import PerItemInput
 
 # What one request carries: the chat route holds its messages to the same bounds.
@@ -261,6 +264,82 @@ class CitationDocSet(BaseModel):
     )
 
 
+class CitationDecision(BaseModel):
+    """The decision a verified memory citation names, as the read it matched served it."""
+
+    origin: Origin = Field(
+        description="Where the decision came from: meeting, chat, document or recorded."
+    )
+    source_title: Annotated[str, CONTENT] = Field(
+        default="",
+        description="The title of the source the decision's quote is from, on one line.",
+    )
+    speaker: Annotated[str, CONTENT] = Field(
+        default="", description="Who said the decision's quote, as the source labels them."
+    )
+    said_at: str = Field(
+        default="",
+        description="When the quote was said, else when the decision was made, ISO UTC.",
+    )
+    offset_ms: int | None = Field(
+        default=None,
+        ge=0,
+        description="Milliseconds into the recording where the quote starts; null for none.",
+    )
+    recording_file: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "The recording file `offset_ms` counts from, 1-based, when there are several; "
+            "0 for one file or none, and for file 1 when only a search hit gives the quote."
+        ),
+    )
+    decision_maker: Annotated[str, CONTENT] = Field(
+        default="", description="Who made the decision, as its row names them."
+    )
+    decision_maker_basis: Basis | None = Field(
+        default=None,
+        description=(
+            "How the decision maker is known: stated, field, asserted, reviewed or self; "
+            "field and asserted are leads no person confirmed. Null with no decision maker."
+        ),
+    )
+    decision_maker_resolved: bool = Field(
+        default=False,
+        description=(
+            "Whether the decision maker resolved to a person the reader can read; the line "
+            "quotes a name that did not."
+        ),
+    )
+    owner: Annotated[str, CONTENT] = Field(
+        default="", description="Who carries the decision out, as its row names them."
+    )
+    owner_basis: Basis | None = Field(
+        default=None,
+        description=(
+            "How the owner is known: stated, field, asserted or reviewed; field and asserted "
+            "are leads no person confirmed. Null with no owner."
+        ),
+    )
+    owner_resolved: bool = Field(
+        default=False,
+        description=(
+            "Whether the owner resolved to a person the reader can read; the line quotes a "
+            "name that did not."
+        ),
+    )
+    version: str = Field(
+        default="", description="The memory version the citation names, as a decimal string."
+    )
+    line: Annotated[str, CONTENT] = Field(
+        default="",
+        description=(
+            "The line every client shows; each name and title in it is folded to NFKC, "
+            "without double quotes, semicolons or their look-alikes, and cut to 80 characters."
+        ),
+    )
+
+
 class AssistantCitation(BaseModel):
     """One citation an answer wrote, as Loom checked it when the answer ended."""
 
@@ -283,17 +362,40 @@ class AssistantCitation(BaseModel):
     # The fields below are copied from the item of the read a verified citation matched;
     # each is '', empty or false on an unverified or help citation, and where that read
     # carried none.
-    title: str = Field(default="", description="The cited item's title.")
-    link: str = Field(default="", description="The item's https link at its source.")
+    title: str = Field(
+        default="",
+        description=(
+            "The cited item's title; for a decision, the title of the source its quote is "
+            "from, which a `search.query` hit serves."
+        ),
+    )
+    link: str = Field(
+        default="",
+        description=(
+            "The item's https link at its source; for a decision, its quote's link, at the "
+            "quote's offset when the read places the quote on the recording it opens."
+        ),
+    )
     date: str = Field(
         default="",
-        description="The date to show, ISO UTC: the modified date, else the created one.",
+        description=(
+            "The date to show, ISO UTC: the modified date (for a decision, its said time), "
+            "else the created one."
+        ),
     )
     date_kind: DateKind = Field(
-        default="", description="Which date `date` is: created, modified, or '' for none."
+        default="",
+        description=(
+            "Which date `date` is: created, modified (for a decision, its said time), or '' "
+            "for none."
+        ),
     )
     modified_at: str = Field(
-        default="", description="When the item last changed at its source, ISO UTC."
+        default="",
+        description=(
+            "When the item last changed at its source, ISO UTC; for a decision, its "
+            "`decision.said_at`."
+        ),
     )
     created_at: str = Field(
         default="", description="When the item was created at its source, ISO UTC."
@@ -378,6 +480,13 @@ class AssistantCitation(BaseModel):
     )
     row_count: int | None = Field(
         default=None, ge=0, description="For live: how many rows the call's reply carried."
+    )
+    decision: CitationDecision | None = Field(
+        default=None,
+        description=(
+            "For a citation of a decision, where it came from, its quote, who decided it and "
+            "owns it, and the line to show; null for any other."
+        ),
     )
 
 
@@ -501,7 +610,8 @@ CHART_RECEIPT_MAX: Final = 100
 LOWER_BOUND_NOTE: Final = " (lower bound)"
 
 ChartMark = Literal["bar", "line", "point", "arc"]
-# Why a chart an answer declared was left out.
+# Why a chart an answer declared was left out: a refusal of its declaration, or
+# `screened`, for a chart the outbound screen masked anything in.
 DropReason = Literal[
     "unknown_receipt",
     "missing_column",
@@ -510,6 +620,7 @@ DropReason = Literal[
     "too_many_series",
     "too_many_charts",
     "rows_cut",
+    "screened",
 ]
 
 
@@ -564,9 +675,16 @@ class ChartDropped(BaseModel):
     reason: DropReason = Field(
         description=(
             "Why it was left out: unknown_receipt, missing_column, non_numeric, "
-            "too_many_points, too_many_series, too_many_charts or rows_cut."
+            "too_many_points, too_many_series, too_many_charts, rows_cut, or screened (the "
+            "outbound screen masked something in it, for an audience wider than the asker)."
         )
     )
+
+
+# Why the outbound screen withheld an answer for an audience wider than its asker: `block`
+# (it found what the org keeps out of a shared audience) or `unavailable` (it could not
+# run); '' when it did not.
+ScreenWithheld = Literal["", "block", "unavailable"]
 
 
 class AssistantAskOutput(AudienceEcho):
@@ -647,6 +765,15 @@ class AssistantAskOutput(AudienceEcho):
     namespaces_unread_count: int | None = Field(default=None, ge=0)
     # The `live` option this answer applied; null when the request left it unset.
     live: bool | None = None
+    screen_withheld: ScreenWithheld = Field(
+        default="",
+        description=(
+            "Why the outbound screen withheld the answer, for an audience wider than the "
+            "asker: block (it holds what the org keeps out of shared conversations) or "
+            "unavailable (the screen could not run); '' when it did not. A withheld answer "
+            "has no text, citation or chart."
+        ),
+    )
 
 
 class AssistantFeedbackSubmitInput(BaseModel):
@@ -654,6 +781,7 @@ class AssistantFeedbackSubmitInput(BaseModel):
     run_id: str = Field(
         ...,
         pattern=RUN_ID_PATTERN,
+        examples=["assistant-0123456789abcdef0123456789abcdef"],
         description="The answer's run id: `run_id` on assistant.ask, `id` on the chat stream.",
     )
     label: AnswerLabel = Field(
@@ -681,6 +809,12 @@ class AssistantFeedbackSubmitOutput(BaseModel):
     labeler_kind: LabelerKind
     # When the server stored the label.
     recorded_at: datetime
+    # Review drafts (knowledge reports on the items the answer cited) this submit filed or
+    # found, whatever their state, on the items still at their cited version in a
+    # namespace the labeler reads; 0 for any label but a person's wrong.
+    drafts_opened: int = 0
+    # True when the label waits for the home namespace's admins as an answer report.
+    answer_report: bool = False
 
 
 class AssistantFeedbackListInput(PerItemInput, AudienceInput):
@@ -690,7 +824,7 @@ class AssistantFeedbackListInput(PerItemInput, AudienceInput):
         None,
         description=(
             "Answers finished at or after this time; default 30 days before `until`, or "
-            "answer_feedback_retention_days before it when `run_id` is set."
+            "answer_feedback_retention_days before it when `run_id` or `open_only` is set."
         ),
     )
     until: datetime | None = Field(
@@ -719,6 +853,13 @@ class AssistantFeedbackListInput(PerItemInput, AudienceInput):
             "otherwise its label comes with note_withheld."
         ),
     )
+    open_only: bool = Field(
+        False,
+        description=(
+            "Only answers with a waiting answer report; `since` then defaults to the "
+            "retention window."
+        ),
+    )
     limit: int = Field(50, ge=1, le=MAX_LIST_LIMIT, description="Answers per page, at most 200.")
     cursor: str = Field(
         "", max_length=512, description="next_cursor of the previous page; empty for the first."
@@ -744,6 +885,9 @@ class AnswerLabelItem(BaseModel):
     note_withheld: bool = False
     # True once an admin closed the label; a newer label from the same labeler reopens it.
     closed: bool = False
+    # True when this label waits for the home namespace's admins as an answer report: a
+    # person's label other than correct, with a note, not closed.
+    waiting: bool = False
 
 
 class EffectiveLabel(BaseModel):
@@ -784,3 +928,20 @@ class AssistantFeedbackListOutput(AudienceEcho):
     items: list[AnswerFeedbackItem] = Field(default_factory=list)
     # Pass as `cursor` for the next page; '' on the last.
     next_cursor: str = ""
+
+
+class AssistantFeedbackCloseInput(BaseModel):
+    org: str
+    run_id: str = Field(..., pattern=RUN_ID_PATTERN, description="The answer's run id.")
+    labeler: str = Field(
+        ...,
+        min_length=1,
+        max_length=320,
+        description="The labeler of the label to close, as the list and the worklist name it.",
+    )
+
+
+class AssistantFeedbackCloseOutput(BaseModel):
+    # False when that labeler's label on the run is not a waiting answer report: not a
+    # person's wrong, partly_correct or unsure with a note, or already closed.
+    closed: bool

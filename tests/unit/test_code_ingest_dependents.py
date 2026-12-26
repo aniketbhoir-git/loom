@@ -22,7 +22,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 from server.code.app.index import dependents as d
 from server.code.app.index import ingest, ingest_parse
 from server.code.app.index.denylist import Denylist
-from server.code.app.index.dependent_pages import Scan
+from server.code.app.index.dependent_pages import Scan, target_batches
 from server.code.store.index import CodeRepo
 from server.core.ch import sequential_reads_active
 from server.settings import settings
@@ -509,7 +509,8 @@ def test_large_retirement_and_ambiguity_read_all_target_batches() -> None:
     (_, deps), seen = _run(repo, delta)
     assert [p for p, _ in seen] == ["a.cpp", "b.cpp"]
     assert deps.reingested == 2
-    assert [len(c[1]) for c in repo.calls if c[0] == "edges_to"] == [1000, 1, 1000, 1]
+    ambiguous = [len(batch) for batch in target_batches([*ids[:-1], "z"])]
+    assert [len(c[1]) for c in repo.calls if c[0] == "edges_to"] == [1000, 1, *ambiguous]
 
 
 def test_large_import_fanout_resumes_from_the_last_durable_path(monkeypatch) -> None:
@@ -1870,7 +1871,9 @@ async def test_a_queue_write_keeps_a_record_made_while_it_ran(writer: str) -> No
 
     repo.all_state = all_state  # type: ignore[method-assign]
     if writer == "enqueue":
-        await d.enqueue_pending(repo, "o", "n", ["src/r.cpp"], head=SHA, pending_max=10, pages=[])
+        await d.enqueue_pending(
+            repo, "o", "n", ["src/r.cpp"], head=SHA, touched=[], pending_max=10, pages=[]
+        )
     else:
         _seen, show_file, ingest_file = _fakes()
         await d.drain_pending(
@@ -2339,7 +2342,7 @@ async def test_a_drain_keeps_a_path_queued_again_while_the_batch_runs() -> None:
 
     async def changed_again(*args, **kwargs):
         await d.enqueue_pending(
-            repo, "o", "n", ["src/a.cpp"], head="d" * 40, pending_max=1, pages=[]
+            repo, "o", "n", ["src/a.cpp"], head="d" * 40, touched=[], pending_max=1, pages=[]
         )
         return SimpleNamespace()
 
@@ -2360,7 +2363,8 @@ async def test_a_drain_keeps_a_path_queued_again_while_the_batch_runs() -> None:
 
 
 def test_a_full_cursor_record_leaves_the_first_lookup_intact(monkeypatch) -> None:
-    monkeypatch.setattr(d, "_SCAN_BYTES", 4300)
+    # room for the first lookup and its id in a checkpoint, not for the second lookup
+    monkeypatch.setattr(d, "_SCAN_BYTES", 4300 + d._ID_COST)
     repo = _Repo()
     _run(repo, d.CommitDelta(symbols_tombstoned={"x"}), stop_after=0)
     with pytest.raises(d.ScanQueueFull, match="at lookup 1 of 1,"):
@@ -2546,6 +2550,226 @@ def test_one_oversized_commit_admits_its_unread_batches_across_drains(monkeypatc
     _run(repo, delta)
     assert _drain(repo, 3) == ["s10000.cpp"]
     assert not _drain(repo, 3)
+
+
+def _checkpoint(repo: _Repo) -> list[Any] | None:
+    """The scan record's checkpoint: the step it names and the lookups that step saved."""
+    return json.loads(repo.state[d.DEPENDENTS_SCANS_KEY]["detail"])["resume"]
+
+
+def _drain_all(repo: _Repo) -> list[str]:
+    """Drain until no path or lookup is queued; the paths re-extracted, in order."""
+    seen: list[str] = []
+    while True:
+        paths, detail = asyncio.run(d.read_pending(repo, "o", "n"))
+        if not (paths or detail["scans"]):
+            return seen
+        seen += _drain(repo, 10)
+
+
+def _retired(ids: list[str]) -> str:
+    return d._lookup_id(Scan("retired", tuple(ids)))
+
+
+def test_a_lookup_whose_targets_change_between_retries_is_saved_again_and_the_old_dropped(
+    monkeypatch,
+) -> None:
+    """A retry reads its lookups again, here with a target of the first batch replaced in
+    place. It saves the changed batch as a new one and drops the old one from the checkpoint,
+    so the step reads the replaced target no more once the cursor saved before is drained."""
+    monkeypatch.setattr(d, "_SCAN_BYTES", 15000)  # one unread batch of 1000 targets fits
+    ids = [f"s{i:05}" for i in range(3000)]
+    moved = [*ids[:500], "s00500z", *ids[501:]]
+    callers = {
+        "s00000": "first.cpp",
+        "s00500": "old.cpp",
+        "s00500z": "new.cpp",
+        "s01000": "second.cpp",
+        "s02000": "third.cpp",
+    }
+    repo = _Repo(edges_to={key: [_edge(path, key)] for key, path in callers.items()})
+
+    def retry(targets: list[str]) -> None:
+        delta = d.CommitDelta(touched_paths={"src/def.cpp"}, symbols_tombstoned=set(targets))
+        _run(repo, delta, stop_after=0)  # every batch is left for the drain
+
+    with pytest.raises(d.ScanQueueFull, match="at lookup 2 of 3,"):
+        retry(ids)
+    assert _checkpoint(repo)[1] == [_retired(ids[:1000])]
+    assert _drain_all(repo) == ["first.cpp", "old.cpp"]
+    read = []
+    for at in (2, 3):
+        with pytest.raises(d.ScanQueueFull, match=f"at lookup {at} of 3,"):
+            retry(moved)
+        assert _retired(ids[:1000]) not in _checkpoint(repo)[1]
+        read += _drain_all(repo)
+    retry(moved)
+    read += _drain_all(repo)
+    assert read == ["first.cpp", "new.cpp", "second.cpp", "third.cpp"]
+    assert _checkpoint(repo) is None
+
+
+def test_a_checkpoint_lists_its_own_steps_lookups_and_clears_when_the_step_completes(
+    monkeypatch,
+) -> None:
+    """The record names the step by its revision and files and lists 128-bit lookup ids. A
+    retry of another step, other files or another revision, reads none of them: it starts at
+    its first lookup and its checkpoint replaces the list. The step that completes clears
+    it."""
+    monkeypatch.setattr(d, "_SCAN_BYTES", 15000)  # one unread batch of 1000 targets fits
+    ids = [f"s{i:05}" for i in range(3000)]
+    batches = [_retired(ids[i : i + 1000]) for i in range(0, 3000, 1000)]
+    repo = _Repo()
+
+    def retry(touched: set[str], sha: str = SHA) -> None:
+        delta = d.CommitDelta(touched_paths=touched, symbols_tombstoned=set(ids))
+        _run(repo, delta, commit_sha=sha, stop_after=0)
+
+    for at in (2, 3):
+        with pytest.raises(d.ScanQueueFull, match=f"at lookup {at} of 3,"):
+            retry({"a.cpp"})
+        _drain_all(repo)
+    step, saved, listed = _checkpoint(repo)
+    assert saved == sorted(batches[:2]) and listed == 3
+    assert all(len(bytes.fromhex(lookup)) == 16 for lookup in saved), "128 bits each"
+    for touched, sha in (({"b.cpp"}, SHA), ({"a.cpp"}, "d" * 40)):
+        with pytest.raises(d.ScanQueueFull, match="at lookup 2 of 3,"):
+            retry(touched, sha)
+        other, saved, _listed = _checkpoint(repo)
+        assert other != step and saved == [batches[0]]
+        step = other
+        _drain_all(repo)
+    with pytest.raises(d.ScanQueueFull, match="at lookup 3 of 3,"):
+        retry({"a.cpp"}, "d" * 40)
+    _drain_all(repo)
+    retry({"a.cpp"}, "d" * 40)
+    assert _checkpoint(repo) is None
+
+
+def test_a_checkpoint_an_earlier_build_wrote_starts_the_step_at_its_first_lookup(
+    monkeypatch,
+) -> None:
+    """An earlier build checkpoints a step as a hash of its listed lookups and a position.
+    This build reads no lookup from it: the step saves from its first lookup and writes a
+    checkpoint of its own."""
+    monkeypatch.setattr(d, "_SCAN_BYTES", 15000)  # one unread batch of 1000 targets fits
+    ids = [f"s{i:05}" for i in range(3000)]
+    repo = _Repo()
+    detail = {"since": None, "scans": [], "resume": ["f" * 64, 2]}
+    repo.state[d.DEPENDENTS_SCANS_KEY] = {"value": "0", "detail": json.dumps(detail)}
+    delta = d.CommitDelta(touched_paths={"src/def.cpp"}, symbols_tombstoned=set(ids))
+    with pytest.raises(d.ScanQueueFull, match="at lookup 2 of 3,"):
+        _run(repo, delta, stop_after=0)
+    step, saved, listed = _checkpoint(repo)
+    assert step != "f" * 64 and saved == [_retired(ids[:1000])] and listed == 3
+
+
+def test_a_step_whose_lookups_keep_changing_saves_more_each_retry_and_completes(
+    monkeypatch,
+) -> None:
+    """Each retry reads the step's lookups from rows that moved since the last: one target
+    of a batch the step already saved is replaced, so that batch is saved again. Two batches
+    fit per retry, so the saved count still climbs by one each time and the step completes
+    with every batch as it is when it completes."""
+    monkeypatch.setattr(d, "_SCAN_BYTES", 30000)  # two unread batches of 1000 targets fit
+    targets = [f"s{i:05}" for i in range(10_000)]
+    repo = _Repo()
+    counts = []
+    for retry in range(10):
+        if retry:
+            changed = (retry - 1) * 1000 + 500  # a batch saved on an earlier retry
+            targets[changed] = f"{targets[changed]}m{retry}"
+        delta = d.CommitDelta(touched_paths={"src/def.cpp"}, symbols_tombstoned=set(targets))
+        try:
+            _run(repo, delta, stop_after=0)
+        except d.ScanQueueFull:
+            _step, saved, listed = _checkpoint(repo)
+            assert listed == 10
+            counts.append(len(saved))
+            _drain_all(repo)
+            continue
+        break
+    assert counts == list(range(2, 2 + len(counts))) and len(counts) == 8, counts
+    assert _checkpoint(repo) is None
+    paths, detail = asyncio.run(d.read_pending(repo, "o", "n"))
+    lists = [list(scan.keys) for scan in detail["scans"]]
+    assert lists == [targets[7000:8000], targets[9000:]], "the last retry's two, as they are"
+
+
+def test_target_batches_end_at_the_limit_or_at_a_target_its_hash_chooses() -> None:
+    """The batches hold every target once, in order, and none is empty: a batch ends after
+    1000 targets, or at a target whose hash ends it."""
+    from server.code.app.index.dependent_pages import _ends_batch
+
+    plain = [t for t in (f"t{i:05}" for i in range(10_000)) if not _ends_batch(t)][:2500]
+    batches = target_batches(plain)
+    assert [len(batch) for batch in batches] == [1000, 1000, 500]
+    assert [t for batch in batches for t in batch] == plain
+    end = next(t for t in (f"e{i:05}" for i in range(10_000)) if _ends_batch(t))
+    targets = [*plain[:9], end, *plain[9:20]]
+    assert target_batches(targets) == [tuple(targets[:10]), tuple(targets[10:])]
+    assert target_batches([end]) == [(end,)] and target_batches([]) == []
+
+
+def test_an_ambiguous_target_added_between_retries_changes_only_its_own_batch(
+    monkeypatch,
+) -> None:
+    """The ambiguous targets come from the live name table, which a compiler tier keeps
+    writing while a step waits. A definition added between retries changes the batch its id
+    falls in and no other, so the retry keeps every other batch it saved and saves more."""
+    from server.code.app.index import dependent_pages
+
+    monkeypatch.setattr(d, "_SCAN_BYTES", 40000)  # a few unread batches fit
+    ids = [f"s{i:05}" for i in range(6000)]
+    table = {"func": [(key, "func", "function") for key in ids]}
+    repo = _Repo(table=table)
+
+    def retry() -> set[str]:
+        delta = d.CommitDelta(touched_paths={"src/def.cpp"}, names_added={"func"})
+        with pytest.raises(d.ScanQueueFull):
+            _run(repo, delta, stop_after=0)  # every batch is left for the drain
+        _drain_all(repo)
+        return set(_checkpoint(repo)[1])
+
+    before = target_batches(ids)
+    lookups = [d._lookup_id(Scan("ambiguous", batch)) for batch in before]
+    saved = retry()
+    assert saved == set(lookups[: len(saved)])
+    # A saved batch its last target's hash ends, with room for a target after its first.
+    at = next(
+        i
+        for i in range(len(saved))
+        if 1 < len(before[i]) < 1000 and dependent_pages._ends_batch(before[i][-1])
+    )
+    added = f"{before[at][0]}a"
+    assert not dependent_pages._ends_batch(added)
+    table["func"].append((added, "func", "function"))
+    after = target_batches(sorted([*ids, added]))
+    assert [batch for batch in after if batch not in before] == [
+        tuple(sorted([*before[at], added]))
+    ]
+    kept = retry()
+    assert saved - kept == {lookups[at]}
+    assert len(kept) > len(saved)
+
+
+@pytest.mark.asyncio
+async def test_settling_the_last_owed_path_clears_the_checkpoint_and_keeps_the_cursors() -> None:
+    """A retry that reads all of its step's lookups completes without rewriting the scan
+    record, so the record can still hold the step's checkpoint. Settling the last owed path
+    clears it, and a later step at the same revision over the same paths reads every lookup.
+    A record that still owes a path keeps it."""
+    repo = _Repo()
+    await d.owe(repo, "o", "n", {"a.cpp": [["f", "1"]], "b.cpp": [["g", "2"]]}, sha=SHA)
+    checkpoint = ["s" * 64, ["0" * 32], 3]
+    detail = {"since": 1, "scans": [["retired", ["x"], ""]], "resume": checkpoint}
+    repo.state[d.DEPENDENTS_SCANS_KEY] = {"value": "1", "detail": json.dumps(detail)}
+    await d.settle_owed(repo, "o", "n", {"a.cpp": [["f", "1"]]})
+    assert _checkpoint(repo) == checkpoint
+    await d.settle_owed(repo, "o", "n", {"b.cpp": [["g", "2"]]})
+    assert _checkpoint(repo) is None
+    _paths, left = await d.read_pending(repo, "o", "n")
+    assert left["scans"] == [Scan("retired", ("x",))] and left["since"] == 1
 
 
 @pytest.mark.asyncio

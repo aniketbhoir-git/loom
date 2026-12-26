@@ -47,6 +47,14 @@ def session_pred(*columns: str, namespace_column: str = "namespace") -> str:
     return f"{namespace_column} = {{ns:String}} AND {match}"
 
 
+# One session's turns in a conversation graph table or its staging table: an index row of
+# a turn holds no session column, and its key leads with the turn's thread id, the
+# session's, as the upper-case hex of its bytes (`classes.item_key`).
+SESSION_TURN_COPIES = (
+    f"{NS_EQ} AND base = 'conversation_embeddings' "
+    "AND startsWith(item_key, concat(hex({sid:String}), '.'))"
+)
+
 ORG_NS = "org = {org:String} AND namespace = {ns:String}"
 # Every row a user wrote in the org, whatever the namespace (the knowledge plane).
 ORG_UID = "org = {org:String} AND user_id = {uid:String}"

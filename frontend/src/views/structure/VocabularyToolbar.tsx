@@ -82,9 +82,10 @@ export function DraftFromCode() {
   );
 }
 
-/** More: the vocabulary's file actions, Export vocabulary for any reader. A dialog opened
- *  from it gives the focus back to its button when it closes (`Modal`). */
-function MoreMenu({ onExport }: { onExport: () => void }) {
+/** More: the vocabulary's file actions for any reader, Export vocabulary and Apply file (a
+ *  viewer previews). A dialog opened from it gives the focus back to its button when it
+ *  closes (`Modal`). */
+function MoreMenu({ onExport, onApply }: { onExport: () => void; onApply: () => void }) {
   return (
     <Dropdown modal={false}>
       <MenuTrigger>
@@ -94,6 +95,7 @@ function MoreMenu({ onExport }: { onExport: () => void }) {
       </MenuTrigger>
       <Dropdown.Content align="end" aria-label={docsText("ui.structure.more")} aria-labelledby={undefined}>
         <Dropdown.Item onSelect={onExport}>{docsText("ui.structure.export.open")}</Dropdown.Item>
+        <Dropdown.Item onSelect={onApply}>{docsText("ui.structure.review.open")}</Dropdown.Item>
       </Dropdown.Content>
     </Dropdown>
   );
@@ -115,6 +117,7 @@ export function VocabularyToolbar({
   registerReason,
   onAdd,
   onExport,
+  onApply,
 }: {
   namespace: string;
   find: string;
@@ -128,6 +131,7 @@ export function VocabularyToolbar({
   registerReason: string | null;
   onAdd: () => void;
   onExport: () => void;
+  onApply: () => void;
 }) {
   return (
     <div className="mt-3 flex flex-wrap items-end gap-x-4 gap-y-2">
@@ -154,7 +158,7 @@ export function VocabularyToolbar({
       </div>
       <AddTermButton reason={registerReason} onAdd={onAdd} />
       <DraftFromCode />
-      <MoreMenu onExport={onExport} />
+      <MoreMenu onExport={onExport} onApply={onApply} />
     </div>
   );
 }

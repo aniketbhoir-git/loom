@@ -337,5 +337,10 @@ async def test_a_held_batched_call_leaves_its_rows_with_no_call_of_their_own(
 
 def test_the_batched_answer_reads_each_value_as_the_single_call_does() -> None:
     reply = '```json\n{"1": ["Alice", "alice", "Kafka"], "2": [], "3": ["x", 3]}\n```'
-    assert ee._parse_batch(reply, 4) == [["alice", "kafka"], [], None, None]
+    assert ee._parse_batch(reply, 4) == [
+        ee.Named(["alice", "kafka"], {}),
+        ee.Named([], {}),
+        None,
+        None,
+    ]
     assert ee._parse_batch("no object here", 2) == [None, None]

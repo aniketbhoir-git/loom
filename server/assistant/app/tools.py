@@ -53,7 +53,7 @@ from server.llm import endpoint_posture
 from server.llm.customer import ModelCallsDisabled
 from server.observability import metrics
 from server.observability.cost_accumulator import CostWatch, watch_costs
-from server.operations.base import Operation
+from server.operations.base import Operation, nested_unmarked
 from server.operations.toolsets import (
     ASSISTANT_DROPPED_ARGS,
     ASSISTANT_FORCED_ARGS,
@@ -315,8 +315,9 @@ class Tools:
         self.pages: dict[str, str] = {}
         # Each live handle, mapped to the `cite` marker of the call whose rest it stores.
         self.handle_cites: dict[str, str] = {}
-        # The signature of each call a reply's `cut.next` named (`_next_calls`), a live
-        # call's own included.
+        # The signature of each call a reply named to read on (`_next_calls`): its
+        # `cut.next`, a live call's own included, its graph's and each graph node's. Such a
+        # call may name an input outside the tool's bounded schema.
         self.handed: set[str] = set()
         # Each widenable search without its width, mapped to the widest call of it.
         self.widths: dict[str, Widest] = {}
@@ -413,8 +414,7 @@ class Tools:
                 for k in schema.get("required", [])
                 if k in schema["properties"] and k != "namespace"
             ]
-            if "$defs" in schema:
-                schema["$defs"] = _unmarked(schema["$defs"])
+            schema = nested_unmarked(schema)
             if op.name == LIVE_OP:
                 schema["$defs"] = _named_calls(schema["$defs"])
             tools.append(
@@ -987,23 +987,6 @@ def _named_calls(defs: dict[str, Any]) -> dict[str, Any]:
     properties = {k: v for k, v in call["properties"].items() if k not in _AD_HOC_KEYS}
     named = {**call, "description": _NAMED_CALL, "properties": properties, "required": ["op"]}
     return {**defs, LiveCallIn.__name__: named}
-
-
-def _unmarked(defs: dict[str, Any]) -> dict[str, Any]:
-    """The nested models of an input schema without the fields the MCP listing hides
-    (`MCP_HIDDEN`), such as `links`' `authority` and `as_of`, which a call may still
-    name."""
-    return {
-        name: {
-            **body,
-            "properties": {
-                k: v for k, v in body["properties"].items() if not v.get("x-mcp-hidden")
-            },
-        }
-        if "properties" in body
-        else body
-        for name, body in defs.items()
-    }
 
 
 def _result_label(result: Mapping[str, Any]) -> dict[str, Any] | None:

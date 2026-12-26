@@ -703,7 +703,10 @@ class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput):
     # none keeps a fact only while it repeats the old words. A 'high' row's facts, and a
     # proposal's, are not graphed. Not in the MCP listing.
     relations: Annotated[list[Fact], LEDGER_WITHHELD] = Field(
-        default_factory=list, max_length=MAX_TRIPLES_PER_ROW, json_schema_extra=MCP_HIDDEN
+        default_factory=list,
+        max_length=MAX_TRIPLES_PER_ROW,
+        examples=[[["alice", "owns", "billing"]]],
+        json_schema_extra=MCP_HIDDEN,
     )
     # The type of each entity this memory names in `entities` or as an end of
     # `relations`, by the name or an alias of an accepted entity type: stored as the

@@ -89,6 +89,24 @@ describe("readReviewWork", () => {
     expect(reviewBadge(work, "writer")).toBe(1);
   });
 
+  // Fails if the read stops asking for the answer reports, an admin's badge leaves them out,
+  // or a role the server does not show them takes them as none waiting.
+  it("counts the answer reports into an admin's badge, and leaves them hidden below admin", async () => {
+    const fetchMock = answer({
+      kinds: [
+        { kind: "report", total: 1, settle_role: "admin" },
+        { kind: "answer_report", total: 2, settle_role: "admin" },
+      ],
+    });
+    const work = await readReviewWork({ org: "acme", namespace: "team" });
+    expect(sent(fetchMock).flatMap((b) => b.kinds)).toContain("answer_report");
+    expect(work.counts.answer_report).toEqual({ n: 2, capped: false, settleRole: "admin" });
+    expect(reviewBadge(work, "admin")).toBe(3);
+    expect(reviewBadge(work, "writer")).toBe(0);
+    answer({ not_listed: [{ kind: "answer_report", cause: "role" }] });
+    expect((await readReviewWork({ org: "acme", namespace: "team" })).hidden).toEqual(["answer_report"]);
+  });
+
   // Fails if the badge leaves out the memories agents ask to change, which a writer decides.
   it("counted for a writer: the changes agents ask for", async () => {
     const fetchMock = answer({ kinds: [{ kind: "change_request", total: 2, settle_role: "writer" }] });

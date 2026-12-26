@@ -7,7 +7,7 @@ lengthened is held in that clause at its new value until the restamp of its rows
 table has finished (`loom.retention_restamps.done_changed_at`). `loom.retention_tables`
 holds, per table, the default its installed TTL carries and when its restamp runs started.
 Only the supervisor-lease holder writes the run times. A restore of the native backups
-resets each entry written after the point it took of its table's group
+resets each entry written after the point of the group it took the entry's table from
 (`reset_after_restore`).
 """
 
@@ -21,7 +21,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from server.core import pg_org_retention, pg_registry
-from server.core.backup_groups import GOVERNANCE_TABLES, GROUPS, MEMORY_TABLES, Group
+from server.core.backup_groups import GROUPS, Group, Restore
 from server.core.replicas import REPLICA_SKEW_S
 from server.core.retention_stamps import EPOCH, FOREVER_DAYS, read_time
 from server.core.ttl_cache import TtlCache
@@ -333,7 +333,8 @@ async def note_defaults(ch: Any, defaults: dict[str, int]) -> None:
 
 
 # The cut of an entry: the time after which it may record a write that the restored rows
-# of its table lack, by the table's group (`server/core/backup_groups.py`).
+# of its table lack, by the group the restore took the table from
+# (`server/core/backup_groups.py`, `Restore`).
 _CUT = (
     "multiIf(has({governance_tables:Array(String)}, table_name), {cut_governance:DateTime64(3)},"
     " has({memory_tables:Array(String)}, table_name), {cut_memory:DateTime64(3)},"
@@ -367,14 +368,14 @@ RESTORE_RESETS = (
 )
 
 
-async def reset_after_restore(ch: Any, cuts: Mapping[Group, datetime]) -> None:
+async def reset_after_restore(ch: Any, cuts: Mapping[Group, datetime], restore: Restore) -> None:
     """After `loom backup restore`, before any worker runs: every ledger entry written
-    after the cut of its table's group (`cuts`) reads as never run, so the workers write its
-    stamps, markers and TTL recalculations again over the restored rows. Each of those
-    writes is idempotent."""
+    after the cut of the group `restore` took its table from (`cuts`) reads as never run, so
+    the workers write its stamps, markers and TTL recalculations again over the restored
+    rows. Each of those writes is idempotent."""
     params: dict[str, Any] = {
-        "governance_tables": sorted(GOVERNANCE_TABLES),
-        "memory_tables": sorted(MEMORY_TABLES),
+        "governance_tables": restore.listed("governance"),
+        "memory_tables": restore.listed("memory"),
         **{f"cut_{group}": cuts[group] for group in GROUPS},
     }
     for sql in RESTORE_RESETS:

@@ -42,7 +42,8 @@ from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, Final, Literal, NamedTuple
 
-from server.identity.domain import ontology_hash, relation_map, relations, type_tree
+from server.identity.domain import ontology_hash, ontology_offer, relation_map, relations, type_tree
+from server.identity.domain.ontology_offer import OFFERED_ONTOLOGY_NAMES, Offerable
 from server.identity.domain.relation_map import RelationMap
 from server.identity.domain.relation_seed import SEED
 from server.identity.domain.relations import RelationDef, RelationIndex
@@ -172,19 +173,20 @@ class Terms:
     def memory_fact_defs(self) -> list[RelationDef]:
         """The relations memory facts read (`relation_map.build`), and the pending ones,
         whose spellings a write keeps free (`relation_map.spelling_claims`), as the index
-        serves them (`relations.inherited`): the namespace's own but its derived rules,
-        whose names compute links at read, and a seed relation's row only while memory
-        facts use it and it applies, or as a pending copy."""
-        return [
-            relations.inherited(t.relation)
-            for t in self.by_key.values()
-            if t.row is not None
-            and t.relation is not None
-            and not t.relation.derived
-            and (
-                t.origin == "namespace" or t.status == "pending" or t.memory_facts and not t.hidden
-            )
-        ]
+        serves them (`memory_fact_def`)."""
+        return [d for t in self.by_key.values() if (d := memory_fact_def(t)) is not None]
+
+
+def memory_fact_def(t: Term) -> RelationDef | None:
+    """The term's relation as `Terms.memory_fact_defs` lists it, as the index serves it
+    (`relations.inherited`): the namespace's own but its derived rules, whose names compute
+    links at read, and a seed relation's row only while memory facts use it and it applies,
+    or as a pending copy. None for any other term."""
+    if t.row is None or t.relation is None or t.relation.derived:
+        return None
+    if t.origin == "namespace" or t.status == "pending" or (t.memory_facts and not t.hidden):
+        return relations.inherited(t.relation)
+    return None
 
 
 def _seed_term(seed: RelationDef) -> Term:
@@ -234,13 +236,6 @@ def merge(rows: Iterable[Mapping[str, Any]]) -> Terms:
 SEED_TERMS: Final = merge(())
 
 
-class OntologyEntry(NamedTuple):
-    kind: str
-    name: str
-    description: str
-    cardinality: str
-
-
 @dataclass(frozen=True, slots=True)
 class OntologySnapshot:
     """What every reader of a namespace's vocabulary reads, built from one statement."""
@@ -257,11 +252,8 @@ class OntologySnapshot:
     entity_kinds: Mapping[str, EntitySpec] = field(default_factory=dict)
     # entity types whose spec this build cannot read, left out of `entity_kinds`
     unread_specs: tuple[str, ...] = ()
-    # what memory extraction offers (`load_ontology`), by kind and name: the namespace's
-    # accepted terms but its derived rules, and the seed relations memory facts use and
-    # that apply, so a row of another state (`follows`, `unused`) offers nothing, as no
-    # row does
-    entries: tuple[OntologyEntry, ...] = ()
+    # what memory extraction may offer (`ontology_offer.offer`)
+    offerable: Offerable = ontology_offer.NOTHING
     # each spelling of the namespace's pending and retired verbs -> its state, by
     # `key_text` and by stored form apart: one spelling's key may be another's stored
     # form ("found by" keys as `found_by`, the stored form of "founded by"). Pending first
@@ -332,20 +324,37 @@ def derive(base: OrgBase, rows: Iterable[Mapping[str, Any]]) -> OntologySnapshot
         types=types,
         entity_kinds=MappingProxyType(kinds),
         unread_specs=unread,
-        entries=tuple(
-            OntologyEntry(
-                t.kind,
+        offerable=_offerable(terms, types),
+        states_by_key=_relation_states(stated, key_text),
+        states_by_stored=_relation_states(stated, relation_map.stored_form),
+    )
+
+
+def _offerable(terms: Terms, types: TypeTree) -> Offerable:
+    """What memory extraction may offer: the accepted entity types, each with its parent type
+    as the tree links it, and the verbs memory facts use, the namespace's own but its
+    derived rules, whose names compute links at read, and a seed relation only while memory
+    facts use it and it applies, so a row of another state (`follows`, `unused`) offers
+    nothing, as no row does. A verb matches by its served aliases (the seed's where its row
+    follows the seed)."""
+    return ontology_offer.build(
+        (
+            (
                 t.name,
                 served_description(t.row),
-                str(t.row.get("cardinality") or ""),
+                tuple(t.row.get("aliases") or ()),
+                types.parent.get(t.name, ""),
             )
-            for t in terms.accepted()
+            for t in terms.accepted("entity_type")
+            if t.row is not None
+        ),
+        (
+            (t.name, relations.inherited(t.relation).aliases if t.relation else ())
+            for t in terms.accepted("relation_verb")
             if t.row is not None
             and not t.row.get("derived_json")
             and (t.origin == "namespace" or t.memory_facts)
         ),
-        states_by_key=_relation_states(stated, key_text),
-        states_by_stored=_relation_states(stated, relation_map.stored_form),
     )
 
 
@@ -519,12 +528,6 @@ def folds(rel: RelationDef) -> list[tuple[str, bool]]:
 
 # ─── Warnings ──────────────────────────────────────────────────────────────
 
-# The entity types memory extraction offers per input, the first by name: a copy of
-# `server/memory/app/extract/prompts.py:OFFERED_ONTOLOGY_NAMES`, which this domain cannot
-# import; tests/unit/test_ontology_layers.py keeps the two equal.
-OFFERED_TYPES: Final = 20
-
-
 # What a cut chain of parent types says, by why it is cut (`type_tree.Broken`).
 _BROKEN: Final = {
     "parent": (
@@ -584,11 +587,11 @@ def section_warnings(snap: OntologySnapshot, namespace: str) -> list[tuple[str, 
     """(code, text) of a problem of the namespace's vocabulary as a whole: more accepted
     entity types than memory extraction offers per input (`types_over_offer`)."""
     accepted = len(snap.types.accepted)
-    if accepted <= OFFERED_TYPES:
+    if accepted <= OFFERED_ONTOLOGY_NAMES:
         return []
     text = (
-        f"Extraction offers {OFFERED_TYPES} entity types per input, the first by name; "
-        f"{namespace} accepts {accepted}. Retire types you don't need, so the right ones "
-        "are offered."
+        f"Extraction offers up to {OFFERED_ONTOLOGY_NAMES} types per input, those the input "
+        f"names first. {namespace} accepts {accepted}. Retire types you don't need, or add "
+        "aliases that inputs use, so the right ones come first."
     )
     return [("types_over_offer", text)]

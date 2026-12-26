@@ -140,7 +140,11 @@ class _FakeRepo:
 
     async def chunk_hashes_for_symbols(self, org, ns, ids, *, rows=None):
         await self.clock.hold("hashes")
-        return {"f1": "sha-f1"}
+        return {sid: "sha-" + sid for sid in ids}
+
+    async def symbol_stats(self, org, ns, ids):
+        await self.clock.hold("fan_in")
+        return {sid: {"fan_in_name": 42 + i} for i, sid in enumerate(ids)}
 
     async def pr_history_for(self, org, ns, *, paths=None, symbol_names=None, limit=5):
         await self.clock.hold("pr_history")
@@ -247,6 +251,58 @@ def test_reads_overlap_and_every_block_still_lands():
     assert d.examples and d.examples[0]["path"] == "src/Use.cpp" and d.examples[0]["test_covered"]
     assert d.lessons == LESSON
     assert out.documented_in and out.documented_in[0]["section"] == "Foo § bar"
+
+
+def test_bodyless_lookup_reads_fan_in_beside_hashes_and_citations():
+    clock = _Clock()
+    out, _wall = _run(
+        clock,
+        lessons=[],
+        include_body=False,
+        include_history=False,
+        include_examples=False,
+        include_lessons=False,
+        lead=False,
+    )
+    assert sorted(clock.calls) == ["edges:reads", "fan_in", "hashes"]
+    assert clock.peak == 3
+    (unit,) = out.definitions
+    assert (unit.body, unit.body_hash, unit.fan_in) == ("", "sha-f1", 42)
+    assert out.documented_in[0]["path"] == "docs/foo.md"
+
+
+@pytest.mark.parametrize(
+    ("rank", "ids"),
+    [({}, ["f1", "f2"]), ({"sort_by": "fan_in"}, ["f2", "f1"]), ({"min_fan_in": 43}, ["f2"])],
+)
+def test_location_lookup_keeps_overloads_and_hashes_without_relationship_reads(rank, ids):
+    from server.code.app.symbol import symbol as h
+
+    clock = _Clock()
+    overload = {**DEFS[0], "symbol_id": "f2", "signature": "void bar(double)"}
+    with (
+        patch.object(_FakeRepo, "symbols_by_name", new=AsyncMock(return_value=[*DEFS, overload])),
+        patch.object(h, "seed_registrations") as registrations,
+        patch.object(h, "_symbol_hierarchy") as hierarchy,
+    ):
+        out, _wall = _run(
+            clock,
+            lessons=[],
+            include_body=False,
+            include_history=False,
+            include_examples=False,
+            include_lessons=False,
+            include_relationships=False,
+            lead=False,
+            **rank,
+        )
+    assert sorted(clock.calls) == (["fan_in", "hashes"] if rank else ["hashes"])
+    registrations.assert_not_called()
+    hierarchy.assert_not_called()
+    assert out.ambiguous is (len(ids) > 1)
+    assert [(u.unit_id, u.body_hash) for u in out.definitions] == [(i, "sha-" + i) for i in ids]
+    assert all(u.path == "src/Foo.cpp" and u.start_line == 10 for u in out.definitions)
+    assert not {"hierarchy", "registrations", "documented_in"} & out.model_dump().keys()
 
 
 def test_a_failing_leg_leaves_the_definition_served():

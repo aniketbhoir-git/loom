@@ -24,6 +24,7 @@ async def _lexical_leg(
     model: str,
     *,
     run_lexical: bool,
+    locations_only: bool = False,
     tokens: list[str],
     trim: query_trim.TrimPlan,
     work: dict[str, int],
@@ -60,6 +61,7 @@ async def _lexical_leg(
                     path_prefix=path_prefix,
                     pool=_POOL,
                     scope=scope,
+                    locations_only=locations_only,
                 )
                 # Leg wall time in ms so a bench can read the leg's cost off
                 # the response instead of a trace (int: retrieval_work's type).

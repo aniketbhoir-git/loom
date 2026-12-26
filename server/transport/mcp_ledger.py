@@ -21,7 +21,7 @@ from contextlib import contextmanager
 from typing import Any
 
 from server.core.naming import SENTINEL, org_or_sentinel
-from server.observability import invocation
+from server.observability import inflight, invocation
 from server.observability.sli import row_status
 
 # How many rows of each refusal a batch has written, while one runs.
@@ -76,10 +76,11 @@ def emit_token_refusal(
 ) -> None:
     """Emit a token-attributed refusal row in an isolated request context,
     unless this batch already wrote it. The copy is reset so earlier batch
-    entries cannot contaminate the row. `request_id`: the call's, once it
-    has one (its log lines and statements carry it); else a new one.
-    `consumer`: the one the connection names, below a token's claim. The
-    refused call's trace is named after the same op."""
+    entries cannot contaminate the row, and the row cannot rebind the call's
+    in-flight entry. `request_id`: the call's, once it has one (its log lines
+    and statements carry it); else a new one. `consumer`: the one the
+    connection names, below a token's claim. The refused call's trace is named
+    after the same op."""
     invocation.name_call(op_name)
     org = org_or_sentinel(org or getattr(auth, "org", ""))
     status = row_status(False, error_code, None, server_fault=server_fault)
@@ -106,6 +107,7 @@ def _emit_token_refusal(
     from server.observability.traffic_class import bind_claimed_class
     from server.transport._common import begin_call, sli_columns
 
+    inflight.detach_request()
     begin_call()
     # An answer's refused tool call is ledgered under the answer, as its admitted ones are
     # ('' on any other connection).

@@ -53,6 +53,7 @@ from server.core.ch import own_write_reads, sequential_reads
 from server.core.errors import EgressRefused, error_kind
 from server.core.ttl_cache import TtlCache
 from server.llm import customer
+from server.observability import roots
 from server.settings import settings
 
 logger = logging.getLogger("loom.code_index.bootstrap")
@@ -545,13 +546,14 @@ _FOREIGN: TtlCache[tuple[str, str], tuple[float, int]] = TtlCache(
 
 
 async def _logged(name: str, run: Any, cfg: Any) -> str:
-    """`run(cfg)` under its own query tag, its failure logged once by the job itself,
-    not by every read."""
+    """`run(cfg)` under its own query tag and trace root, its failure logged once by the
+    job itself, not by every read."""
     from server.core.ch import set_query_tag
 
     set_query_tag(f"code.mirror_{name}")
     try:
-        reason = str(await run(cfg))
+        with roots.background(f"code_mirror_{name}"):
+            reason = str(await run(cfg))
     except Exception:
         # A raised job's text reaches no reader (`_job_failure` shows its kind): it is
         # logged here, once, and re-raised for the task to hold.

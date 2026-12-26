@@ -31,6 +31,7 @@ from fastapi.testclient import TestClient
 from server.core import ch, instances, pg
 from server.core.leases import LOCK_TABLE
 from server.knowledge.app import source_worker_turns
+from server.knowledge.store import source_candidates
 from server.memory.app import for_file
 from server.memory.store import user_corrections
 from server.observability import capture_consent
@@ -423,6 +424,8 @@ EXEMPT: dict[str, str] = {
             "knowledge.schema_checks.run",
             "knowledge.schema_checks.set",
             "knowledge.source.import_archive",
+            # Every action passes the fleet gate first.
+            "knowledge.suites.decision_label",
             # A draw and a close pass the fleet gate first, which reads the heartbeats; a get
             # reads the task's rows, ClickHouse's alone, then its items' document heads and
             # decision records, Postgres's under its authority.
@@ -602,7 +605,10 @@ def down(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
     recording = (
         RecordingCH(strict=False)
         .on("FROM loom.shared FINAL", [_SHARED])
-        .on(re.compile(r"AS distance\s+FROM loom\.chunks\b"), [_CHUNK])
+        # knowledge.search's ranking of the chunks' coded copies, then its read of the
+        # hit's chunk row at its key.
+        .on(re.compile(r"AS distance\s+FROM loom\.chunk_ivf\b"), [_CHUNK])
+        .on(f"AS revision, {source_candidates.HIT_FIELDS} FROM loom.chunks", [_CHUNK])
         # knowledge.grep's key, size and text reads of the document.
         .on(re.compile(r"SELECT namespace, source_uri\s+FROM loom\.documents FINAL"), [_DOCUMENT])
         .on("length(content) AS text_bytes", [_DOCUMENT])

@@ -14,11 +14,12 @@ the read served, is named in the answer's `degraded` and marks the tally
 (`audience_count_failed`, `count_beside`); cut namespaces past the search's cap, which are
 not read, mark it too (`note_audience_uncounted`), and so does what else the audience cost
 a read that no count covers, such as the mirrored copies of the namespaces it reads.
-Label admission, which runs outside the planes, notes the labelled rows a cut namespace
-costs on the request's reach instead (`uncounted` reads both). The leg then reports that
-it lost part of its scope to the audience. A leg that ranks those candidates beside its
-page hands them over with the page (`rank_withheld`); a search of several passes counts
-them once, after its last pass, against the page its passes serve together (`passes`).
+Label admission, which runs outside the planes, marks it through the request's reach
+(`reach.note_uncounted`) for the labelled rows a cut namespace costs a read under it. The
+leg then reports that it lost part of its scope to the audience. A leg that ranks those
+candidates beside its page hands them over with the page (`rank_withheld`); a search of
+several passes counts them once, after its last pass, against the page its passes serve
+together (`passes`).
 """
 
 from __future__ import annotations
@@ -68,13 +69,20 @@ _tally: ContextVar[Tally | None] = ContextVar("loom_coverage_tally", default=Non
 def collect(tally: Tally | None = None) -> Iterator[Tally]:
     """Count what the reads inside the block withhold into `tally`, a new one when None,
     and yield it: an answer whose reads run apart counts them into one tally. A task
-    started inside shares it: a task copies the context, and the tally is one object."""
+    started inside shares it: a task copies the context, and the tally is one object. The
+    labelled rows the audience cost a read inside mark it too (`reach.counting_uncounted`);
+    a block opened inside counts its own reads alone."""
     tally = Tally() if tally is None else tally
     token = _tally.set(tally)
     try:
-        yield tally
+        with reach.counting_uncounted(lambda: _mark(tally)):
+            yield tally
     finally:
         _tally.reset(token)
+
+
+def _mark(tally: Tally) -> None:
+    tally.audience_uncounted = True
 
 
 def counting() -> bool:
@@ -169,7 +177,7 @@ def note_audience_uncounted() -> None:
     Nothing without an open tally."""
     tally = _tally.get()
     if tally is not None:
-        tally.audience_uncounted = True
+        _mark(tally)
 
 
 def audience_count_failed(provider: str, reason: object) -> None:
@@ -179,17 +187,11 @@ def audience_count_failed(provider: str, reason: object) -> None:
     note_audience_uncounted()
 
 
-def uncounted(tally: Tally) -> bool:
-    """Whether part of what the request's audience withheld went uncounted: a read marked
-    `tally`, or the audience cut a namespace a label set names, whose labelled rows no read
-    counts (`reach.audience_uncounted`)."""
-    return tally.audience_uncounted or reach.audience_uncounted()
-
-
 def audience_uncounted() -> bool:
-    """`uncounted` of the open tally; False without one."""
+    """Whether part of what the request's audience withheld went uncounted under the open
+    tally; False without one."""
     tally = _tally.get()
-    return tally is not None and uncounted(tally)
+    return tally is not None and tally.audience_uncounted
 
 
 def mirrors_unasked(namespaces: Iterable[str]) -> list[str]:

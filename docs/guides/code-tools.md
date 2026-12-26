@@ -61,6 +61,42 @@ The application fixes the organization and code namespace. The model may send on
 and budgets, are rejected before a request. Authorization errors propagate without
 retrying a different scope. Memory tools still address the Agent's memory namespace.
 
+## Find files with the Python code tool
+
+The Python code tool requests one file preview for a question such as
+“Which files implement message dispatch?” or “Which file defines Reader?”
+Use `search` with a single name or a two-word topic.
+
+```python
+result = await tools.execute(
+    "loom_code_lookup",
+    {"kind": "search", "target": "Which files implement message dispatch?"},
+)
+```
+
+The tool searches the full question for a two-word topic. For a single name,
+it searches the name alone. Both searches turn off reranking and model legs.
+It asks for eight ranked hits and returns up to three files with up to three
+verified opening lines each. A file without verified source keeps its location.
+Check the revision hint before reading a larger range.
+
+The tool suggests files to check first with the optional
+`candidate_result_indexes`, a list of zero-based positions in `data.results`.
+The [Python host](#select-implementation-files-in-a-python-host) applies
+additional declaration checks to its `shortlist`. For example, the tool can
+suggest both a module function and a method with the same name while the
+host suggests only the module function.
+
+A fresh, low-risk preview can show a single suggested implementation
+ahead of tests or a verified Python module declaration ahead of a method
+or property with a similar name. When no result names a symbol and every
+opening is blank, the one file found by both text and vector search can
+lead vector-only hits. The other files keep their order. Scores, warnings
+and trace stay intact.
+The tool omits the suggestions when the full reply and indexes
+would exceed the character limit. Longer requests and questions about behavior
+use ordinary search.
+
 ## Select implementation files in a Python host
 
 When the next step needs a file name, the host can check the index before it
@@ -94,13 +130,154 @@ A search suggestion needs a fresh, low-risk preview, a common revision and
 both lexical and vector support for each proposed file. The leading source
 file can match a word by its file name, plural or prefix. A competing
 file or directory name can rule that out. Several names in the question
-can point to distinct owners in the index. When a bare name matches
-several functions or methods, the shortlist keeps their files in rank
-order. A question naming one declaration can also get a suggestion when
-that declaration is the only preview result. Both cases leave `path` unset.
-An empty tuple leaves the choice open. A suggestion can omit relevant files, especially for a
-question that spans modules. Use the full evidence for a change or an
-explanation. Existing search calls keep their own behavior.
+can point to distinct owners in the index. A question naming one declaration
+can also get a suggestion when that declaration is the only preview result.
+
+For Python files the host checks the spelling and indentation of a declaration
+against the indexed symbol. A bare name can favor one module declaration over
+methods of the same name. Otherwise matching functions and methods stay in rank
+order. A topic can match words in a class, member or module name. For example,
+`XML field helpers` can point to `XMLReader.read_field`. A compound module name
+can take precedence over a broader filename when the opening repeats the phrase
+and the file ranks first in text search. A question about two declarations can
+match one by name and the other by the words in its name.
+
+For a topic such as `read frame`, the host can suggest a Go package function
+such as `ReadFrame` or a TypeScript module function such as `readFrame`. The
+function name must match two distinct words in the topic. The host checks the
+indexed scope and spelling against the path and the first source line, which
+must show a simple signature and the opening brace. This check skips methods
+and runs only when the question names no symbols and the preview has no
+Python implementation files.
+
+A preview always leaves `path` unset and keeps the server order and trace.
+An empty tuple leaves the choice open. A suggestion can omit relevant files,
+especially for a question that spans modules. Use the full evidence for a
+change or explanation.
+
+Loom Lite can keep chunk text, descriptions, locations, search terms and
+symbol names in memory for repeated preview searches. The first lexical
+or hybrid search builds this index. With the default local model, a
+repository with at most 4,096 chunks can qualify. The process keeps up
+to three such indexes by default, each for two minutes. Size limits can
+rule out a smaller repository too.
+
+Loom checks the underlying tables and the erasure ledger before reuse.
+A changed table invalidates the prepared data even when the commit stays
+the same. Searches with path or language filters, requests with a deadline
+and reads that cannot confirm freshness use regular database queries.
+Loom computes vector scores when requested and verifies excerpts against
+the indexed source.
+
+### Reuse a file catalog at one commit
+
+A host answering several questions about the same checkout can request a
+bounded list of declaration owners once. A catalog contains names and paths.
+Keep it in the host process, outside the model prompt. Building it can cost
+more than looking up one name.
+
+```python
+catalog = await bot.code.file_catalog(
+    namespace="code-repo", path_prefix="src/", extension=".py"
+)
+for question in questions:
+    paths = catalog.shortlist(question, expected_commit=checkout_sha) if catalog else ()
+    if paths:
+        print(paths)
+    else:
+        choice = await bot.code.file_selection(question, namespace="code-repo")
+        print(choice.shortlist, choice.preview)
+```
+
+Use the full commit hash from the checkout. The optional directory prefix
+ends with a slash and the optional extension starts with a dot. A suggestion
+applies only to that scope. The live lookup in this example searches the
+whole code namespace.
+
+The SDK requests `code.files` with `include_declarations=true` and up to
+500 files. An incomplete or stale listing returns `None`. An empty tuple
+means the commit differs or the catalog could not settle the question.
+A name can identify an implementation file, two named endpoints can
+identify two files, and a topic can match a module and its declarations.
+For a two-word topic, one word can name the file and the other a declaration.
+A type and an action shared by at least three of its methods can also point
+to one file. Competing filenames or directories can rule out the suggestion.
+These are suggestions for what to inspect. Verify the relevant source
+before editing or explaining a dependency.
+
+Each local lookup uses the original snapshot and makes no request. A
+same-commit repair, erasure or change to access can make that snapshot
+outdated. Keep it with the reader and repository that requested it. Discard
+it when the reader, grants, index or checkout change. For current access and
+freshness checks on every question, use the live lookup.
+
+## List declarations across files
+
+Use `await agent.code.files(glob="**", limit=500, include_declarations=True)`
+to request declarations in the current code namespace. The glob includes files at
+the repository root. Use a narrower glob such as `**/*.py` to limit the listing
+to Python files. The default listing contains file metadata only.
+
+Each file's `declarations` list gives the `kind`, `qualified_name`, `name`,
+`start_line`, `end_line` and `tier` of each indexed declaration. The kinds are
+function, method, fixture, class, struct, interface, enum, type, trait and record.
+The tier identifies the source of the line span. An empty list means the index has
+no declaration of those kinds for that file. Each span belongs to the file's
+`indexed_commit`, which can predate the repository head for an unchanged file.
+
+Loom omits `declarations` from every file if the listing is truncated, an index
+error affects any listed file, or freshness or line spans cannot be confirmed.
+The listing must fit the reply budget, a 2 MiB serialized size limit and a total
+of 8,192 declaration rows across both tiers before duplicates are combined.
+Check that the response is complete and every file has the field before using
+the declarations. A filtered listing says nothing about files outside the filter.
+
+## Inspect Python methods in a checkout
+
+If the host already has the source, use `python_edit_excerpt` to inspect up
+to 42 source lines, with at most 32 per file. Choose one to three distinct
+`(path, start_line)` pairs from `choice.preview["results"]` in rank order
+when [`file_selection`](#select-implementation-files-in-a-python-host)
+returns a preview. Check the warnings, access and checkout commit
+before supplying the corresponding files. The helper works on strings in memory. It cannot
+check the revision, read files, run the source or send it anywhere.
+
+```python
+from loom.python_excerpt import python_edit_excerpt
+
+hits = [("reader.py", 4), ("codec.py", 1)]
+sources = {
+    "reader.py": """from codec import decode
+
+class Reader:
+    def read(self, data):
+        value = decode(data)
+        return value.strip()
+""",
+    "codec.py": "def decode(data):\n    return data.decode()\n",
+}
+excerpt = python_edit_excerpt("How does Reader.read decode data?", hits, sources)
+print(excerpt.context)
+for line in excerpt.lines:
+    if line.editable:
+        print(line.path, line.number, line.method, line.text)
+```
+
+The helper ranks module functions and methods by names, words and hit
+locations. The display labels each method and marks gaps in its body
+with `# ...`. Each line record keeps the one-based number and original
+text without the line ending. `editable` suggests implementation lines.
+Check the source before editing.
+
+A single call matching a helper declaration hit can shorten the caller
+to its signature and call site. Names alone cannot establish a call
+relationship. Pass `compress_callers=False` to keep more of the caller.
+
+Supply exactly the named repository-relative `.py` files, each at most
+256 KiB in UTF-8, and a question of at most 4,096 characters. The parser
+limits each file to 65,536 tokens and each logical line to 1,024 tokens.
+Invalid inputs raise `ValueError`. An empty excerpt means no eligible
+function with a separate body line fit the limits.
 
 ## Read bounded results
 

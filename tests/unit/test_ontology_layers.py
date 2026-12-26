@@ -13,7 +13,6 @@ from server.identity.domain import ontology_layers as layers
 from server.identity.domain import ontology_notes, relations
 from server.identity.domain.ontology_layers import Moved, Refused, Term
 from server.identity.domain.relations import RelationDef
-from server.memory.app.extract import prompts
 
 
 def _row(name: str, status: str, kind: str = "relation_verb", **fields: Any) -> dict[str, Any]:
@@ -289,17 +288,16 @@ def test_extraction_offers_the_accepted_rows_and_the_seed_relations_memory_facts
         [
             _row("customer", "accepted", kind="entity_type", description="A paying account."),
             _row("ledger", "pending", kind="entity_type"),
-            _row("blocks", "accepted"),
+            _row("backport_of", "accepted"),
             _row("fixes", "follows", description="Ours."),
             _row("reverts", "unused"),
         ],
     )
-    assert [(e.kind, e.name) for e in snap.entries] == [
-        ("entity_type", "customer"),
-        ("relation_verb", "blocks"),
-    ]
-    # a seed relation's row that sets no description offers the seed's
-    assert snap.entries[1].description == layers.SEED_BY_NAME["blocks"].description
+    offerable = snap.offerable
+    assert [(t.name, t.description) for t in offerable.types] == [("customer", "A paying account.")]
+    assert offerable.verbs == ("backport_of",)
+    # a seed relation's row that sets no alias matches by the seed's
+    assert (offerable.type_aliases, offerable.verb_aliases) == (((),), (("backports",),))
 
 
 @pytest.mark.parametrize(
@@ -318,8 +316,8 @@ def test_a_row_of_another_state_offers_what_no_row_offers(status: str) -> None:
     and Show, over a relation with no row) changes what extraction offers."""
     own = _row("depends_on", "accepted")
     alone = layers.derive(layers.build_base(), [own])
-    assert layers.derive(layers.build_base(), [own, _row("blocks", status)]).entries == (
-        alone.entries
+    assert layers.derive(layers.build_base(), [own, _row("blocks", status)]).offerable == (
+        alone.offerable
     )
 
 
@@ -450,16 +448,15 @@ def test_a_cut_chain_of_parent_types_warns_its_type() -> None:
 def test_more_accepted_types_than_extraction_offers_warn_the_section() -> None:
     rows = [_row(f"type{i:02}", "accepted", kind="entity_type") for i in range(21)]
     snap = layers.derive(layers.build_base(), rows)
-    [(code, text)] = layers.section_warnings(snap, "eng")
-    assert code == "types_over_offer" and "eng accepts 21" in text
+    assert layers.section_warnings(snap, "eng") == [
+        (
+            "types_over_offer",
+            "Extraction offers up to 20 types per input, those the input names first. eng "
+            "accepts 21. Retire types you don't need, or add aliases that inputs use, so the "
+            "right ones come first.",
+        )
+    ]
     assert layers.section_warnings(layers.derive(layers.build_base(), rows[:20]), "eng") == []
-
-
-def test_the_offer_the_warning_and_the_list_name_is_the_extraction_prompts() -> None:
-    """Fails when the extraction prompt offers another count of types than the one
-    `types_over_offer` and the list's `offered_per_input` name, which the identity domain
-    cannot import from the memory plane."""
-    assert layers.OFFERED_TYPES == prompts.OFFERED_ONTOLOGY_NAMES
 
 
 def test_the_inherited_fields_are_a_seed_relations_shared_fields_with_defaults_left_out() -> None:

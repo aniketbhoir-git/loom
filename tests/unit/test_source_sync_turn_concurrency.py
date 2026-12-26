@@ -343,6 +343,8 @@ async def test_each_turn_writes_its_own_result_under_its_own_tenant(monkeypatch)
                 access="",
                 worker_history=None,
                 rate_budget={},
+                tier="",
+                tier_override="",
             )
             for n in names
         ],

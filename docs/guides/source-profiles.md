@@ -564,10 +564,9 @@ of the bound derives no stored pull request again: each takes it at its next wri
 commit the pull request is aliased by, such as its merge commit, gets no link from the
 pull request's own text, which would point at the pull request itself: it is counted
 `self_link`. A read of the pull request's own links takes at most 64 of the addresses it
-is aliased by, its
-own among them, in key order. With the bound raised past 63, a link from an issue that
-names one of its commits, the merge and head commits included, shows on the issue but
-may not on the pull request.
+is aliased by, its own among them, in key order. With the bound raised past 63, a link
+from an issue that names one of its commits, the merge and head commits included, shows
+on the issue but may not on the pull request.
 
 ### Backport rules
 

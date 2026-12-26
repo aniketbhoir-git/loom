@@ -195,7 +195,8 @@ async def _post_one(body: dict[str, Any]) -> None:
             )
 
 
-_q = LoopBoundQueue(name="langfuse-scores", maxsize=_MAX_QUEUE, handle=_post_one)
+# Untraced: an export of telemetry does not trace itself.
+_q = LoopBoundQueue(name="langfuse-scores", maxsize=_MAX_QUEUE, handle=_post_one, traced=False)
 
 
 def _enqueue(body: dict[str, Any]) -> None:

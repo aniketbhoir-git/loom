@@ -1501,3 +1501,56 @@ async def test_status_names_a_full_repair_queue_the_commits_wait_on(
     monkeypatch.setitem(_STATE, key, {"value": other.to_json(), "detail": other.kind})
     out = await index_status.handle_code_index_status(CodeIndexStatusInput())
     assert not any("repair queue is full" in w for w in out.quality_warnings)
+
+
+@pytest.mark.asyncio
+async def test_status_says_the_rechunk_waits_behind_an_owed_dependents_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """While the entry's rows are at a moved extractor stamp and a dependents step is owed,
+    the status says the re-chunk is paused behind the step, with the lookups its checkpoint
+    saved of those it listed. The step runs at the record's revision, or at the indexed head
+    for a record without one. Another step's checkpoint, or one an earlier build wrote,
+    counts neither. Once the step is done, or with the rows at this build's stamps, the
+    status says nothing."""
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.code.app.index.dependents import DEPENDENTS_SCANS_KEY, OWED_KEY, _step_name
+    from server.code.domain.extract.extractor_stamp import language_stamps, stage_stamps
+    from server.code.domain.index.state import language_stamp_key, stage_stamp_key
+
+    async def paused() -> list[str]:
+        index_status.reset_repo_status_cache()
+        out = await index_status.handle_code_index_status(CodeIndexStatusInput())
+        return [w for w in out.quality_warnings if "re-chunk is paused" in w]
+
+    def scans(resume: list[Any]) -> None:
+        detail = json.dumps({"since": 12, "scans": [], "resume": resume})
+        monkeypatch.setitem(_STATE, DEPENDENTS_SCANS_KEY, {"value": "1", "detail": detail})
+
+    monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", True)
+    paths = {"src/a.cpp": [["f", "id"]]}
+    owed = {"value": "1", "detail": json.dumps({"paths": paths})}
+    monkeypatch.setitem(_STATE, OWED_KEY, owed)
+    scans([_step_name("a" * 40, paths), ["0" * 32] * 12, 47])  # at the indexed head
+    assert await paused() == [
+        "The extractor re-chunk is paused behind the owed dependents step (12 of 47 lookups "
+        "saved): files keep the previous extractor's rows until the step completes, and the "
+        "re-chunk then goes on from where it stopped."
+    ]
+    revised = {"value": "1", "detail": json.dumps({"paths": paths, "sha": "b" * 40})}
+    monkeypatch.setitem(_STATE, OWED_KEY, revised)
+    scans([_step_name("b" * 40, paths), ["0" * 32] * 3, 5])
+    (note,) = await paused()
+    assert "(3 of 5 lookups saved)" in note
+    for other in (["s" * 64, ["0" * 32] * 12, 47], ["f" * 64, 3]):  # another step, N-1
+        scans(other)
+        (note,) = await paused()
+        assert note.startswith("The extractor re-chunk is paused behind the owed dependents step:")
+    monkeypatch.delitem(_STATE, OWED_KEY)
+    assert await paused() == []
+    monkeypatch.setitem(_STATE, OWED_KEY, owed)
+    for stage, stamp in stage_stamps().items():
+        monkeypatch.setitem(_STATE, stage_stamp_key(stage), {"value": stamp, "detail": ""})
+    for family, stamp in language_stamps().items():
+        monkeypatch.setitem(_STATE, language_stamp_key(family), {"value": stamp, "detail": ""})
+    assert await paused() == []

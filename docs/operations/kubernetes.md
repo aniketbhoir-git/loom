@@ -1064,7 +1064,14 @@ unsupported or have a citation or name that failed its check must exceed
 `answerTrailShiftRatio` times its share over the week before, over at least
 `answerTrailMinAnswers` answers in those 24 hours. Those 24 hours hold the hours before
 the change, so at 1.5 a doubling fires about 12.5 hours after it
-([runbook](./alerts.md#loomanswerqualityshift)).
+([runbook](./alerts.md#loomanswerqualityshift)). `traceOrphansThreshold` (0) is the trace
+roots one process may export in an hour, outside any request, worker pass or registered
+origin, before `LoomTraceOrphans` warns ([runbook](./alerts.md#loomtraceorphans)).
+`LoomStuckWork` warns when the oldest request, answer or live leg of a process has run
+`stuckWorkBudgetFactor` (2) times its budget for `stuckWorkFor` (`10m`): it fires about
+ten minutes after the process logs its stuck line, which the process writes at the first
+metrics export that reads the work at twice its budget
+([runbook](./alerts.md#loomstuckwork)).
 `alerts.prometheusRule.labels` adds the labels your Prometheus selects rules by.
 `make check-alerts` renders the rules and runs their promtool tests, and
 `tests/unit/test_alert_inventory.py` fails on a rule without a row in [what to alert

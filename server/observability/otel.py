@@ -31,7 +31,7 @@ from server.clients._http import SPAN_URL
 from server.core.ch_names import otel_table
 from server.core.diagnostics import public_only
 from server.core.naming import org_or_sentinel
-from server.observability import invocation
+from server.observability import invocation, roots
 from server.observability.metrics import TRANSPORTS
 from server.observability.otel_exporters import (
     _SPAN_SCHEDULE_DELAY_MS,
@@ -80,6 +80,26 @@ SERVICE_NAMESPACE = "loom"
 # setting says, they never go into a trace. `/worker-connect/` covers the two routes and
 # the dashboard address a worker profile's authorization server redirects to.
 _SIGN_IN_URLS = "/oauth/,/v1/connect/,/worker-connect/"
+
+
+class UnenvelopedRequests:
+    """ASGI middleware around every middleware of the server's that opens a span: a request
+    no server span holds runs under `roots.declared_only()`. The instrumentor opens none on
+    an excluded URL (the health poll, the sign-in routes), nor on any request when it did
+    not instrument the app (no traces backend, or the instrumentation failed). A span
+    opened there that would start a trace without declaring its origin (an issuer key
+    fetch, a token exchange, an MCP batch entry) is dropped instead of exported as an
+    orphan root; a call root and the spans under it still record."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] in ("http", "websocket") and roots.starts_trace():
+            with roots.declared_only():
+                await self.app(scope, receive, send)
+        else:
+            await self.app(scope, receive, send)
 
 
 def _fastapi_excluded_urls() -> str:
@@ -191,18 +211,14 @@ def _exporter_mode() -> tuple[str | None, str]:
 
 
 def _start_tracing(exporter_mode: str, endpoint: str) -> tuple[Any, Any, Any] | None:
-    """Build the resource, the exporters and the TracerProvider (ClickHouse
-    processor, then Langfuse) and install it. Returns (provider, resource,
-    log exporter or None), or None when OTel is unavailable."""
+    """Build the resource, the exporters and the TracerProvider (the orphan-root
+    census, the ClickHouse processor, then Langfuse) and install it. Returns (provider,
+    resource, log exporter or None), or None when the ClickHouse exporters fail to build."""
     global _langfuse_processor
-    try:
-        from opentelemetry import trace
-        from opentelemetry.sdk.resources import Resource
-        from opentelemetry.sdk.trace import TracerProvider
-        from opentelemetry.sdk.trace.export import BatchSpanProcessor
-    except ImportError as e:
-        log.warning("opentelemetry packages not installed (%s) — OTel disabled", e)
-        return None
+    from opentelemetry import trace
+    from opentelemetry.sdk.resources import Resource
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import BatchSpanProcessor
 
     from server.observability.instance import resource_attributes as _instance_attrs
 
@@ -243,11 +259,15 @@ def _start_tracing(exporter_mode: str, endpoint: str) -> tuple[Any, Any, Any] | 
         log_exporter = None  # OTLP log exporter — wire when needed
         log.info("OTel SDK initialized — exporting via OTLP/HTTP to %s", endpoint)
 
-    provider = TracerProvider(resource=resource)
-    # 3000ms (vs the 5000ms default) bounds the span-loss window before
-    # SIGTERM while still batching enough per export to be efficient.
     from server.observability.otel_privacy import public_span_processor
 
+    # The sampler OTEL_TRACES_SAMPLER names, except under `roots.untraced()` and, for an
+    # undeclared root, `roots.declared_only()`.
+    provider = TracerProvider(resource=resource, sampler=roots.LoomSampler(roots.env_sampler()))
+    # First: an orphan root is marked before any exporter sees it.
+    roots.install(provider)
+    # 3000ms (vs the 5000ms default) bounds the span-loss window before
+    # SIGTERM while still batching enough per export to be efficient.
     provider.add_span_processor(
         public_span_processor(
             BatchSpanProcessor(
@@ -610,7 +630,8 @@ def worker_pass_span(name: str) -> Any:
     root anyway — this exists to give the pass a stable name and identity
     (`loom.worker`, `loom.operation=worker.<name>`) so the CH/LLM/embed spans
     it makes nest under something findable, and to skip the `model`
-    special-case that only request handlers need. Returns a context manager
+    special-case that only request handlers need. `loom.root = worker`, set when
+    it starts, registers it as a trace root. Returns a context manager
     yielding the span (a no-op span when OTel is disabled). Never raises.
     """
     import contextlib
@@ -623,7 +644,9 @@ def worker_pass_span(name: str) -> Any:
         @contextlib.contextmanager
         def _cm() -> Iterator[Any]:
             with invocation.bind({"origin": "worker", "caller_type": "worker"}):
-                with tracer.start_as_current_span(f"worker.{name}.pass") as span:
+                with tracer.start_as_current_span(
+                    f"worker.{name}.pass", attributes={roots.ROOT_ATTR: "worker"}
+                ) as span:
                     try:
                         span.set_attribute("loom.worker", name)
                         span.set_attribute("loom.operation", f"worker.{name}")
@@ -704,7 +727,7 @@ def set_loom_attributes(
                 # triple: otherwise every conversation would read as one session per
                 # agent, and per-conversation drill-down would be impossible.
                 span.set_attribute("langfuse.session.id", session_id)
-            span.set_attribute("langfuse.trace.tags", [f"org:{org}", f"namespace:{namespace}"])
+            span.set_attribute("langfuse.trace.tags", invocation.trace_tags(org, namespace))
             # Name the trace explicitly: left implicit, a trace whose children
             # arrive before its root gets an empty name.
             span.set_attribute("langfuse.trace.name", op_name)
