@@ -36,6 +36,7 @@ from datetime import datetime
 from typing import Any
 
 from server.core import ch_errors, pg
+from server.core.ch import decision_reads
 from server.core.ch_writes import sequential_quorum_insert_settings
 from server.core.datetimes import as_aware_utc
 from server.core.leases import key_exists, lost_race
@@ -446,7 +447,9 @@ _BUSY_PAUSE_S = (0.005, 0.05)
 
 
 async def _kept(ch: _CHClient, org: str, namespace: str) -> int | None:
-    row = await ch.query_one(_KEPT, {"org": org, "ns": namespace})
+    # A decision statement: its answer is claimed as the namespace's format for good.
+    with decision_reads():
+        row = await ch.query_one(_KEPT, {"org": org, "ns": namespace})
     return int(row["format"]) if row else None
 
 

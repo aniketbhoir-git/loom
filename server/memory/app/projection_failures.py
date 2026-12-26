@@ -1571,12 +1571,15 @@ async def _retry_graph_projection(
     # A replay that writes rows writes them only for rows that still hold the value:
     # one revised, retired or made 'high' since keeps what it holds now. A fact dated
     # in the past or a proposal is projected, as the write projected it. A repair of
-    # triples that already landed is dated at their write and runs as it would have,
-    # and so does a result recorded before results named their row: it has no id to check.
+    # triples that already landed is dated at their write and runs as it would have. A
+    # result recorded before results named their row takes the id of the row its key
+    # holds now, so its facts are linked to that row as a write's are; with no such row
+    # it is left out like a row that no longer holds its value.
     kept: dict[str, Any] = {}
     if not failure.payload.get(TRIPLES_INSERTED_AT):
         from server.memory.app.graph_holders import HOLDS_VALUE, versions_held
 
+        bulk_results = await _named_rows(bulk_input, bulk_results, ch=ch)
         pairs = list(zip(bulk_input.entries, bulk_results, strict=True))
         # By value: one bulk can revise a row twice, and only its last value is held.
         held = await versions_held(
@@ -1586,9 +1589,7 @@ async def _retry_graph_projection(
             ch=ch,
             holder=HOLDS_VALUE,
         )
-        pairs = [
-            (e, r) for e, r in pairs if not r.memory_id or (r.memory_id, value_sha256(e)) in held
-        ]
+        pairs = [(e, r) for e, r in pairs if (r.memory_id, value_sha256(e)) in held]
         if not pairs:
             return ""
         bulk_input = bulk_input.model_copy(update={"entries": [e for e, _r in pairs]})
@@ -1624,6 +1625,38 @@ async def _retry_graph_projection(
                 failure, bulk_input, bulk_results, kept, dedup_token=dedup_token, ch=ch
             )
     return ""
+
+
+async def _named_rows(
+    bulk_input: MemoryBulkSetInput, results: list[_BulkSetResult], *, ch: Any
+) -> list[_BulkSetResult]:
+    """`results`, those that name no row given the id of the live row their key holds
+    now, read from the memory authority. Without the id a replay writes a fact and its
+    key link and no row link, and a read that serves a fact only while a row stands
+    behind it would not serve that one. A key no live row holds keeps no id."""
+    unnamed = list(dict.fromkeys(r.memory_key for r in results if not r.memory_id))
+    if not unnamed:
+        return results
+    import server.memory.store as memory_repo
+
+    identity = (
+        bulk_input.org,
+        bulk_input.namespace,
+        bulk_input.agent,
+        bulk_input.user_id,
+        bulk_input.session_id,
+    )
+    heads = await memory_repo.memory_rows_by_identity_keys(
+        [(*identity, key) for key in unnamed], ch=ch, sequential=True
+    )
+    named = []
+    for result in results:
+        head = heads.get((*identity, result.memory_key))
+        if result.memory_id or head is None:
+            named.append(result)
+        else:
+            named.append(result.model_copy(update={"memory_id": head.memory_id}))
+    return named
 
 
 async def _replay_triples(

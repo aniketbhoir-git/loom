@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from server.core import pg
+from server.core.ch import decision_reads_var
 from server.core.ch_writes import sequential_quorum_insert_settings
 from server.memory.store import graph_projections as gp
 
@@ -49,12 +50,13 @@ class _Keeper:
             self.kept.setdefault((row["org"], row["namespace"]), []).append(row["format"])
 
     async def query_one(
-        self, sql: str, params: dict[str, Any] | None = None
+        self, sql: str, params: dict[str, Any] | None = None, settings: Any = None
     ) -> dict[str, Any] | None:
         if "system.tables" in sql:
             return {"engine": "KeeperMap"}
         if gp.FORMATS in sql:  # the format kept beside the links, by its sort key
             assert sql.endswith("SETTINGS select_sequential_consistency = 1")
+            assert decision_reads_var.get()  # its answer is claimed for good
             at = ((params or {})["org"], (params or {})["ns"])
             self.kept_reads.append(at)
             if self.refuse_read is not None:
@@ -193,7 +195,7 @@ async def test_a_keeper_claim_that_lost_and_reads_no_winner_raises() -> None:
     # which its process would keep for good.
     class _Unreadable(_Keeper):
         async def query_one(
-            self, sql: str, params: dict[str, Any] | None = None
+            self, sql: str, params: dict[str, Any] | None = None, settings: Any = None
         ) -> dict[str, Any] | None:
             return None
 
@@ -524,7 +526,7 @@ class _Replica:
             self.cluster.rows.append(at)
 
     async def query_one(
-        self, sql: str, params: dict[str, Any] | None = None
+        self, sql: str, params: dict[str, Any] | None = None, settings: Any = None
     ) -> dict[str, Any] | None:
         assert gp.FORMATS in sql
         mine = [r for r in self.cluster.rows if (r[0], r[1]) == (params["org"], params["ns"])]

@@ -356,3 +356,52 @@ async def test_a_relink_pass_over_a_born_keyed_namespace_finds_nothing(org, ch) 
         cursor = progress.cursor
     assert progress.finished
     assert (found, keyed) == (0, 0)
+
+
+async def test_a_replay_that_names_no_row_links_the_row_its_key_holds(org, ch) -> None:
+    # A projection failure recorded before results named their row, replayed into a
+    # namespace keyed from its first link. Fails when the replay leaves its facts with
+    # no row link: the read then hides relations a live memory states.
+    import uuid
+
+    from server.memory.app.projection_failures import ProjectionFailureRow, retry_failures
+    from server.memory.store import graph_projections
+
+    # The row the failed projection belongs to: its write stated no relation.
+    await _set(org, "note-1", SAID, [], [])
+    assert await _marker(org) == graph_projections.LINK_FORMAT
+    assert not {OWNED, DEPENDS} & await _listed(org)
+    entry = {
+        "memory_key": "note-1",
+        "memory_type": "semantic",
+        "value": SAID,
+        "entities": ENTITIES,
+        "relations": [list(r) for r in RELATIONS],
+    }
+    for projection in ("entity_edges", "entity_triples"):
+        failure = ProjectionFailureRow(
+            failure_id=str(uuid.uuid4()),
+            org=org,
+            namespace=NS,
+            agent="bot",
+            projection=projection,
+            source_operation="memory.bulk_set",
+            source_resource_id="",
+            memory_keys=["note-1"],
+            error_type="RuntimeError",
+            error_message="boom",
+            payload={"entries": [entry], "results": [{"memory_key": "note-1", "version": 1}]},
+        )
+        (result,) = await retry_failures([failure], ch=ch)
+        assert result.resolved and not result.abandoned, result
+    assert await _marker(org) == graph_projections.LINK_FORMAT
+
+    reached = {"growth team", "session-cache"}
+    listed, walked, labeled = await _read(org)
+    assert {OWNED, DEPENDS} <= listed
+    assert reached <= walked and reached <= labeled
+
+    await _delete(org, "note-1")
+    listed, walked, labeled = await _read(org)
+    assert not {OWNED, DEPENDS} & listed
+    assert walked == set() and labeled == set()

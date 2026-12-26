@@ -1,6 +1,7 @@
 import dataclasses
 import json
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -171,17 +172,59 @@ async def test_a_replay_writes_nothing_for_a_row_that_no_longer_holds_its_value(
     ("projection", "table"),
     [("entity_edges", "loom.entity_edges"), ("entity_triples", "loom.entity_triples")],
 )
-async def test_a_failure_recorded_before_results_named_their_row_replays_as_it_did(
-    projection, table
+async def test_a_failure_recorded_before_results_named_their_row_links_the_row_its_key_holds(
+    projection, table, monkeypatch
 ) -> None:
-    # Queued before results carried a row id: nothing to check it against, so the
-    # replay writes what it wrote then instead of resolving with nothing done.
-    ch = _GraphCH(held=False)
+    # Queued before results carried a row id. Fails when the replay writes the fact and
+    # its key link with no row link: a read that serves a fact only while a row stands
+    # behind it then hides a fact a live row states.
+    import server.memory.store as memory_repo
+    from server.core.hashing import sha256_value
+
+    asked: list = []
+    linked: dict[str, list[str]] = {}
+
+    async def heads(keys, *, ch, sequential):
+        asked.append((list(keys), sequential))
+        return {key: SimpleNamespace(memory_id=_ROW_ID) for key in keys}
+
+    class _RowsCH(_GraphCH):
+        async def insert(self, table, rows, settings=None):
+            await super().insert(table, rows, settings)
+            linked.setdefault(table, []).extend(str(r.get("memory_id", "")) for r in rows)
+
+    monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", heads)
+    ch = _RowsCH()
     failure = _graph_failure(projection)
     failure.payload["results"] = [{"memory_key": "k1", "version": 1}]
     (result,) = await retry_failures([failure], ch=ch)
     assert result.resolved and not result.abandoned
-    assert table in {t for t, _ in ch.inserts}
+    assert asked == [([("o", "n", "a", "-", "-", "k1")], True)]
+    # Checked like a result that named its row, by the value its entry wrote.
+    assert ch.asked == [(_ROW_ID, sha256_value(failure.payload["entries"][0]["value"]))]
+    assert table in linked
+    rows_table = table.removesuffix("s") + "_rows"
+    assert linked[rows_table] and set(linked[rows_table]) == {_ROW_ID}
+
+
+@pytest.mark.parametrize("projection", ["entity_edges", "entity_triples"])
+async def test_a_failure_that_names_no_row_writes_nothing_once_no_live_row_holds_its_key(
+    projection, monkeypatch
+) -> None:
+    # Fails when the replay projects the facts of a key deleted since: nothing links
+    # them to a row, so a namespace read as before the sweep would serve them.
+    import server.memory.store as memory_repo
+
+    async def heads(keys, *, ch, sequential):
+        return {}
+
+    monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", heads)
+    ch = _GraphCH()
+    failure = _graph_failure(projection)
+    failure.payload["results"] = [{"memory_key": "k1", "version": 1}]
+    (result,) = await retry_failures([failure], ch=ch)
+    assert result.resolved and not result.abandoned
+    assert not [t for t, _ in ch.inserts if t.startswith("loom.entity")]
 
 
 def test_the_write_path_keeps_its_async_inserts() -> None:

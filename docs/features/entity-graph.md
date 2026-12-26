@@ -336,12 +336,13 @@ author's row of it is live.
 among them, shows in a graph read once it is published: `loom.pg.projection_lag_ms` is that lag
 ([telemetry](observability/telemetry.md)).
 
-**Before a namespace's rows are linked.** A namespace is read under this rule once a sweep of the `graph_relink`
-worker that gives each link the key of its memory has gone past it ([workers](../reference/workers.md)). Until then
-a read serves every fact whose interval is open, so a deployment that runs no worker never applies the rule. The
-switch is read from the worker's newest status rows and kept by each process. The row is kept for 30 days: where no
-worker ran for that long, a process started afterwards reads a namespace as before the sweep until the worker's next
-sweep has gone past it. A `facts` read under the rule that cannot read that row fails; a graph-mode `memory.search`
+**Before a namespace's rows are linked.** A namespace whose links each carried the key of their memory from the first
+one is read under this rule from that first write, with or without a worker. A namespace that held graph facts before it is read under the
+rule once a sweep of the `graph_relink` worker that gives each link the key of its memory has gone past it
+([workers](../reference/workers.md)). Until then a read of such a namespace serves every fact whose interval is
+open, so a deployment that runs no worker never applies the rule to it. The switch is read from the worker's newest
+status rows and kept by each process. The row is kept for 30 days: where no worker ran for that long, a process
+started afterwards reads such a namespace as before the sweep until the worker's next sweep has gone past it. A `facts` read under the rule that cannot read that row fails; a graph-mode `memory.search`
 drops its graph legs and answers from its other legs.
 
 Each operation below says how it applies the rule: which facts it tests before it ranks, and what it returns when

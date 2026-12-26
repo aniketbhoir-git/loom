@@ -267,6 +267,7 @@ from server.memory.store import (
     MemoryRow,
     decision_sources,
     entity_records,
+    graph_projections,
     history,
     label_heads_by_identity_keys,
     label_heads_by_keys,
@@ -276,6 +277,7 @@ from server.memory.store import (
 )
 from server.memory.store import decision_purge as decision_purge_store
 from server.memory.store import declassify as declassify_store
+from server.memory.store import graph_relink as graph_relink_store
 from server.memory.store import shared as shared_repo
 from server.observability import invocation
 from server.tracker.app import github_feed as tracker_feed
@@ -2202,6 +2204,12 @@ async def _assignment_bound_under_lease(client: _SettingsRecorder) -> None:
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "namespace review gates": lambda c: review_gate.rule_of(c, "acme", "team"),  # type: ignore[arg-type]
     "duplicate preview": _duplicate_preview,
+    # A namespace's link format is recorded once and for good, by what these two find:
+    # whether it holds a link yet, and the format kept beside its links.
+    "graph links a namespace holds": lambda c: graph_relink_store.holds_links(
+        c, org="acme", namespace="team"
+    ),
+    "graph link format kept": lambda c: graph_projections._kept(c, "acme", "team"),  # type: ignore[arg-type]
     "decision purge reads": _decision_purge_reads,
     "derived purge reads": _derived_purge_reads,
     # Whether an exported namespace still owes a deletion a legal hold kept back, or holds

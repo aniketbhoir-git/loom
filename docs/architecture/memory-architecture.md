@@ -1286,8 +1286,12 @@ A pass queues a status row with its cursor, dropped if its insert fails, and the
 keeps a row for 30 days. A pass whose loop handed it no cursor reads the stored one
 before it starts a sweep at zero, and fails when that read fails: a cursor that could
 not be read never starts the count of sweeps again. Where no worker ran for 30 days the
-row is gone: the worker starts a first sweep again, and a new process reads a namespace
-as before the sweep until that sweep has gone past it. A remembered walk is dropped by
+row is gone: the worker starts a first sweep again, and a new process reads a legacy
+namespace as before the sweep until that sweep has gone past it. A namespace recorded at
+the current format needs neither the row nor a worker. A replay of a failed projection
+whose results name no row reads the live row its key holds and links its facts to that
+row (`projection_failures._named_rows`), and writes nothing when no live row holds the
+key: no replay leaves a fact without a row link in a namespace read by row links. A remembered walk is dropped by
 the graph write mark: the insert observer records one for an insert into `loom.memory`
 of a row that holds no edge, and a revision of the value, or a revision or a touch of a
 row that held no edge (`graph_write_marks.note_revision`), a restore, a rollback page,

@@ -4421,7 +4421,9 @@ row, which decides its create, update, delete and claim (`local_orgs`), the list
 idle bench namespaces, whose names the collector erases without a recheck
 (`namespace_census.bench_gc_candidates`), the idempotency replay read, the keyed revision
 lookup of a memory update resend, the read of the instance transfers' org index a
-reconcile after a Postgres restore ends a transfer by, and the byte step of a user's
+reconcile after a Postgres restore ends a transfer by, the two reads a namespace's graph
+link format is recorded by for good, whether it holds a link yet and the format kept
+beside its links (`graph_relink.holds_links`, `graph_projections._kept`), and the byte step of a user's
 erasure (`steps_memory.erase_blobs_by_user`, `own_uploaded_originals`), whose reads of the
 user's own originals and whose counts decide which originals and rows are deleted
 (`tests/unit/test_ch_decision_settings.py`, where a new decision statement adds its own).

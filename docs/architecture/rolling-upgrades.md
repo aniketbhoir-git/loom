@@ -22055,7 +22055,13 @@ in ClickHouse as before.
      or the projection, and never answers that no format is stored, which the next write
      would record as `LEGACY` for good. An insert no majority acknowledged fails the
      projection before its first link, and one refused while another namespace's is open
-     is sent again for three seconds first. N reads a namespace with no format
+     is sent again for three seconds first. That read and the claim's read of whether the
+     namespace holds a link are decision statements (`ch.decision_reads`,
+     `ch.decision_settings`). N's replay of a failed projection whose results name no
+     row, as a build before results named it recorded them, links its facts to the live
+     row its key holds and writes nothing when none holds it, so it leaves no fact
+     without a row link in a namespace at `LINK_FORMAT`; N-1's replay writes such a fact
+     with its key link alone, which N serves once a sweep has linked it. N reads a namespace with no format
      recorded again at every graph read, so it follows the format another replica's
      first write recorded. Under the Postgres
      authority the claim inserts the namespace's `loom.graph_writes` row at generation

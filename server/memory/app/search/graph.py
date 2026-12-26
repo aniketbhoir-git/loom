@@ -73,6 +73,17 @@ async def _run_graph_expansion(ctx: SearchContext) -> None:
     from server.memory.app.retrieval import fetch_graph_neighbors
 
     graph_query_date = ctx.query_anchor_iso or ctx.obs_date or None
+    # Read once for the expansion: every namespace's search tests the same scope. Not
+    # kept past it, so the next search sees a format another writer recorded since.
+    try:
+        supported = await graph_support.applying(input.org, walked)
+    except Exception as e:  # noqa: BLE001 — the graph leg is additive; fail open
+        from server.observability import degradations
+
+        degradations.partial("memory.search", "graph_expansion_dropped", e)
+        log.warning("graph expansion dropped, its support test could not be read: %s", e)
+        ctx.graph_expanded_by_ns = {ns: [] for ns in ctx.namespaces}
+        return
 
     async def _neighbors_for(ns: str) -> list[str]:
         if ns in withheld:
@@ -103,6 +114,7 @@ async def _run_graph_expansion(ctx: SearchContext) -> None:
             # one, plus the all_mine fan-out under its cap), so always on, less
             # those whose graph the request reads none of.
             accessible_namespaces=walked,
+            supported=supported,
             # Edge-level temporal validity at the resolved query/observation
             # date. NULL bounds always-valid.
             query_date=graph_query_date,

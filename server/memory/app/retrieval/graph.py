@@ -6,6 +6,7 @@ triple weights the graph rank reads.
 from __future__ import annotations
 
 import logging
+from collections.abc import Collection
 from typing import Any
 
 from server.memory.app import graph_support
@@ -45,8 +46,12 @@ async def fetch_graph_neighbors(
     query_date: str | None = None,
     exclude_expired: bool = True,
     paths: dict[str, list[str]] | None = None,
+    supported: Collection[str] | None = None,
 ) -> list[str]:
     """N-hop expansion of `seed_entities` via loom.entity_edges.
+
+    `supported`: the namespaces read under the support test, when the caller read them
+    for its whole request (`graph_support.applying`); without it they are read here.
 
     `paths`, when a dict is passed, is filled with neighbour ->
     [seed,..., neighbour] for every neighbour returned:
@@ -96,7 +101,9 @@ async def fetch_graph_neighbors(
 
     try:
         # The namespaces whose pairs are tested against the rows that name them.
-        tested = [ns for ns in ns_scope if await graph_support.applies(org, ns)]
+        if supported is None:
+            supported = await graph_support.applying(org, ns_scope)
+        tested = [ns for ns in ns_scope if ns in supported]
         hop_sql = expansion_hop_sql(
             _not_expired, supported=bool(tested), past=bool((query_date or "").strip())
         )

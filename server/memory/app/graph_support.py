@@ -15,6 +15,7 @@ whose label scope leaves out rows of a namespace reads none of its graph (`withh
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import Iterable
 from typing import Any
@@ -53,6 +54,21 @@ async def applies(org: str, namespace: str) -> bool:
     behind it: a relink sweep that keys links has gone past it, or its links are keyed
     from its first one."""
     return await swept(org, namespace) or await born_keyed(org, namespace)
+
+
+async def applying(org: str, namespaces: Iterable[str]) -> frozenset[str]:
+    """Those of `namespaces` that `applies` holds for, each asked once: what a request
+    that tests the same namespaces many times (a graph expansion's search per namespace)
+    reads first and passes on. The answer is the caller's for that request alone, so a
+    namespace with no format recorded is read again by the next request, which then
+    follows another replica's first write."""
+    names = sorted(set(namespaces))
+    if not names:
+        return frozenset()
+    # The first alone: it reads the worker's cursor, which the others then reuse.
+    found = [await applies(org, names[0])]
+    found += await asyncio.gather(*(applies(org, ns) for ns in names[1:]))
+    return frozenset(ns for ns, yes in zip(names, found, strict=True) if yes)
 
 
 async def swept(org: str, namespace: str) -> bool:
