@@ -1813,6 +1813,12 @@
           "type": "integer",
           "description": "Dependents re-extracted at once; the batch is bound by ClickHouse read throughput, so more is not faster."
         },
+        "code_ingest_dependents_drain_per_pass": {
+          "default": 2000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Queued dependents an entry's drain leg re-extracts per ingest pass, within its share of the pass time; also what a first index slice's drains share."
+        },
         "code_ingest_dependents_enabled": {
           "default": true,
           "type": "boolean",
@@ -2186,7 +2192,7 @@
         "code_reconcile_heal_per_pass": {
           "default": 200,
           "type": "integer",
-          "description": "Stale paths re-ingested per run; also the queued dependents an entry's drain leg re-extracts per ingest pass, the rows a retirement scan reads a page and the refused paths a pass retires, with reconciliation on or off."
+          "description": "Stale paths re-ingested per run; also the rows a retirement scan reads a page and the refused paths a pass retires, with reconciliation on or off."
         },
         "code_reconcile_interval_seconds": {
           "default": 3600,
@@ -2773,7 +2779,7 @@
         "code_search_low_risk_from": {
           "default": 0.7,
           "type": "number",
-          "description": "The `retrieval_confidence` from which a code.search result reads `retrieval_risk` \"low\": the best cosine is close to that of a confident hit. A prompt about other code usually scores lower, but about one in five sent to another repository's index still read low. With `LOOM_PROMPT_PACK_MIN_CONF` unset the coding-agent plugins send their prompt pointers from it and, for a bug report, below it the first pick of an answer the pick model words `high` or `medium`."
+          "description": "The `retrieval_confidence` from which a code.search result reads `retrieval_risk` \"low\": the best cosine is close to that of a confident hit. A prompt about other code usually scores lower, but about one in five sent to another repository's index still read low. With `LOOM_PROMPT_PACK_MIN_CONF` unset the coding-agent plugins send their prompt pointers from it and, for a bug report, below it the first pick of an answer the pick model words `high` or `medium`; under their `LOOM_PROMPT_PLAN=compact` no search asks for a pick."
         },
         "code_search_medium_risk_from": {
           "default": 0.35,
@@ -6816,6 +6822,13 @@
           "type": "integer",
           "description": "Characters one extraction read takes: a shorter document is read whole, a longer one in windows of whole sections. Sized so a dense window's reply fits the decision_extract cap."
         },
+        "memory_decision_lineage_max_sources": {
+          "default": 50,
+          "maximum": 500,
+          "minimum": 2,
+          "type": "integer",
+          "description": "Sources a mined decision keeps unfolded: past it, the first and latest by said time stay and the earliest restating sources in between fold (their quotes emptied in place)."
+        },
         "memory_digest_listing_max_pages": {
           "default": 256,
           "minimum": 1,
@@ -7870,7 +7883,7 @@
         "mentor_ttl_seconds": {
           "default": 3600,
           "type": "integer",
-          "description": "Seconds a per-process mentor profile of one (org, namespace, agent) under one label scope is cached; the profile as each token is told it for one audience is kept at most as long (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack section, no call hints, empty mentor.brief)."
+          "description": "Seconds an (org, namespace, agent) mentor read serves before the agent is read again. A read under a plain label scope is made once for the deployment and stored, and the old one serves meanwhile, up to twice that age; one under another scope is cached per process. The profile as each token is told it for one audience is kept at most the TTL (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack section, no call hints, empty mentor.brief)."
         },
         "migrate_mutation_wait_s": {
           "default": 600,
@@ -7964,7 +7977,7 @@
         "namespace_health_ttl_seconds": {
           "default": 3600,
           "type": "integer",
-          "description": "Seconds after which a namespace's health summary is re-audited in the background (after a failed lookup, at most `memory_namespace_health_failure_ttl_s`); the cached summary serves the pack meanwhile, up to twice that age. 0 disables the summary and its pack section."
+          "description": "Seconds after which a namespace's health summary, audited once for the deployment and stored, is re-audited in the background (after a failed lookup, at most `memory_namespace_health_failure_ttl_s`); the old summary serves the pack meanwhile, up to twice that age. 0 disables the summary and its pack section."
         },
         "namespace_ontology_cardinality_ttl_s": {
           "default": 60.0,

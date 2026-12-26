@@ -456,6 +456,44 @@
       "headers": {},
       "answer": { "sources": [], "ignored_args": ["lint"] },
       "raises": null
+    },
+    {
+      "name": "a memory.search that ignored entity_type",
+      "op": "memory.search",
+      "read_only": true,
+      "applied": { "entity_type": "", "since": "" },
+      "payload": { "query": "renewal", "entity_type": "account" },
+      "headers": {},
+      "answer": { "results": [], "ignored_args": ["entity_type"] },
+      "raises": {
+        "fields": ["entity_type"],
+        "stored": false,
+        "message": "memory.search: this server does not support entity_type; it answered without it"
+      }
+    },
+    {
+      "name": "the same memory.search with entity_type applied",
+      "op": "memory.search",
+      "read_only": true,
+      "applied": { "entity_type": "", "since": "" },
+      "payload": { "query": "renewal", "entity_type": "account" },
+      "headers": {},
+      "answer": { "results": [], "type_check": { "ranked_only": [], "skipped": [], "partial": false } },
+      "raises": null
+    },
+    {
+      "name": "a search.query that ignored entity_type",
+      "op": "search.query",
+      "read_only": true,
+      "applied": { "entity_type": "", "kinds": "" },
+      "payload": { "query": "renewal", "entity_type": "account" },
+      "headers": {},
+      "answer": { "memory": { "results": [] }, "ignored_args": ["entity_type"] },
+      "raises": {
+        "fields": ["entity_type"],
+        "stored": false,
+        "message": "search.query: this server does not support entity_type; it answered without it"
+      }
     }
   ]
 }

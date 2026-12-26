@@ -11,7 +11,7 @@ from server.code.app.search import delivery, preview_index
 from server.code.app.search.calibrate import _calibrate
 from server.code.app.search.fusion import _fuse
 from server.code.app.search.gather import _gather_legs
-from server.code.app.search.preview_delegation import preview_terms
+from server.code.app.search.preview import _MAX_FILES, set_preview_intent
 from server.code.app.search.priors import _is_long, asks_for_docs, asks_for_tests
 from server.code.app.search.rank import _rank_units
 from server.code.app.search.rerank import _cause_stage
@@ -124,9 +124,8 @@ async def search(
     )
     work = {"lexical_queries": 0, "vector_queries": 0, "symbol_queries": 0, "embedding_calls": 0}
     result.retrieval_work = work
-    # The routes, the legs and the priors read one text. The definition leg reads the
-    # text as sent, for the names and the frames its pasted code holds, as the cause
-    # sentence after a confident pick does, and a reranker reads the query as sent.
+    # Definitions and the cause read the full report. Reranking and preview
+    # delegation need the original question even when the legs search its prose.
     as_sent, asked = report or query, query
     query = _search_text(query, report, work)
     st = await _route_before_legs(
@@ -153,6 +152,8 @@ async def search(
     # ---- route 2: hybrid ----------------------------------------------------
     if _uses_preview_index(st, bodies, vector_model):
         repo = await preview_index.prepare(repo, org, ns, model)
+    plain = not (focus_paths or delivered_ranges or user_recent_dirs or exclude_unit_ids)
+    preview = bodies == "preview" and sort_by == "score" and not min_fan_in and plain
     await _gather_legs(
         repo,
         org,
@@ -171,6 +172,7 @@ async def search(
         pr_leg_before=pr_leg_before,
         llm_legs=llm_legs,
         location_mode=bodies if rerank_endpoint == "none" and not track_path else "",
+        preview_request=(asked, report) if preview and top_k > _MAX_FILES else None,
     )
     fused, fusion_kind = _fuse(st)
     if not fused:
@@ -196,8 +198,7 @@ async def search(
         abstain_threshold=abstain_threshold,
         confident_similarity=confident_similarity,
     )
-    # The units are this namespace's code, judged by it: a search over several namespaces
-    # or for a bound index (memory.ask's code grounding) is made for another namespace.
+    # Judge each namespace's code under its own endpoint policy, even in a fan-out.
     with endpoint_posture.carrying([(org, ns)]):
         ranked = await _rank_units(
             repo,
@@ -216,6 +217,7 @@ async def search(
             risk_prefetch=risk_prefetch,
             rerank_endpoint=rerank_endpoint,
             user_recent_dirs=user_recent_dirs,
+            preview=preview and not track_path,
         )
         ranked = await _order_window(
             repo,
@@ -234,9 +236,8 @@ async def search(
                 delivered_ranges if delivered_ranges and delivery.eligible(asked, report) else None
             ),
         )
-        plain = not (focus_paths or delivered_ranges or user_recent_dirs or exclude_unit_ids)
-        if bodies == "preview" and sort_by == "score" and not min_fan_in and plain:
-            result.preview_terms = preview_terms(st, asked, report)
+        if preview:
+            set_preview_intent(st, asked, report, extra_terms, kind_prior, connectivity)
         section_tokens = await _serve_page(
             repo,
             org,

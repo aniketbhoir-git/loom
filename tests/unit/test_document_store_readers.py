@@ -220,6 +220,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "follow_newest",  # a head moved onto ClickHouse's row: a write
             "held_addresses_sql",  # a term over the key columns, no statement
             "hidden_sql",  # a term over the hidden-text columns, no statement
+            "holds_hidden_sql",  # a term over the hidden-text columns, no statement
             "insert_many",
             "insert_one",
             "list_filters_sql",
@@ -306,10 +307,11 @@ APPLIES = frozenset(
         "knowledge.app.covering.hook_documents",
         "knowledge.app.datasets._approve",
         "knowledge.app.datasets.handle_knowledge_dataset_get",
-        "knowledge.app.decision_labels._texts",
         "knowledge.app.decision_strata._drawn_rows",
-        "knowledge.app.decision_strata._live_heads",
         "knowledge.app.decision_strata.admitted",
+        "knowledge.app.decision_strata.heads_and_hidden",
+        "knowledge.app.decision_strata.item_texts",
+        "knowledge.app.decision_strata.live_heads",
         "knowledge.app.dedup.handle_knowledge_dedup_list",
         "knowledge.app.deleted_documents.list_deleted",
         "knowledge.app.discussion_reads.item_facts",

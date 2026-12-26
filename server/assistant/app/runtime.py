@@ -19,7 +19,6 @@ import contextlib
 import itertools
 import json
 import logging
-import re
 import time
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Iterator, Sequence
 from dataclasses import asdict, dataclass, field, replace
@@ -27,12 +26,8 @@ from typing import TYPE_CHECKING, Any, Final, TypeGuard
 
 import httpx
 import pydantic
-from annotated_types import MaxLen
-from pydantic.fields import FieldInfo
 
 from server.assistant.api.models import (
-    CHART_TITLE_MAX,
-    LOWER_BOUND_NOTE,
     NO_OPTIONS,
     NOT_CHECKED_MAX,
     AskOptions,
@@ -50,6 +45,7 @@ from server.assistant.app import (
     agent,
     answer_judge,
     answer_record,
+    answer_screen,
     citation_rows,
     citations,
     completion,
@@ -60,7 +56,8 @@ from server.assistant.app import (
     turn_keys,
 )
 from server.assistant.app import answer_set as answer_set_app
-from server.assistant.domain import trail
+from server.assistant.app.tools import Receipt, reads_content
+from server.assistant.domain import live_cites, trail
 from server.assistant.domain.answer_set import (
     AnswerSet,
     HomeLeftOut,
@@ -68,9 +65,10 @@ from server.assistant.domain.answer_set import (
     names_to_check,
 )
 from server.assistant.domain.limits import MAX_CHAT_MESSAGES, MAX_MESSAGE_CHARS
+from server.assistant.domain.live_cites import LIVE_OP
 from server.assistant.domain.searched import coverage_union, searched
-from server.assistant.domain.steps import LABEL_BY_OP, host_step, step_of, unnamed
-from server.assistant.domain.support import NONE, UNCHECKED, is_abstention
+from server.assistant.domain.steps import host_step, step_of, unnamed
+from server.assistant.domain.support import UNCHECKED, is_abstention
 from server.auth import fail_closed, reach, sharing
 from server.auth.answer_tokens import ANSWER_JTI_PREFIX, is_answer_token
 from server.auth.authz import CachedGate, check_authorized
@@ -81,6 +79,7 @@ from server.auth.directory import directory
 from server.auth.jwt import AuthInfo, mint_token, new_jti
 from server.auth.session_protection import protected_for
 from server.core import request_tail, request_work, shielded, tenant_slots
+from server.core.background import create_deferred_task
 from server.core.ch import query_tag, set_query_tag
 from server.core.datetimes import naive_utc_now_ms
 from server.core.diagnostics import private_work
@@ -98,10 +97,12 @@ from server.core.errors import (
     unverified_class,
 )
 from server.core.listed_names import quoted_name
-from server.core.read_envelope import Coverage, coverage_withhold, finish_coverage
+from server.core.read_envelope import Coverage
 from server.identity.domain.read_scope import token_read_narrowed
-from server.knowledge.app import outbound_screen, source_access
+from server.knowledge.app import source_access
 from server.knowledge.app.readable import readable_subset
+from server.live.app import proven as live_proven
+from server.live.domain.proven import cited_statements, read_addresses
 from server.llm.customer import refuse_switched_off
 from server.memory.app import run_reads
 from server.observability import inflight, invocation, metrics
@@ -924,7 +925,8 @@ async def _stream(
     )
     step_events = _StepEvents(ticket, answer, held=held is not None)
     # What the searches covered as they ran, for the ledger row, the operator's: the
-    # outbound screen masks or clears the answer's copy for its destination (`_screened`).
+    # outbound screen masks or clears the answer's copy for its destination
+    # (`answer_screen.screened`).
     ran_searched: list[str] = []
     ran_coverage: Coverage | None = None
     try:
@@ -955,9 +957,12 @@ async def _stream(
                 await _verify(ticket, answer)
             else:
                 # The text goes once screened, its citations verified first: what a
-                # destination shows of them is screened with it.
+                # destination shows of them is screened with it. The stream can run in
+                # another task than its request: its ledger row takes the screen's notes.
                 await _verify(ticket, answer)
-                for chunk in await _screened(ticket, answer, held):
+                with request_work.bind(ticket.work):
+                    text = await answer_screen.screened(ticket.org, answer)
+                for chunk in held.released(text):
                     yield chunk
                 if progress:
                     yield _event("loom.text_done", answer.run_id)
@@ -1022,7 +1027,7 @@ def _relayed(
     after the wrap-up did no work, so they add no step; the wrap-up adds the host's own.
     Calls sent together keep their steps before any of their frames, so the first frame of
     a call that did work sends them all. With `held`, a `chat.completion.chunk` frame is
-    kept there instead of sent, until the outbound screen ran (`_screened`)."""
+    kept there instead of sent, until the outbound screen ran (`answer_screen.screened`)."""
     kind = frame.get("object")
     if kind in ("loom.context", "loom.tool"):
         grew = len(state.steps) > step_events.shown
@@ -1081,198 +1086,6 @@ class _HeldFrames:
             choice = {"index": 0, "delta": {"content": text}}
             sent.append(_frame({**self.first_text, "choices": [choice]}))
         return sent + [_frame(f) for f in self.rest]
-
-
-# What a destination shows of a citation, which the outbound screen reads with its answer:
-# every field of text or names but its addresses, and not its kind, reason, dates,
-# digests or fixed words.
-_SHOWN_FIELDS: Final[dict[str, Any]] = {
-    **dict.fromkeys(
-        (
-            "text",
-            "title",
-            "origin",
-            "source",
-            "topic",
-            "tags",
-            "snippet",
-            "operation",
-            "operation_title",
-        ),
-        True,
-    ),
-    "doc_sets": {"__all__": {"name", "predicate", "query", "tags", "prefix", "sources", "kinds"}},
-}
-# What a host links a citation by, which the screen reads as addresses: by the terms and
-# the email detector alone (`screen.ADDRESS_DETECTORS`), since an id in a link or a key
-# is often a long run of digits. A citation whose address it masked would link nowhere.
-_ADDRESS_FIELDS: Final[set[str]] = {"ref", "link", "namespace"}
-# The names a coverage block shows, which the screen reads with its answer: each leg's
-# name and the namespaces it concerns, the sources that are not current, those to connect
-# or an admin withheld, and its summary; not its states, reasons or counts.
-_COVERAGE_NAMES: Final[dict[str, Any]] = {
-    "legs": {"__all__": {"leg": True, "namespaces": True, "vector": {"__all__": {"namespace"}}}},
-    "sources": {"__all__": {"name"}},
-    "connect_to_read": {"__all__": {"name", "namespace"}},
-    "source_withheld": {"__all__": {"name", "namespace"}},
-    "summary": True,
-}
-# The addresses a coverage block shows, read as a citation's are: the links of the sources
-# to connect or an admin withheld, and the refs whose recheck failed. One the screen
-# masked stays masked in place: the source's name still says what to connect.
-_COVERAGE_ADDRESSES: Final[dict[str, Any]] = {
-    "connect_to_read": {"__all__": {"link"}},
-    "source_withheld": {"__all__": {"link"}},
-    "recheck_unavailable": True,
-}
-
-
-async def _screened(ticket: Ticket, answer: Answer, held: _HeldFrames) -> list[bytes]:
-    """The frames of an answer held for an audience wider than its asker, once the outbound
-    screen ran over its text, the searches and names it lists, what a destination shows of each
-    citation (`_SHOWN_FIELDS`, its addresses apart: `_ADDRESS_FIELDS`), the names and addresses
-    its coverage shows (`_COVERAGE_NAMES`, `_COVERAGE_ADDRESSES`), its charts (`_chart_shown`)
-    and the titles of those it left out, with every number they hold, such as a chart's values
-    or a citation's page, read apart (`screen.NUMBER_DETECTORS`). Under
-    `pass` or `redact`, each as screened, less a citation whose address the screen masked,
-    which is left out with its marker, and a chart it masked anything in, which is left out
-    whole and listed in `charts_dropped` as `screened`: a partly masked chart would plot
-    values its result does not hold. Under `block` or `unavailable`, no text, citation,
-    chart, name or search, and a coverage that counts the withhold alone: the answer is
-    withheld (`withheld.screen`, `screen_withheld`) and claims nothing, so its outcome is
-    `no_answer`.
-    Either way the calls it did not send are labelled by their ops' fixed words, as its steps
-    are (`unnamed`). The echo of what it read (`read_echo`) is not screened: a host compares it
-    with what it asked for, and a masked name would fail that check."""
-    answer.not_checked = [
-        AssistantNotChecked(op=n.op, label=LABEL_BY_OP.get(n.op, n.label))
-        for n in answer.not_checked
-    ]
-    coverage = answer.coverage
-    shown: dict[str, Any] = {
-        "text": "".join(answer.text),
-        "searched": answer.searched,
-        "unknown_names": answer.unknown_names,
-        "citations": [c.model_dump(include=_SHOWN_FIELDS) for c in answer.citations],
-        "coverage": coverage.model_dump(include=_COVERAGE_NAMES) if coverage else {},
-        "charts": [_chart_shown(c) for c in answer.charts],
-        "charts_dropped": [d.title for d in answer.charts_dropped],
-    }
-    addresses = [c.model_dump(include=_ADDRESS_FIELDS) for c in answer.citations]
-    coverage_links = coverage.model_dump(include=_COVERAGE_ADDRESSES) if coverage else {}
-    texts, links = list(_strings(shown)), [*_strings(addresses), *_strings(coverage_links)]
-    # The stream can run in another task than its request: its ledger row takes the notes.
-    with request_work.bind(ticket.work):
-        out = await outbound_screen.screen(
-            ticket.org, texts, links, list(_strings(shown, numbers=True))
-        )
-    if out.verdict == "block" or out.verdict == "unavailable":
-        answer.text, answer.citations = [], []
-        answer.unknown_names, answer.searched = [], []
-        answer.charts, answer.charts_dropped = [], []
-        answer.support, answer.screen_withheld = NONE, out.verdict
-        withheld = Coverage(complete=True, summary="")
-        coverage_withhold(withheld, "screen", 1)
-        answer.coverage = finish_coverage(withheld, empty=True, view="summary", narrowed=True)
-        return held.released("")
-    read = len(texts) + len(links)
-    strings, numbers = iter(out.parts[:read]), iter(out.parts[read:])
-    screened = _restrung(shown, strings, numbers)
-    linked = _restrung(addresses, strings, numbers)
-    coverage_linked = _restrung(coverage_links, strings, numbers)
-    text: str = screened["text"]
-    kept = []
-    for c, now, address, was in zip(
-        answer.citations, screened["citations"], linked, addresses, strict=True
-    ):
-        if address != was:
-            if marker := now["text"]:
-                text = re.sub(" ?" + re.escape(marker), "", text)
-            continue
-        kept.append(_overlaid(c, now))
-    answer.text, answer.citations = [text], kept
-    answer.searched, answer.unknown_names = screened["searched"], screened["unknown_names"]
-    if coverage is not None:
-        answer.coverage = _overlaid(_overlaid(coverage, screened["coverage"]), coverage_linked)
-    # A masked title can outgrow the wire bound of a dropped chart's title.
-    dropped = [
-        d.model_copy(update={"title": title[:CHART_TITLE_MAX]})
-        for d, title in zip(answer.charts_dropped, screened["charts_dropped"], strict=True)
-    ]
-    charts: list[AssistantChart] = []
-    for chart, was, now in zip(answer.charts, shown["charts"], screened["charts"], strict=True):
-        if now == was:
-            charts.append(chart)
-            continue
-        title = now["title"].removesuffix(LOWER_BOUND_NOTE)[:CHART_TITLE_MAX]
-        dropped.append(ChartDropped(title=title, reason="screened"))
-        metrics.record_assistant_chart_dropped("screened")
-    answer.charts, answer.charts_dropped = charts, dropped
-    return held.released(text)
-
-
-def _chart_shown(chart: AssistantChart) -> dict[str, Any]:
-    """What a destination shows of `chart`, which the outbound screen reads with its answer:
-    its title, its columns and the values its spec plots (`charts.vega_lite`), not the
-    spec's fixed words."""
-    shown = chart.model_dump(include={"title", "x", "y", "color"})
-    return {**shown, "values": chart.spec["data"]["values"]}
-
-
-def _strings(value: Any, *, numbers: bool = False) -> Iterator[str]:
-    """Each non-empty string `value` holds through its dicts and lists, in order; with
-    `numbers`, each number it holds as text instead: a destination shows a number's
-    digits as it shows a string's."""
-    if isinstance(value, str):
-        if value and not numbers:
-            yield value
-    elif type(value) in (int, float):  # the exact types: a bool shows no digits
-        if numbers:
-            yield str(value)
-    elif isinstance(value, dict):
-        for v in value.values():
-            yield from _strings(v, numbers=numbers)
-    elif isinstance(value, list):
-        for v in value:
-            yield from _strings(v, numbers=numbers)
-
-
-def _restrung(value: Any, strings: Iterator[str], numbers: Iterator[str]) -> Any:
-    """`value` with each non-empty string it holds replaced by the next of `strings`, and
-    each number by the next of `numbers`, in the order `_strings` reads them; a number the
-    screen left as it was stays the number."""
-    if isinstance(value, str):
-        return next(strings) if value else value
-    if type(value) in (int, float):
-        return value if (text := next(numbers)) == str(value) else text
-    if isinstance(value, dict):
-        return {k: _restrung(v, strings, numbers) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_restrung(v, strings, numbers) for v in value]
-    return value
-
-
-def _overlaid(value: Any, part: Any) -> Any:
-    """`value` with `part`, a dump of some of its fields, put back in place: a model as a
-    copy updated with each field `part` holds, a string cut to its field's maximum length
-    (a mask can outgrow what it replaced, and the copy is not validated), a list of models
-    item by item."""
-    if isinstance(value, pydantic.BaseModel):
-        fields = type(value).model_fields
-        update = {k: _within(fields[k], _overlaid(getattr(value, k), v)) for k, v in part.items()}
-        return value.model_copy(update=update)
-    if isinstance(value, list) and value and isinstance(value[0], pydantic.BaseModel):
-        return [_overlaid(v, p) for v, p in zip(value, part, strict=True)]
-    return part
-
-
-def _within(field: FieldInfo, value: Any) -> Any:
-    """`value` cut to the maximum length `field` declares when it is a string."""
-    if isinstance(value, str):
-        for bound in field.metadata:
-            if isinstance(bound, MaxLen):
-                return value[: bound.max_length]
-    return value
 
 
 async def _ended(
@@ -1339,7 +1152,9 @@ async def _verify(ticket: Ticket, answer: Answer) -> None:
     is marked with the reason, and leaves the answer unsupported unless another citation
     verified; a name the build neither serves nor documents, and that no receipt's result
     holds verbatim, is listed and makes it unsupported. Neither withholds its text. The
-    checks' outcome is the answer's quality trail (`_note_trail`)."""
+    checks' outcome is the answer's quality trail (`_note_trail`). When the answer may
+    keep them (`_may_keep_proven`), the ad hoc statements its verified live citations
+    name are handed on to be kept as proven queries (`_keep_proven`)."""
     text = "".join(answer.text)
     receipts = answer.state.receipts if answer.state else []
     spans = answer.state.spans if answer.state else []
@@ -1350,6 +1165,8 @@ async def _verify(ticket: Ticket, answer: Answer) -> None:
         text, receipts, answer.citations, unknown_names=answer.unknown_names
     )
     _note_trail(text, answer)
+    if _may_keep_proven(ticket, answer.state):
+        _keep_proven(ticket, answer.run_id, receipts, answer.citations)
     if answer.state is not None:
         answer.wrapped_up = answer.state.wrapped
         answer.not_checked = _not_checked(answer.state)
@@ -1386,8 +1203,10 @@ def _citations_event(answer: Answer, *, held: bool) -> bytes:
 def _note_trail(text: str, answer: Answer) -> None:
     """Put the checked answer's quality trail on its ledger row and count it in
     `loom.answer.support`: a citation or a name failed its check when a citation is
-    unverified or a name unknown. A mirrored answer's checks run as private work, which
-    notes and counts nothing. Never raises."""
+    unverified or a name unknown. An answer held for the outbound screen is graded as the
+    model wrote it, as its row's searches and coverage are taken before the screen; its
+    row's outcome (`completion.build`) is the answer as sent. A mirrored answer's checks
+    run as private work, which notes and counts nothing. Never raises."""
     try:
         abstained = is_abstention(text)
         failed_check = bool(answer.unknown_names) or any(not c.verified for c in answer.citations)
@@ -1433,6 +1252,44 @@ async def _record(ticket: Ticket, answer: Answer) -> bool:
         return False
     _offer_to_judge(ticket, ticket.asker_labeler, answer, event, answered_at)
     return True
+
+
+def _may_keep_proven(ticket: Ticket, state: agent.State | None) -> bool:
+    """Whether the answer may keep proven queries. A record is a shared row of its live
+    source's namespace, which every reader of the namespace recalls, so the answer read
+    nothing beyond what they read: one namespace and no mirror, for no audience narrower
+    than the asker's (`_narrowed`), whose conversation the namespace's other readers do
+    not see, no result that holds the text of another namespace or of none
+    (`State.carried`), and no stored content but its live results, whose reads
+    `live_proven.keep` checks. A memory, document or code read may serve a row of one
+    user or one audience, whose values the model could copy into a statement's
+    literals."""
+    if state is None or ticket.mirrored or len(ticket.members) != 1:
+        return False
+    if _narrowed(ticket.answer_reach):
+        return False
+    if state.carried - {(ticket.org, ticket.namespace)}:
+        return False
+    return not any(r.op != LIVE_OP and reads_content(r.op) for r in state.receipts)
+
+
+def _keep_proven(
+    ticket: Ticket,
+    run_id: str,
+    receipts: Sequence[Receipt],
+    citations: Sequence[AssistantCitation],
+) -> None:
+    """Keep the ad hoc statements the verified live `citations` name as proven queries,
+    after the answer, in the request's context so their records are the asker's
+    (`live_proven.keep`). It is handed the address each live call of `receipts` read rows
+    under: if any of them read as one person or for an operation's own audience, none is
+    kept."""
+    if statements := cited_statements(evidence.cited_live_calls(receipts, citations)):
+        replies = (c for r in receipts if r.op == LIVE_OP for c in live_cites.calls(r.result))
+        create_deferred_task(
+            live_proven.keep(ticket.org, run_id, statements, read_addresses(replies)),
+            name="live.proven.keep",
+        )
 
 
 def _not_checked(state: agent.State) -> list[AssistantNotChecked]:

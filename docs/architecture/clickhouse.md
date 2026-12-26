@@ -2183,6 +2183,59 @@ turns the memory index off alone by writing `brute_force` over its `method` rows
 ([upgrade procedure](../operations/upgrades.md#upgrade-procedure), step 26): the build
 then drops each partition, as for a document namespace set to `brute_force`.
 
+### The memory chunk index
+
+`memory_chunk_vectors` is the index table of `memory_chunks`, with its staging table
+`memory_chunk_vectors_staging` (migration 458, `server/memory/domain/chunk_vector_index.py`,
+`server/memory/store/chunk_vector_index.py`). It shares the memory index's build, worker
+and state table; what differs is below. The chunk leg of a memory search reads it for a
+namespace whose memory method is `hnsw`
+([vector methods of memory scopes](memory-architecture.md#vector-methods-of-memory-scopes)).
+
+**One partition per `(org, namespace, embedding_model)`.** A row is a chunk's identity
+(`agent`, `user_id`, `session_id`), its key `(session_id, chunk_index, content_sha256)`,
+its `created_at` and a copy of its vector. `memory_chunks` is a
+`ReplacingMergeTree(created_at)`, so `created_at` is a chunk row's version, and the
+4-tuple of the key and the version names one row: the table needs no `FINAL`. The sort
+key is the source's, which a build's walk reads in ranges.
+
+**Its state follows the memory index's.** The two indexes share `memory_vector_state`:
+the chunk index reads the namespace's bare `method` and `reset` rows, which
+`knowledge.vector_search_set`, an erasure and a provider rebuild write for both, and keeps
+its own `build/memory/chunks`, `purge/memory/chunks` and `purge_due/memory/chunks` rows
+(`IndexSpec.own_slots`). Its gate is migration 458: no chunk build begins or vouches
+while a process below it is live. The worker `memory_vector_index` runs the chunk
+index's turns and the memory index's in one pass and budget, each pass the other one
+first, so neither waits behind the other's builds for more than a pass. The chunk
+index's outcomes are named `chunks.<outcome>`.
+
+**The row predicate.** A row goes in for a `memory_chunks` row with no tombstone and a
+vector of the model and the width the namespace's chunk `build` row names. Every chunk
+insert goes through `refusals.insert_content_rows`, which sends the index rows of the
+batch before the batch, inside the same publication, in blocks of at most 100
+partitions; a failed index insert fails the write before any chunk goes in. A chunk with
+no vector gets none.
+
+**Dead rows and their bound.** An index row whose 4-tuple is not a live chunk row's is
+dead: a chunk written again at a later `created_at`, a chunk under a tombstone, a key the
+table no longer holds. A tombstone, a relabel and a restore write the chunk again at its
+own `created_at`, the later insert winning the tie, so a relabel or a restore takes a
+second index row of the same key. The audit counts both kinds, and the index is built
+again from an empty partition when its dead rows and the rows beyond the first of a key
+pass half its rows.
+
+**How content leaves.** `memory_chunks` keeps no retention window, and neither do the
+index tables. The user and namespace erasure sagas drop the partitions in the step
+`memory_chunk_vectors.drop`, after `memory_chunks.tombstone`. A user erasure drops them
+by the two-reset drop of `memory_vectors.drop`, in every namespace that holds a chunk row
+of the user in the index or a row of theirs in `memory`, since the chunks of no user
+under their memories and of a summary of them leave with theirs. A namespace erasure
+waits out the chunk build's fill and drops the namespace's partitions before
+`memory_vectors.drop`, which then deletes the state the two indexes keep: the wait reads
+the chunk index's `build` row. A redaction's chunk delete, a decision purge and a label
+erasure each request the chunk index's purge after their delete, as the memory index's
+are requested: a rebuild that begins before the delete would copy the rows again.
+
 ### The coded copy of document vectors
 
 `chunk_ivf` holds one narrow row for each version of a chunk that carries a vector (an
@@ -4302,7 +4355,9 @@ and `insert_quorum_parallel = 0`, which ClickHouse refuses for async inserts (an
 serializes every insert into a table), so a read on one replica can still miss a row
 another replica acknowledged a moment ago. Guarantees built on it include the sign-in
 attempt recounts and the single signing-key retire (both ClickHouse-only), `task.create`'s
-idempotency key (a retry finds the task the first call stored), the single
+idempotency key (a retry finds the task the first call stored), the retirement of a
+deleted memory's vector by whichever of the deletion and the vector's insert lands last
+([lifecycle](memory-architecture.md#lifecycle)), the single
 `code.coverage.ready` event, the document bucket's walk and user erasure, a skill save's
 compare-and-set and per-namespace bounds ([skill packages](skills.md#a-save)), the archive
 gate of a skill fetch (an archive or a newer publish another replica acknowledged decides
@@ -4319,7 +4374,7 @@ record, then its facet values, which a derive writes before the record;
 namespace's graph link format kept beside its links, by a graph read or a first graph
 write that finds none recorded (its insert is a quorum insert, one at a time, so this one
 holds on a self-hosted replicated cluster too: a replica that lacks the row refuses the
-read; [rolling upgrades](rolling-upgrades.md), rule 916) and, under the
+read; [rolling upgrades](rolling-upgrades.md), rule 925) and, under the
 Postgres authority, five more: the read that confirms a knowledge head ClickHouse does
 not hold, the erasure's read of the document ids it refuses afterwards, a publication's
 read of the privacy removal records in state `purged` at the addresses it claimed, which
@@ -4476,8 +4531,10 @@ record's marker and the copy's that say whether it copies a namespace or fails
 erasure for re-issue (`preview_lost`), its reads of the passages its preview showed in a
 listed document whose head holds none of the person's selected turns, or that has no
 head, and of the document's stored copies, which decide whether the rewrite records it
-`erased` or `already_removed` (`_copies_holding`), its judgement of the
-decisions mined from a document's versions (`_judged_decisions` in
+`erased` or `already_removed` (`_copies_holding`), its read of the documents it listed
+as held and of their wait rows (`speaker_saga._held`), both at sequential consistency,
+which decides what `speaker.purge_versions` and the census leave to a hold's release,
+its judgement of the decisions mined from a document's versions (`_judged_decisions` in
 `server/erasure/app/speaker_saga.py`, which its steps, the release runner and
 `after_mined` share), its read of a namespace's selection and the labels its preview
 showed, read once a namespace and kept for the steps and the census that read it next

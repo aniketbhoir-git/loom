@@ -567,7 +567,9 @@ async def _require_undoable(
     """Refuse an undo of `found` now: 409 while it is open or stalled, or while it still
     reads as its preview's outcome (previewed, expired, superseded or refused), and, with
     `check_publication`, 503 while a document under its addresses still owes its
-    publication. A job that ended may be undone, one that wrote nothing too."""
+    publication. A job that ended may be undone, one that wrote nothing too. A caller asks
+    with `check_publication` before it counts or writes anything, so that refusal is
+    resendable on an op that is not idempotent too (`retryable`)."""
     job_id = found.job.job_id
     now = utc_instant(utc_now())
     _refuse_open(src, (found,), now)
@@ -592,6 +594,7 @@ async def _require_undoable(
             f"{PUBLICATION_RETRY_S} seconds.",
             retry_after_s=PUBLICATION_RETRY_S,
             reason="publication_pending",
+            retryable=True,
         )
 
 

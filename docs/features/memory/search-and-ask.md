@@ -403,7 +403,11 @@ of the facts reads do. It takes a type's name or an alias. Each namespace the se
 reads resolves the type in its own vocabulary: one where it names no accepted type is
 not searched and `type_check.skipped` names it, and the request answers 422
 `entity_type_unknown` or `entity_type_pending` only when the type resolves in none of
-them.
+them. `loom memory-search --entity-type` prints either refusal as the server words it,
+the accepted types included, with each way out it names as a `loom ontology` command:
+`loom ontology list --kind entity_type` lists the namespace's entity types,
+`loom ontology set NAME --kind entity_type --apply` adds one, and
+`loom ontology accept <type> --kind entity_type --apply` accepts the pending one.
 
 The legs read only the rows naming an entity the type rows give the type, under the
 request's agent, user and session. The namespaces the search reads share one read of the

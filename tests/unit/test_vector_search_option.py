@@ -17,9 +17,10 @@ a scan or to clusters that does not keep the graph serving until its check passe
 failed one that does not name its recall; a dry run that prices a build no change starts, or another table's
 parts; a set that reads the budget again for its answer, or a failed write that leaves the
 cached state; a graph that follows the class default reported as coming; a status field
-left outside its one home; a reason without its sentence, or a sentence that names a
-method by its id; a status whose `serving` disagrees with what a search does; and a copy
-whose progress is another figure than the one the CLI and the dashboard print.
+left outside its one home; a scope listed for the memory chunk index, which no setting
+names; a reason without its sentence, or a sentence that names a method by its id; a
+status whose `serving` disagrees with what a search does; and a copy whose progress is
+another figure than the one the CLI and the dashboard print.
 """
 
 from __future__ import annotations
@@ -66,7 +67,7 @@ from server.knowledge.app import vector_search_option as option
 from server.knowledge.domain import vector_method_reference as reference
 from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
 from server.observability import degradations
 from server.settings import VECTOR_BUDGET_SETTING, VECTOR_ORG_SHARE_SETTING, settings
 from tests.unit.vector_search_world import GIB, MIB, MODEL, NS, ORG, WIDTH, Embedder, World, install
@@ -1065,6 +1066,18 @@ async def test_a_status_that_names_a_class_reads_no_other_class(
     assert asked == []
     # Without a class, the status reads it once.
     assert len((await _status()).classes) == len(VECTOR_CLASSES) and asked == [NS]
+
+
+async def test_the_memory_chunk_index_rows_list_no_scope(world: World) -> None:
+    """The memory chunk index keeps its own `build` row in the memory state, and follows
+    the namespace's memory method: no setting names it, so the status lists no scope of
+    it beside the memory scope that row's index follows."""
+    world.memory_slots[(NS, vi.METHOD)] = vi.HNSW
+    world.memory_slots[(NS, MEMORY_CHUNK_INDEX.slot(vi.BUILD))] = vi.READY
+    answer = await _status(vector_class="memory")
+    assert [(c.vector_class, [s.scope for s in c.scopes]) for c in answer.classes] == [
+        ("memory", [""])
+    ]
 
 
 async def test_a_class_default_change_is_read_at_the_next_status(

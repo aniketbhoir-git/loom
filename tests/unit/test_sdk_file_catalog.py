@@ -111,6 +111,54 @@ def test_overloads_on_one_file_and_conflicting_owners():
     )
 
 
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Where is read_frame defined?",
+        "Where is read_frame() declared?",
+        "Which file defines read_frame?",
+        "What file implements ReadFrame?",
+        "Show the definition of `read_frame`",
+        "Locate the implementation of pkg.reader.read_frame.",
+        "WHERE IS pkg.reader::read_frame IMPLEMENTED?",
+    ],
+)
+def test_exact_definition_question_uses_the_unique_declaration_owner(question):
+    reader = _file("pkg/reader.py", _symbol("read_frame"), _symbol("ReadFrame", tier="scip"))
+    catalog = _catalog(reader, _file("lib/decode.py", _symbol("decode", "lib.decode::decode")))
+    assert catalog.shortlist(question, expected_commit=_HEAD) == ("pkg/reader.py",)
+    assert not catalog.shortlist(question, expected_commit="b" * 40)
+
+
+def test_definition_questions_keep_the_qualified_name_and_case():
+    reader = _file("pkg/reader.py", _symbol("read_frame"))
+    other = _file("pkg/other.py", _symbol("read_frame", "pkg.other::read_frame"))
+    catalog = _catalog(reader, other)
+    assert not catalog.shortlist("Where is read_frame defined?", expected_commit=_HEAD)
+    assert not catalog.shortlist("Where is pkg.reader.Read_frame defined?", expected_commit=_HEAD)
+    question = "Which file declares pkg.reader::read_frame?"
+    assert catalog.shortlist(question, expected_commit=_HEAD) == ("pkg/reader.py",)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Where is read_frame defined for retries?",
+        "Where is read_frame defined and how does it work?",
+        "Where is read_frame(buffer) defined?",
+        "Which file defines `read_frame?",
+        "Which file defines read_frame for client requests?",
+        "Which file defines read?",
+        "Where is the request defined?",
+        "Who calls read_frame?",
+        "Where is read_frame called?",
+    ],
+)
+def test_a_reference_or_an_extra_condition_is_not_a_definition_lookup(question):
+    reader = _file("pkg/reader.py", _symbol("read_frame"), _symbol("read"), _symbol("request"))
+    assert not _catalog(reader).shortlist(question, expected_commit=_HEAD)
+
+
 def test_a_module_function_and_a_member_with_a_common_verb():
     module = _file("pkg/reader.py", _symbol("read"))
     owner = _file("pkg/stream.py", _symbol("read", "pkg.stream::Stream::read"))
@@ -129,6 +177,37 @@ def test_a_module_and_its_declarations_must_agree_on_a_topic():
         assert not _catalog(file, _file(competitor)).shortlist(
             "stream handling", expected_commit=_HEAD
         )
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Which module validates a batch and stores its digest in the current ledger?",
+        "What decodes a record and scans its header for ledger entries?",
+        "Find the processor that normalizes records then sends them to the ledger.",
+        "Which component prepares the output or appends it into an existing ledger?",
+    ],
+)
+def test_a_destination_alone_cannot_establish_the_module(question: str) -> None:
+    ledger = _file("pkg/ledger.py", _symbol("Ledger", "pkg.ledger::Ledger", kind="class"))
+    catalog = _catalog(ledger, _file("pkg/events.py", _symbol("process")))
+    assert catalog.shortlist(question, expected_commit=_HEAD) == ()
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "How does the ledger validate records and store them in the ledger?",
+        "Which module validates a batch and updates the ledger in place?",
+        "How do I write records to the ledger?",
+        "Ledger and event handling",
+        "Which file declares Ledger?",
+    ],
+)
+def test_a_direct_mention_can_still_identify_the_module(question: str) -> None:
+    ledger = _file("pkg/ledger.py", _symbol("Ledger", "pkg.ledger::Ledger", kind="class"))
+    catalog = _catalog(ledger, _file("pkg/writer.py", _symbol("process")))
+    assert catalog.shortlist(question, expected_commit=_HEAD) == ("pkg/ledger.py",)
 
 
 def test_another_filename_or_directory_can_be_the_more_specific_topic():
@@ -519,3 +598,81 @@ def test_a_group_of_methods_does_not_hide_a_full_match_in_two_declarations():
     assert _catalog(parser).shortlist(query, expected_commit=_HEAD) == ("lib/decode.py",)
     for rows in ((parser, rival), (rival, parser)):
         assert not _catalog(*rows).shortlist(query, expected_commit=_HEAD)
+
+
+def test_each_location_question_needs_its_own_candidate():
+    catalog = _catalog(
+        _file("lib/stream.py", _symbol("Stream", "lib.stream::Stream", kind="class")),
+        _file("lib/send.py", _symbol("send_frame", "lib.send::send_frame")),
+        _file("lib/parse.py", _symbol("read_frame", "lib.parse::read_frame")),
+    )
+    assert catalog.shortlist("Where does the stream end?", expected_commit=_HEAD) == (
+        "lib/stream.py",
+    )
+    question = "Where does the stream end and WHERE does cleanup run?"
+    assert not catalog.shortlist(question, expected_commit=_HEAD)
+    linked = "Where does read_frame run and where does send_frame enqueue it?"
+    assert catalog.shortlist(linked, expected_commit=_HEAD) == ("lib/parse.py", "lib/send.py")
+    assert not catalog.shortlist(linked + "\nWhere does the queue drain?", expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "How can a writer submit another message while pending updates stay ordered?",
+        "How does the writer work when the queue is blocked?",
+        "How does the writer work if the queue is blocked?",
+        "How does the writer work whenever the queue is blocked?",
+        "How can a writer submit a message without losing the previous one?",
+        "Where is a writer invoked but recursion prevented?",
+        "Where is a writer invoked and how do pending updates stay ordered?",
+        "While pending updates stay ordered, how can a writer submit another message?",
+        "Which module preserves pending updates instead of the writer?",
+        "Which module preserves pending updates instead  of the writer?",
+        "Which module preserves pending updates rather   than the writer?",
+        "Where are the tests for the writer?",
+        "Where is the writer documented?",
+    ],
+)
+def test_a_filename_cannot_resolve_a_separate_condition(question):
+    catalog = _catalog(
+        _file("lib/writer.py", _symbol("Writer", "lib.writer::Writer", kind="class")),
+        _file("lib/schedule.py", _symbol("enqueue", "lib.schedule::enqueue")),
+    )
+    assert not catalog.shortlist(question, expected_commit=_HEAD)
+    assert catalog.shortlist("How does the writer work?", expected_commit=_HEAD) == (
+        "lib/writer.py",
+    )
+
+
+def test_a_sql_keyword_is_not_an_extra_location_question():
+    catalog = _catalog(
+        _file("lib/filters.py", _symbol("Filters", "lib.filters::Filters", kind="class"))
+    )
+    query = "Where do filters build the SQL WHERE clause?"
+    assert catalog.shortlist(query, expected_commit=_HEAD) == ("lib/filters.py",)
+
+
+@pytest.mark.parametrize("kind", ["interface", "trait", "type", "class", "method"])
+def test_a_declaration_cannot_settle_which_file_implements_a_contract(kind):
+    api = _file("src/types.ts", _symbol("FrameReader", "types::FrameReader", kind=kind))
+    concrete = _file("src/bytes.ts", _symbol("ByteReader", "bytes::ByteReader", kind="class"))
+    catalog = _catalog(api, concrete)
+    for query in (
+        "FrameReader",
+        "Where is FrameReader defined?",
+        "Which file declares FrameReader?",
+    ):
+        assert catalog.shortlist(query, expected_commit=_HEAD) == ("src/types.ts",)
+    for query in (
+        "Which file implements FrameReader?",
+        "Where is FrameReader implemented?",
+        "Show the implementation of FrameReader",
+    ):
+        assert catalog.shortlist(query, expected_commit=_HEAD) == ()
+
+
+def test_implementation_in_a_qualified_name_does_not_change_a_definition_request():
+    api = _file("src/api.ts", _symbol("Reader", "implementation::Reader", kind="interface"))
+    query = "Which file declares implementation.Reader?"
+    assert _catalog(api).shortlist(query, expected_commit=_HEAD) == ("src/api.ts",)

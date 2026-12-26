@@ -390,7 +390,7 @@ adding its row.
 | `memory_clean_up` | The automatic clean-up worker: once a day, one pass over the namespaces that turned it on (`server.memory.app.clean_up_pass`). | always on |  | `LOOM_MEMORY_CLEAN_UP_INTERVAL_S` | 86400 |
 | `memory_code_links` | Code link pass: link the memories written since the last pass to the code they name (and, on the first pass or after falling behind the queue, the ones written before) and keep the PRs and issues… | `LOOM_MEMORY_CODE_LINKS_ENABLED` | True | `LOOM_MEMORY_CODE_LINKS_INTERVAL_SECONDS` | 60 |
 | `memory_expiry_sweep` | Memory expiry sweep worker. | `LOOM_MEMORY_EXPIRY_SWEEP_ENABLED` | True | `LOOM_MEMORY_EXPIRY_SWEEP_INTERVAL_SECONDS` | 300 |
-| `memory_vector_index` | Build, verify and drop the memory vector index of each namespace whose method is `hnsw`. | always on |  | fixed | 60 |
+| `memory_vector_index` | Build, verify and drop the memory vector index and the memory chunk index of each namespace whose method is `hnsw`. | always on |  | fixed | 60 |
 | `memory_webhook_deliver` | Memory webhooks: POST the outbox's due events to their webhooks. | `LOOM_MEMORY_WEBHOOK_DELIVER_ENABLED` | True | `LOOM_MEMORY_WEBHOOK_DELIVER_INTERVAL_SECONDS` | 5 |
 | `namespace_gc` | namespace_gc worker — a registered bench namespace nobody writes to leaves. | `LOOM_NAMESPACE_GC_WORKER_ENABLED` | True | `LOOM_NAMESPACE_GC_INTERVAL_SECONDS` | 3600 |
 | `namespace_reminder` | The reminder worker: once an hour, one pass over the namespaces that named a reminder inbox (`server.memory.app.reminders`). | always on |  | fixed | 3600 |

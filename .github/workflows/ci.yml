@@ -1587,6 +1587,7 @@ jobs:
           tests/integration/test_label_shadow_reads.py
           tests/integration/test_label_lapse.py
           tests/integration/test_labelled_audit_rows.py
+          tests/integration/test_label_ingest.py
           tests/integration/test_stewardship_labels.py
           tests/integration/test_extraction_status_mine.py
           tests/integration/test_token_mint.py
@@ -2297,6 +2298,7 @@ jobs:
           tests/integration/test_source_states_postgres.py
           tests/integration/test_erasure.py
           tests/integration/test_erasure_memory_principals.py
+          tests/integration/test_erasure_proven_queries.py
           tests/integration/test_erasure_mirror_mark.py
           tests/integration/test_erasure_ledger_fences_pg.py
           tests/integration/test_erasure_compaction_pass_ch.py
@@ -2371,6 +2373,7 @@ jobs:
           tests/integration/test_org_scan_slots_pg.py
           tests/integration/test_budget_warning_claims_pg.py
           tests/integration/test_lease_rows_pg.py
+          tests/integration/test_pg_upgrade_floor.py
           tests/integration/test_supervisor_election_pg.py
           tests/integration/test_election_fence_pg.py
           tests/integration/test_cache_generations_pg.py
@@ -2439,6 +2442,7 @@ jobs:
           tests/integration/test_pg_records.py
           tests/integration/test_decision_records_pg.py
           tests/integration/test_decision_maker_backfill_pg.py
+          tests/integration/test_decision_lineage_pg.py
           tests/integration/test_records_writers_pg.py
           tests/integration/test_pg_reports_erasure.py
           tests/integration/test_pg_reports_writes.py
@@ -2794,6 +2798,7 @@ jobs:
           tests/integration/test_answer_feedback.py::test_a_persons_wrong_files_a_draft_on_each_cited_item_still_at_its_version
           tests/integration/test_run_begin_claims.py
           tests/integration/test_labelled_audit_rows.py
+          tests/integration/test_stewardship_labels.py
           tests/integration/test_tenant_quota_routes.py
           tests/integration/test_copy_rule_unattended.py::test_a_requested_run_proposes_under_the_postgres_authority
           tests/integration/test_copy_rule_runs_worker.py::test_a_scheduled_pass_proposes_under_the_postgres_authority

@@ -2401,9 +2401,8 @@ class CodeSettings(BaseModel):
     # Seconds between reconciliation runs per namespace, and between the retirement scans
     # of the paths an entry's rules refuse, which run with reconciliation on or off.
     code_reconcile_interval_seconds: int = 3600
-    # Stale paths re-ingested per run; also the queued dependents an entry's drain leg
-    # re-extracts per ingest pass, the rows a retirement scan reads a page and the refused
-    # paths a pass retires, with reconciliation on or off.
+    # Stale paths re-ingested per run; also the rows a retirement scan reads a page and the
+    # refused paths a pass retires, with reconciliation on or off.
     code_reconcile_heal_per_pass: int = 200
     # Max distinct chunk commits a run compares; past it the stale set is a floor
     # (`truncated`).
@@ -2473,6 +2472,9 @@ class CodeSettings(BaseModel):
     # Number of waiting dependent paths. Loom saves reverse lookup cursors for the rest.
     # A drain stages at least one path from a cursor even when the queue size is zero.
     code_ingest_dependents_pending_max: int = 5000
+    # Queued dependents an entry's drain leg re-extracts per ingest pass, within its share
+    # of the pass time; also what a first index slice's drains share.
+    code_ingest_dependents_drain_per_pass: Annotated[int, LIVE] = Field(default=2000, ge=1)
     # Closure repair: a bare function name the commit added with exactly ONE
     # live definition repo-wide binds its `unresolved` sites at 0.6 without
     # re-parsing; several definitions leave them declined. Capped per commit.
@@ -2764,7 +2766,8 @@ class CodeSettings(BaseModel):
     # code usually scores lower, but about one in five sent to another repository's
     # index still read low. With `LOOM_PROMPT_PACK_MIN_CONF` unset the coding-agent
     # plugins send their prompt pointers from it and, for a bug report, below it the
-    # first pick of an answer the pick model words `high` or `medium`.
+    # first pick of an answer the pick model words `high` or `medium`; under their
+    # `LOOM_PROMPT_PLAN=compact` no search asks for a pick.
     code_search_low_risk_from: float = 0.70
     # The question kinds the hypothetical answer votes on.
     code_search_hyde_kinds: str = "responsibility"
@@ -3063,10 +3066,12 @@ class ContextSettings(BaseModel):
     session_brief_window_chars: Annotated[int, LIVE] = Field(default=24_000, ge=2000)
     # Most windows (and model revision calls) per brief save; the last window takes the rest.
     session_brief_max_windows: Annotated[int, LIVE] = 4
-    # Seconds a per-process mentor profile of one (org, namespace, agent) under one label
-    # scope is cached; the profile as each token is told it for one audience is kept at
-    # most as long (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack
-    # section, no call hints, empty mentor.brief).
+    # Seconds an (org, namespace, agent) mentor read serves before the agent is read again.
+    # A read under a plain label scope is made once for the deployment and stored, and the
+    # old one serves meanwhile, up to twice that age; one under another scope is cached per
+    # process. The profile as each token is told it for one audience is kept at most the TTL
+    # (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack section, no call
+    # hints, empty mentor.brief).
     mentor_ttl_seconds: Annotated[int, LIVE] = 3600
     # At most this many hints per session, each code once, counted in each namespace
     # the session calls and for each user it names there.
@@ -5295,10 +5300,10 @@ class MemorySettings(BaseModel):
     delete_version_check_batch_size: int = Field(default=200, ge=1)
 
     # ---- namespace health, knowledge graph, communities ----
-    # Seconds after which a namespace's health summary is re-audited in the background (after
-    # a failed lookup, at most `memory_namespace_health_failure_ttl_s`); the cached summary
-    # serves the pack meanwhile, up to twice that age. 0 disables the summary and
-    # its pack section.
+    # Seconds after which a namespace's health summary, audited once for the deployment and
+    # stored, is re-audited in the background (after a failed lookup, at most
+    # `memory_namespace_health_failure_ttl_s`); the old summary serves the pack meanwhile,
+    # up to twice that age. 0 disables the summary and its pack section.
     namespace_health_ttl_seconds: int = 3600
     # Vector rows past which a namespace's writes note `namespace_over_scan_ceiling` on
     # `degraded` and namespace.audit flags it; 0 = off.
@@ -5504,6 +5509,9 @@ class MemorySettings(BaseModel):
     # Closest decision keys a candidate is checked against for a pinned or attested restatement
     # under another key (cosine only); the fetch caps at 500 rows.
     memory_decision_extract_restatement_top_k: Annotated[int, LIVE] = Field(default=20, ge=1)
+    # Sources a mined decision keeps unfolded: past it, the first and latest by said time stay
+    # and the earliest restating sources in between fold (their quotes emptied in place).
+    memory_decision_lineage_max_sources: Annotated[int, LIVE] = Field(default=50, ge=2, le=500)
     # ---- fact-leg reads of memory_embeddings ----
     # Seconds a process caches its count of patch parts on
     # loom.memory_embeddings (server/core/vectors/patch_parts.py); the fact leg
@@ -9738,9 +9746,10 @@ class TrackerSettings(BaseModel):
 # not make is priced as a shape in OP_SHAPE_BUDGETS_P99_MS. A gate's wait that depends on
 # the caller or the namespace rather than on the op is measured instead: the MCP rate tier's
 # retry sleep, the restricted-access audit row, the first-write namespace registration, the
-# history policy's reads and, for a call that sends an idempotency key, the claim and the
-# replay read. The budget a request is judged by gains their time
-# (`budgets.judged_budget_ms`), so they count in its `latency_ms` but not against its op.
+# history policy's reads, the take of a namespace's vocabulary claim and, for a call that
+# sends an idempotency key, the claim and the replay read. The budget a request is judged
+# by gains their time (`budgets.judged_budget_ms`), so they count in its `latency_ms` but
+# not against its op.
 
 OP_BUDGETS_P99_MS: dict[str, int] = {
     # Own connection listing rechecks current identity and provider registration;
@@ -10382,10 +10391,16 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # A draw takes the namespace's claim and reads its sources, mirrors and withheld
     # copies, one statement per sample kind, the drawn decisions' records, the drawn
     # documents' heads and the sampled documents' links, then inserts the task in one
-    # batch; a get reads the task, one aggregate over its items with a head read per item
-    # namespace, and a page of items with one keyed label read of its documents
+    # batch; a get reads the task, its item, claim, label and adjudication rows without
+    # label bodies, the items' heads per item namespace in slices that fit one form
+    # field, the sampled decisions' heads and review records per decision namespace, its
+    # stored report, and a page of items with one keyed label read of its documents
     # (`documents.admitted_at`) and one access check of its per-item copies
-    # (`known_documents`). Not measured.
+    # (`known_documents`). A report reads every row of the task, the items' heads and,
+    # beside them under the same withhold read, the labelled documents' revision and
+    # hidden-passage columns, the sampled decisions' heads and review records, the
+    # labelled documents' turn maps, the edges on them and the texts a person span names,
+    # then inserts one row and answers as a get over what it read and wrote. Not measured.
     "knowledge.suites.decision_sample": 5000,
     # A labelling action reads the task, the caller's sets (one statement, by their items'
     # ids in the sort key), their items' heads per item namespace, a checked list read per
@@ -10723,7 +10738,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # the markers no ref knows and one head read, then one insert.
     "memory.instructions_sync": 500,
     # One locate of the repository's keys, the refs, one served-days read and one head
-    # read, then one embedding call of up to 430 short texts (3 s timeout).
+    # read, then one embedding call of up to 430 short texts (3 s timeout). Under a label
+    # scope that reads a label column, also the label columns of every located key (up to
+    # 20,000, one form field of keys a statement), and all of it once more when a head
+    # changed between that read and the head read; not measured.
     "memory.instructions_plan": 4000,
     # Bounded by namespace size.
     "memory.keys": 2000,
@@ -10900,10 +10918,15 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "namespace.plan_ontology": 2000,
     "namespace.register": 30,
     "namespace.register_category": 400,
-    # Up to 8 code ref resolutions in parallel, each one key-range read of the index's
-    # paths and one file's rows; a ref equal to a stored one reads nothing. A register
-    # that changes ref rows takes the repositories' refs leases, waiting at most 2 s, and
-    # leaves owed items when they are held: it is never refused for a busy lease.
+    # One read of the namespace's live terms and relation verbs, up to 8 code ref
+    # resolutions in parallel, each one key-range read of the index's paths and one file's
+    # rows (a ref equal to a stored one reads nothing), one insert and the release of the
+    # namespace's vocabulary claim, held until the insert can no longer land: p99 110 ms
+    # measured on a local ClickHouse over 600 registers, the claim's take included. The
+    # take, with its wait of up to 5 s for another save of the namespace's vocabulary, is
+    # a gate's wait (`ontology_lease.scope_lease`). A register that changes ref rows then
+    # takes the repositories' refs leases, waiting at most 2 s, and leaves owed items when
+    # they are held: it is never refused for a busy refs lease.
     "namespace.register_ontology": 250,
     # Two reads (the live category and the grouped link count), each made again under the
     # name's claim, the version read and one insert; no embedding.

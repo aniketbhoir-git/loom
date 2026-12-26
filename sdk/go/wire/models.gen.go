@@ -3377,6 +3377,7 @@ type CodeFilesInput struct {
 	PathPrefix          *string          `json:"path_prefix,omitempty"`
 	Limit               *int64           `json:"limit,omitempty"`
 	IncludeDeclarations *bool            `json:"include_declarations,omitempty"`
+	IncludeLinks        *bool            `json:"include_links,omitempty"`
 	IncludePerItem      json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
@@ -8533,6 +8534,7 @@ type DecisionRow struct {
 	AddressedTo          *string            `json:"addressed_to,omitempty"`
 	QuestionID           *string            `json:"question_id,omitempty"`
 	RecordID             *string            `json:"record_id,omitempty"`
+	LineageFolded        *int64             `json:"lineage_folded,omitempty"`
 }
 
 // DecisionSampleInput is a model used by Loom operations.
@@ -8549,19 +8551,24 @@ type DecisionSampleInput struct {
 
 // DecisionSampleOutput is a model used by Loom operations.
 type DecisionSampleOutput struct {
-	IgnoredArgs *[]string                  `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string         `json:"did_you_mean,omitempty"`
-	Mirrored    *bool                      `json:"mirrored,omitempty"`
-	Degraded    *[]string                  `json:"degraded,omitempty"`
-	TaskID      *string                    `json:"task_id,omitempty"`
-	State       string                     `json:"state"`
-	Rule        Optional[SampleRuleIn]     `json:"rule,omitempty"`
-	RuleText    *string                    `json:"rule_text,omitempty"`
-	DrawnAt     Optional[string]           `json:"drawn_at,omitempty"`
-	Origins     *map[string]OriginProgress `json:"origins,omitempty"`
-	Items       *[]SampledItemOut          `json:"items,omitempty"`
-	HiddenItems *int64                     `json:"hidden_items,omitempty"`
-	NextCursor  *string                    `json:"next_cursor,omitempty"`
+	IgnoredArgs          *[]string                  `json:"ignored_args,omitempty"`
+	DidYouMean           *map[string]string         `json:"did_you_mean,omitempty"`
+	Mirrored             *bool                      `json:"mirrored,omitempty"`
+	Degraded             *[]string                  `json:"degraded,omitempty"`
+	TaskID               *string                    `json:"task_id,omitempty"`
+	State                string                     `json:"state"`
+	Rule                 Optional[SampleRuleIn]     `json:"rule,omitempty"`
+	RuleText             *string                    `json:"rule_text,omitempty"`
+	DrawnAt              Optional[string]           `json:"drawn_at,omitempty"`
+	Origins              *map[string]OriginProgress `json:"origins,omitempty"`
+	Items                *[]SampledItemOut          `json:"items,omitempty"`
+	HiddenItems          *int64                     `json:"hidden_items,omitempty"`
+	NextCursor           *string                    `json:"next_cursor,omitempty"`
+	Figures              *map[string]OriginFigures  `json:"figures,omitempty"`
+	BySource             *map[string]SourceFigures  `json:"by_source,omitempty"`
+	BelowGate            *[]string                  `json:"below_gate,omitempty"`
+	ReportedAt           Optional[string]           `json:"reported_at,omitempty"`
+	PublicDefaultOrigins *[]string                  `json:"public_default_origins,omitempty"`
 }
 
 // DecisionStage is a model used by Loom operations.
@@ -10635,6 +10642,16 @@ type FieldError struct {
 type FieldRule struct {
 	Kind string `json:"kind"`
 	Path string `json:"path"`
+}
+
+// FigureOut is a model used by Loom operations.
+type FigureOut struct {
+	Hits   *int64            `json:"hits,omitempty"`
+	N      *int64            `json:"n,omitempty"`
+	Value  Optional[float64] `json:"value,omitempty"`
+	CiLow  Optional[float64] `json:"ci_low,omitempty"`
+	CiHigh Optional[float64] `json:"ci_high,omitempty"`
+	State  *string           `json:"state,omitempty"`
 }
 
 // FindingEvidence is a model used by Loom operations.
@@ -15807,6 +15824,8 @@ type KnowledgeSourceWorkerBatchResult struct {
 	Reason        *string           `json:"reason,omitempty"`
 	ErrorCode     *string           `json:"error_code,omitempty"`
 	RetryAfterS   *int64            `json:"retry_after_s,omitempty"`
+	Category      *string           `json:"category,omitempty"`
+	Retryable     *bool             `json:"retryable,omitempty"`
 	LinksInvalid  *int64            `json:"links_invalid,omitempty"`
 	FacetsInvalid *int64            `json:"facets_invalid,omitempty"`
 	LinksRefused  *map[string]int64 `json:"links_refused,omitempty"`
@@ -24622,16 +24641,29 @@ type OrgUpdateInput struct {
 // OrgUpdateOutput is the response from org.update.
 type OrgUpdateOutput = OrgClaimed
 
+// OriginFigures is a model used by Loom operations.
+type OriginFigures struct {
+	DecisionPrecision *FigureOut `json:"decision_precision,omitempty"`
+	MakerPrecision    *FigureOut `json:"maker_precision,omitempty"`
+	OwnerPrecision    *FigureOut `json:"owner_precision,omitempty"`
+	DuePrecision      *FigureOut `json:"due_precision,omitempty"`
+	DecisionRecall    *FigureOut `json:"decision_recall,omitempty"`
+	OwnerRecall       *FigureOut `json:"owner_recall,omitempty"`
+	LineagePrecision  *FigureOut `json:"lineage_precision,omitempty"`
+	LineageRecall     *FigureOut `json:"lineage_recall,omitempty"`
+}
+
 // OriginProgress is a model used by Loom operations.
 type OriginProgress struct {
-	PrecisionDrawn *int64 `json:"precision_drawn,omitempty"`
-	DocumentsDrawn *int64 `json:"documents_drawn,omitempty"`
-	LinkedDrawn    *int64 `json:"linked_drawn,omitempty"`
-	Claimed        *int64 `json:"claimed,omitempty"`
-	LabelledTwice  *int64 `json:"labelled_twice,omitempty"`
-	Adjudicated    *int64 `json:"adjudicated,omitempty"`
-	Left           *int64 `json:"left,omitempty"`
-	Short          *int64 `json:"short,omitempty"`
+	PrecisionDrawn    *int64 `json:"precision_drawn,omitempty"`
+	PrecisionReviewed *int64 `json:"precision_reviewed,omitempty"`
+	DocumentsDrawn    *int64 `json:"documents_drawn,omitempty"`
+	LinkedDrawn       *int64 `json:"linked_drawn,omitempty"`
+	Claimed           *int64 `json:"claimed,omitempty"`
+	LabelledTwice     *int64 `json:"labelled_twice,omitempty"`
+	Adjudicated       *int64 `json:"adjudicated,omitempty"`
+	Left              *int64 `json:"left,omitempty"`
+	Short             *int64 `json:"short,omitempty"`
 }
 
 // OtherClaim is a model used by Loom operations.
@@ -29624,6 +29656,12 @@ type SourceExtractor struct {
 	Labels          Optional[int64]   `json:"labels,omitempty"`
 	LowerBound      Optional[float64] `json:"lower_bound,omitempty"`
 	LabelsToPromote Optional[int64]   `json:"labels_to_promote,omitempty"`
+}
+
+// SourceFigures is a model used by Loom operations.
+type SourceFigures struct {
+	DecisionPrecision *FigureOut `json:"decision_precision,omitempty"`
+	DecisionRecall    *FigureOut `json:"decision_recall,omitempty"`
 }
 
 // SourceJobs is a model used by Loom operations.

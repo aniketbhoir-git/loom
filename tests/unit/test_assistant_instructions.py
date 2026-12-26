@@ -53,11 +53,10 @@ def test_the_instruction_cites_a_decisions_quote_and_names_its_people_as_read() 
         assert (
             "A decision row read with loom_memory_get carries its origin, its quote with "
             "speaker and said time, and may name a decision_maker and an owner, each with its "
-            "basis. A decision hit of loom_memory_search or loom_search carries its origin and "
-            "valid_at; a loom_search hit's quote also names its source title, speaker, said "
-            "time and link, but not the quoted words, which loom_memory_get reads. When you "
-            "state a decision, cite the version whose quote you state. Name a decision maker "
-            'or owner only as a loom_memory_get row gives them, and add "unconfirmed" when the '
-            "basis is field or asserted; never infer either, from the quote's speaker or "
-            "otherwise." in text
+            "basis. A decision search hit carries its origin and valid_at; its quote, when it "
+            "has one, names its source title, speaker, said time and link, but not the quoted "
+            "words, which loom_memory_get reads. When you state a decision, cite the version "
+            "whose quote you state. Name a decision maker or owner only as a loom_memory_get "
+            'row gives them, and add "unconfirmed" when the basis is field or asserted; never '
+            "infer either, from the quote's speaker or otherwise." in text
         )

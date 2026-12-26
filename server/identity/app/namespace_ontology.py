@@ -156,6 +156,11 @@ _TEXT = {
         "{name}'s parent type; register or restore {parent} first, or choose another parent "
         "type."
     ),
+    # The same refusal of a retired type, which a parent type at any status satisfies.
+    "parent_type_unknown_retired": (
+        "Not registered: no entity type {parent} in {namespace} to be {name}'s parent type; "
+        "register {parent} first, or choose another parent type."
+    ),
     "parent_type_cycle": "Not registered: {chain} would make {name} its own parent type.",
     "parent_type_depth": (
         "Not registered: {chain} would put {n} parent types above {leaf}; a type has at most {max}."
@@ -424,6 +429,9 @@ async def _guarded_write(
     with sequential_reads():
         with query_step_tag("ontology.layers"):
             keys = [(input.kind, input.name)]
+            if input.parent_type:
+                # at any status: a retire may name a retired parent type (`_check_types`)
+                keys.append(("entity_type", input.parent_type))
             rows = await store.read_layers(org, ns, keys=keys, chars=DESCRIPTION_CHARS)
         layers = LayersView(rows)
         stored = layers.stored(input.kind, input.name)
@@ -553,10 +561,12 @@ def _layered(
     input: NamespaceRegisterOntologyInput, stored: Mapping[str, Any] | None
 ) -> tuple[NamespaceRegisterOntologyInput, str | Refused]:
     """The register as it applies to the term, and the status its row stores. An own
-    term's as sent. A seed relation's status is `ontology_layers.register_status`, which
-    keeps whether it applies and whether memory facts use it (a status sent that would
-    change it is Refused, which `_inherited_term` words), and the input then carries the
-    status the list serves, as every check reads it; its description and cardinality, when
+    term's as sent. A seed relation's status is `ontology_layers.register_status`: a stored
+    row keeps its status, and a status sent that differs from the one the list serves is
+    Refused, which `_inherited_term` words. The one change a register makes is accepting a
+    pending copy; a first register sent `pending` stores one, and the seed relation does
+    not apply while it is stored. The input then carries the status the list serves, as
+    every check reads it; its description and cardinality, when
     not sent, are the stored row's, so a save of other fields never clears them. The row
     stores only what the namespace sets: the seed's description sent back, as every client
     re-sends the one the list serves, is stored empty, so the row keeps following the
@@ -926,6 +936,9 @@ class LayersView:
     another replica's write, which `forget` drops from the writer's process alone."""
 
     rows: list[dict[str, Any]]
+    # The entity types an apply's plan adds, which a retire it checks may name as a parent
+    # type before their rows are written (`_check_types`); none for a register.
+    types_added: frozenset[str] = frozenset()
 
     @cached_property
     def terms(self) -> ontology_layers.Terms:
@@ -1737,6 +1750,8 @@ def _check_spellings(
         text = _TEXT["relation_spelling_seed"].format(
             name=candidate.name, role=role, holder=holder, free=free, way=way, **words
         )
+    # A decision relation takes no hide, so a client names none (`_who`).
+    reserved = origin == "seed" and relations.is_reserved(hit.other)
     raise ValidationError(
         text,
         reason=hit.reason,
@@ -1745,6 +1760,7 @@ def _check_spellings(
         other=hit.other,
         other_origin=origin,
         other_spelling=hit.other_spelling,
+        **({"other_reserved": True} if reserved else {}),
         **words,
     )
 
@@ -1859,22 +1875,36 @@ def _check_types(
     """An entity type's parent type, over the live entity types read with the row written
     (`type_tree.check_parent`), when the write sets it or changes the type's status: a
     chain cut before the check, as by an older build's retire, never blocks another edit.
-    A type that leaves the live types is refused while a live type names it as its parent
-    type, and one that becomes pending, by a demote or a restore, while an accepted type
-    does (`type_tree.check_retire`)."""
+    A retire that sets a parent type is refused one the namespace holds no entity type of,
+    at any status, that the apply's plan does not add either, or one that loops
+    (`type_tree.check_loop`). A type that leaves the live types is refused while a live
+    type names it as its parent type, and one that becomes pending, by a demote or a
+    restore, while an accepted type does (`type_tree.check_retire`)."""
     # The view's live types and their subtypes by parent type, read once per view rather
     # than per write; the walks down never step onto the type itself, so its stored link to
     # its parent type never counts.
     live, children = layers.live_types, layers.type_children
-    types: Mapping[str, type_tree.TypeEntry] = live
     before = str(stored["status"]) if stored is not None else ""
     status, parent = str(row["status"]), str(row["parent_type"])
+    moved = parent != str((stored or {}).get("parent_type") or "")
+    written = type_tree.TypeEntry(input.name, status, parent=parent)
+    types: Mapping[str, type_tree.TypeEntry] = ChainMap({input.name: written}, live)
+    refused = None
     if status in _LIVE_TYPE:
-        written = type_tree.TypeEntry(input.name, status, parent=parent)
-        types = ChainMap({input.name: written}, live)
-        if before != status or parent != str((stored or {}).get("parent_type") or ""):
-            if refused := type_tree.check_parent(types, children, input.name):
-                raise _type_refusal(input, refused, parent, status)
+        if before != status or moved:
+            refused = type_tree.check_parent(types, children, input.name)
+    elif parent and moved:
+        # A retired type may name a parent type that is retired too, as an exported subtree
+        # does; the restore that makes the type live checks its parent type in full. The
+        # register reads the parent type's row at any status. An apply takes one its plan
+        # adds before the add is written: the add may take a name the retire frees, so the
+        # retire goes first (`ontology_plan.write_order`).
+        if layers.terms.get("entity_type", parent) is None and parent not in layers.types_added:
+            refused = type_tree.Refusal("parent_type_unknown")
+        else:
+            refused = type_tree.check_loop(types, input.name)
+    if refused:
+        raise _type_refusal(input, refused, parent, status)
     if status not in (before, "accepted"):
         # A pending parent type holds no accepted subtype; a retired one, none at all. A
         # restore to pending is checked too: an older build's retire may have left
@@ -1899,6 +1929,8 @@ def _type_refusal(
     detail: dict[str, Any] = {"field": "parent_type"}
     if refused.reason == "parent_type_pending":  # the CLI offers to accept both
         detail["parent"] = parent
+    if refused.reason == "parent_type_unknown" and status not in _LIVE_TYPE:
+        text_key = "parent_type_unknown_retired"
     if refused.chain:
         detail["chain"] = list(refused.chain)
         words |= {

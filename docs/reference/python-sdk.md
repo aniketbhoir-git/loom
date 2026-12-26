@@ -1099,12 +1099,18 @@ whose body has neither, or one the SDK raised itself:
   `RETRY_BUDGET_EXHAUSTED`: the server's retries to a model provider are past their share,
   and a resend adds to that load), not retryable;
 - a push turn that cannot go on (`PushError`, `PushNotDue` or `PushTurnExpired`, from
-  [`PushSession`](../guides/document-worker-as-a-service.md#documents-an-owners-service-pushes)
-  is `dependency` and retryable when it carries a wait (`.retry_after_s` above 0): run the
-  session again after it. With no wait it is not retryable, and has the category the item
-  above gives its code, or `internal` for any other code: the SDK reads its own list, so a
-  code only the server's body classes `configuration`, such as `PROVIDER_REFUSED`, is
-  `internal` here;
+  [`PushSession`](../guides/document-worker-as-a-service.md#documents-an-owners-service-pushes))
+  has the class the server gave the `put_batch` entry that failed, its `category` and
+  `retryable`. With none, from a server that does not send them, as during a rolling
+  upgrade, or for an error the session raised itself, an error that carries a wait
+  (`.retry_after_s` above 0) is `dependency` and retryable: run the session again after
+  it. With no wait, `EMPTY_LISTING` (the session named no document) and
+  `PUSH_TURN_EXPIRED` (the session has to be split) are `input`, `PUSH_NOT_DUE` (the
+  source waits for a person) is `configuration`, and `CLAIM_LOST` and `PUSH_FAILED` are
+  `dependency` and retryable: a session run again finds the answered documents stored. An
+  entry the server failed with `CLAIM_LOST` reads the same, whatever class it carries. Any
+  other code is not retryable, and has the category the item above gives it, or
+  `internal`;
 - a 5xx on an op that is not idempotent is not retryable, since the call may have written,
   unless its code proves the handler never ran (`AUTH_UNAVAILABLE`, or `BACKEND_UNAVAILABLE`
   with `reason: "idempotency_unavailable"`, the refusal of a keyed call whose idempotency

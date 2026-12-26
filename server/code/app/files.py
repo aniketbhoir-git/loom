@@ -57,7 +57,7 @@ async def attach_reference_siblings(
 
 async def handle_code_files(input: Any) -> Any:
     """code.files: indexed files by name — an rg-style glob, a basename stem, a path prefix —
-    from loom.code_files, no chunk read. The answer to "does test 05138_with_fill exist, and
+    from loom.code_files, no content read. The answer to "does test 05138_with_fill exist, and
     where" in one call; grep matches content, not paths, so it cannot give it."""
     from server.code.domain.search_scope import glob_to_re2
     from server.core.errors import ValidationError
@@ -99,7 +99,9 @@ async def handle_code_files(input: Any) -> Any:
     await attach_reference_siblings(repo, org, ns, files)
     enriched = None
     if before and files and len(files) == total:
-        enriched = await file_declarations.listing(repo, org, ns, files, before)
+        enriched = await file_declarations.listing(
+            repo, org, ns, files, before, include_links=input.include_links
+        )
     trace_run_id = new_trace_run_id()
     out = CodeFilesOutput(
         files=files,
@@ -113,7 +115,13 @@ async def handle_code_files(input: Any) -> Any:
     if enriched:
         rows, head = enriched
         candidate = out.model_copy(update={"files": rows})
-        if file_declarations.complete(candidate, head):
+        fits = file_declarations.complete(candidate, head)
+        if not fits and "links" in rows[0]:
+            # Indices refer to the whole response. Drop the links before cutting any rows.
+            for row in rows:
+                del row["links"]
+            fits = file_declarations.complete(candidate, head)
+        if fits:
             out = candidate
             tokens = estimate_json_tokens(rows)
     schedule_code_trace(

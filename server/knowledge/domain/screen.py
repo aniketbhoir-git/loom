@@ -739,6 +739,8 @@ _DETECTOR_SPANS: Final[Mapping[DetectorKind, Callable[[str], Iterable[tuple[int,
 SpanKind = Literal["email", "phone", "card", "term", "classifier"]
 Verdict = Literal["pass", "redact", "block"]
 OUTBOUND_MASK: Final = "[removed: {kind}]"
+# not a setting: the wire's bound on a term (`models_content_screen`); the matcher reads no
+# farther, so a lower value would leave longer stored terms unmatched
 TERM_MAX_CHARS: Final = 256
 # The migration that creates the terms table: no term is written, and no canary probe of
 # the screen sent, before every live process runs it (`machines.fleet_at`).

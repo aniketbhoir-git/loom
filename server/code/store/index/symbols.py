@@ -1303,8 +1303,34 @@ class SymbolsMixin(CodeRepoBase):
         per call). Key discovery goes through the id-keyed side table
         `code_symbol_ids` (the same pattern as `symbols_by_name`, fed by a
         materialized view on every `code_symbols` insert) and the FINAL read
-        then takes the main table by full key."""
+        then takes the main table by full key. That side table is sorted by id
+        in granules of 8192 rows, so a few hundred scattered ids read most of
+        the namespace's slice of it; a caller that holds the qualified names
+        reads its key, name, kind, signature and span with `symbols_by_keys`."""
         return await self._rows_by_ids(org, ns, symbol_ids, spans=False, collapse=collapse)
+
+    async def symbols_by_keys(
+        self, org: str, ns: str, keys: Sequence[tuple[str, str]]
+    ) -> list[dict[str, Any]]:
+        """The live rows of both tiers of `keys` ((qualified_name, symbol_id)) with the
+        key, name, kind, signature and span, collapsed as `symbols_by_ids` collapses
+        them. The key is the table's sort key under the tier, so the primary index serves
+        the read and no side-table read finds the keys first."""
+        rows: list[dict[str, Any]] = []
+        for batch in _batched(list(dict.fromkeys(keys)), 500):
+            key_match, key_params = _reconcile_key_match(batch)
+            rows += await self._ch.query_all(
+                f"""
+                SELECT tier, qualified_name, symbol_id, name, kind, signature, path,
+                       start_line, end_line
+                FROM loom.code_symbols FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND tier IN ('treesitter', 'scip') AND {key_match}
+                  AND tombstoned_at IS NULL
+                """,
+                {"org": org, "ns": ns, **key_params},
+            )
+        return _prefer_scip(rows)
 
     async def symbol_spans_by_ids(
         self,
@@ -1339,6 +1365,8 @@ class SymbolsMixin(CodeRepoBase):
         if source_only:
             cols += ", toString(indexed_commit) AS extent_commit"
         params = {"org": org, "ns": ns, "ids": symbol_ids[:500]}
+        # One statement: the subquery's keys prune the main read as bound keys would, so it
+        # reads what the two reads sent apart read, less one round trip
         rows = await self._ch.query_all(
             f"""
             SELECT {cols} FROM loom.code_symbols FINAL

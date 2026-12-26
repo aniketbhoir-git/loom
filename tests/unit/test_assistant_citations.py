@@ -311,3 +311,45 @@ def test_a_live_citation_of_a_call_run_in_two_requests_verifies_with_the_first()
     (cited,) = evidence.verify("[live:0123456789ab]", [first, again])
     assert (cited.verified, cited.reason) == (True, "")
     assert cited.fetched_at == datetime(2026, 3, 2, 9, 30, tzinfo=UTC)
+
+
+def test_a_live_citation_of_an_ad_hoc_statement_names_its_source_and_statement_digest() -> None:
+    """Fails when a cited statement's call names an operation, takes its namespace from
+    anything but its source, or carries any digest but its statement's."""
+    digest = "0123456789ab" + "e" * 52
+    adhoc = _live_call(
+        "ok",
+        digest,
+        op="acme-handbook/tickets",
+        generated=True,
+        statement_digest="5d" * 32,
+        operation_digest=None,
+    )
+    (cited,) = evidence.verify("[live:0123456789ab]", [_live_receipt(adhoc)])
+    assert cited.model_dump(include=set(_LIVE_FIELDS)) == {
+        "kind": "live",
+        "verified": True,
+        "reason": "",
+        "ref": "acme-handbook/tickets",
+        "operation": "",
+        "operation_title": "",
+        "namespace": "acme-handbook",
+        "parameter_digest": "5d" * 32,
+        "fetched_at": datetime(2026, 3, 2, 9, 30, tzinfo=UTC),
+        "row_count": 1,
+        "source": "tickets",
+        "complete": True,
+    }
+
+
+def test_the_calls_verified_live_citations_name_are_paired_with_their_request_entries() -> None:
+    digest, other = "0123456789ab" + "e" * 52, "abcdef012345" + "e" * 52
+    entry = {"source": "acme-handbook/tickets", "sql": "SELECT 1"}
+    adhoc = _live_call("ok", digest, id="c0", op="acme-handbook/tickets", generated=True)
+    unread = _live_call("ok", other, id="c1")
+    result = live_cites.annotate({"request_id": "r", "calls": [adhoc, unread]})
+    receipt = Receipt("live.query", {"calls": [entry, {"op": unread["op"]}]}, result, "m", 1)
+    text = "[live:0123456789ab] and [live:999999999999]"
+    cited = evidence.verify(text, [receipt])
+    pairs = evidence.cited_live_calls([receipt], cited)
+    assert [(request, reply["id"]) for request, reply in pairs] == [(entry, "c0")]

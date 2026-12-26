@@ -26360,6 +26360,31 @@ fn knowledge_suites_decision_sample() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.suites.decision_sample:next_cursor"
     );
+    assert_eq!(
+        encoded["figures"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "knowledge.suites.decision_sample:figures"
+    );
+    assert_eq!(
+        encoded["by_source"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "knowledge.suites.decision_sample:by_source"
+    );
+    assert_eq!(
+        encoded["below_gate"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.suites.decision_sample:below_gate"
+    );
+    assert_eq!(
+        encoded["reported_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.suites.decision_sample:reported_at"
+    );
+    assert_eq!(
+        encoded["public_default_origins"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.suites.decision_sample:public_default_origins"
+    );
 }
 #[test]
 fn knowledge_suites_decision_label() {

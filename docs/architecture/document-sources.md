@@ -1465,9 +1465,14 @@ call stops at the first that fails: that entry answers `failed` with the `error_
 `reason` and `retry_after_s` a `put` of it would have been refused with
 (`SOURCE_ADDRESS_TAKEN`, `CHECKS_REQUIRED`, `VALIDATION_FAILED` with the reason
 `secret_refused`, and so on), and every later entry answers `not_attempted` and is not
-written. An entry is written whole or not at all. On a mirrored source whose namespace
-has no mirror yet, the first entry whose list the call accepts makes the mirror, as a
-`put` of it would; a batch with no such entry, or one that ends before it, makes none.
+written. The failed entry's `category` and `retryable` are the class the HTTP body of a
+`put_batch` call refused with that error carries
+([the error envelope](../reference/errors.md#the-error-envelope-over-http)), except that
+a dependency that cannot answer now is `dependency` and retryable whatever its code, and
+that `BATCH_SPLIT`, the worker's cue to send smaller batches, has no class. An entry is
+written whole or not at all. On a mirrored source whose namespace has no mirror yet, the
+first entry whose list the call accepts makes the mirror, as a `put` of it would; a
+batch with no such entry, or one that ends before it, makes none.
 
 The call decides the whole batch before it writes: one keyed read of the copies at the
 entries' addresses, the exclusion list and the card's tags once, each entry's access

@@ -2530,7 +2530,9 @@ again in the same pull request. `--fixture <dir>` scores another labelled set in
 three files, and `--out <file>` writes the rows as JSON. The page reports the committed
 fixture alone, so `--write-doc` or `--check-doc` with another fixture exits 2, and that
 set's rows go only to the terminal or `--out`. A fixture file the harness cannot read
-exits 2, naming the file and line.
+exits 2, naming the file and line, and so does a label that an extractor it names could
+never assert: a link from an item to itself, or a relation the extractor has no output
+of. A blank line in a JSONL file is skipped.
 
 ### Measured-goal report
 

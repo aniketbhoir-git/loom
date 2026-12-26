@@ -703,16 +703,25 @@ def _redacted(cls: VectorClass, scopes: list[ScopeStatus]) -> list[ScopeStatus]:
     return out
 
 
+# The (class, scope) an index keeps its own `build` and purge rows under in another
+# index's state (`IndexSpec.own_slots`): no setting names it, since the index follows that
+# state's `method` row, so the status lists it as no scope.
+_OWN_SLOTS: Final = frozenset(
+    tuple(spec.own_slots.split("/", 1)) for spec in INDEX_SPECS if spec.own_slots
+)
+
+
 async def _scopes(
     org: str, namespace: str, classes: Sequence[VectorClass]
 ) -> dict[VectorClass, set[str]]:
     """The scopes of each class that hold a state row: one walk of the namespace's
-    slots for each state table the classes' slots are in."""
+    slots for each state table the classes' slots are in, without the slots of an index
+    that follows a class's method (`_OWN_SLOTS`)."""
     held: dict[VectorClass, set[str]] = {}
     for spec in dict.fromkeys(state_spec(cls) for cls in classes):
         of = [cls for cls in classes if state_spec(cls) == spec]
         held.update(await methods.scopes_of(org, namespace, of, spec=spec))
-    return held
+    return {cls: {s for s in scopes if (cls, s) not in _OWN_SLOTS} for cls, scopes in held.items()}
 
 
 @dataclass

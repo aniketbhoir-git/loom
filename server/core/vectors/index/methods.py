@@ -125,6 +125,11 @@ SERVED: Final[Mapping[VectorClass, frozenset[Method]]] = MappingProxyType(
 # The memory scopes whose rows one graph table holds, a partition each: one build of the
 # namespace fills both, under the namespace-wide `build` row.
 _MEMORY_GRAPH_SCOPES: Final = frozenset({"private", "shared"})
+# The memory scope of the chunk index, whose `build` and purge rows are its own
+# (`IndexSpec.own_slots`).
+MEMORY_CHUNK_SCOPE: Final = "chunks"
+# The scopes whose graph indexes a base table other than their class's first.
+_SCOPE_BASES: Final = {("memory", MEMORY_CHUNK_SCOPE): "loom.memory_chunks"}
 # The prefix of a conversation's agent scope, whose partition one build of the namespace
 # fills beside every other agent's (`classes.BaseSpec.agent_scoped`).
 AGENT_SCOPE: Final = "agent:"
@@ -381,9 +386,17 @@ def method_from(
         phase=phase,
         source=source,
         reason=reason,
-        table=CLASS_TABLES[cls][0].graph[0] if serving == "hnsw" else None,
+        table=_graph_table(cls, scope) if serving == "hnsw" else None,
         generation=generation,
     )
+
+
+def _graph_table(cls: VectorClass, scope: str) -> str:
+    """The graph table a scope serving `hnsw` reads: that of the scope's base table
+    (`_SCOPE_BASES`), else of the class's first."""
+    tables = CLASS_TABLES[cls]
+    base = _SCOPE_BASES.get((cls, scope), tables[0].base)
+    return next(t.graph[0] for t in tables if t.base == base)
 
 
 def configured(raw: str, cls: VectorClass) -> Method:

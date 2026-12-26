@@ -54,10 +54,13 @@ its next pass, or, when its delivery is parked, until the delivery is retried
 ([sensitivity sweep](security.md#sensitivity)). A head that moves after that read refuses
 the commit under Postgres, and a `high` relabel's fence follows its commit, so a refused
 one leaves no fence above that head; on ClickHouse one inserted below the relabel's
-version is overtaken, as for any copy writer. The entity pass, a restore and a delete by id
-(a blacklist sweep, a resolved conflict, a resolved duplicate) draw their version before the
-read and lift it above the head read, so a write drawing a version above theirs outranks
-them. A value written over a head (`memory.set`, `memory.bulk_set`,
+version is overtaken, as for any copy writer. The entity pass and a restore draw their
+version before the read and lift it above the head read, so a write drawing a version
+above theirs outranks them. A delete by id (a blacklist sweep, a resolved conflict, a
+resolved duplicate) draws its version the same way, and lands only over the heads it read
+and judged, on both authorities, so the rows it answers, announces and counts are the rows
+it deleted. A sweep and `memory.dedup_resolve` read and judge a row whose head moved
+again, up to three times. A value written over a head (`memory.set`, `memory.bulk_set`,
 `memory.update_by_id`) goes above that head as well, since under Postgres the commit
 keeps the newer of the two. The consolidated summaries
 of a deleted source are found and judged on the authority (their heads and their live
@@ -74,10 +77,12 @@ the key, a write drawn later or one from a replica whose clock is ahead. A judge
 supersession goes one above the version it read; its vector rows take a version the
 status mirror draws (`mirror_status_to_embeddings(judged=True)`). Under the ClickHouse
 authority every memory insert takes per-key Keeper fences. `memory.lock`,
-`memory.unlock`, `memory.verify`, `memory.update` and `memory.update_by_id` compare the
-rows they read inside those fences and answer 503 `ADMISSION_CONTENDED` without
-inserting when a head has moved. Value writers
-take the same fences, so another replica cannot insert between that check and the copy.
+`memory.unlock`, `memory.verify`, `memory.update`, `memory.update_by_id` and a delete by
+id compare the rows they read inside those fences and answer 503 `ADMISSION_CONTENDED`
+without inserting when a head has moved. Value writers take the same fences, so another
+replica cannot insert between that check and the copy. `memory.set` and `memory.bulk_set`
+compare one thing there: a head a blacklist sweep deleted since they read it sends the
+write back to its start ([lifecycle](memory-architecture.md#lifecycle)).
 A promotion to `loom.shared`, and a repair of a shared row's vector, holds its source
 key's `memory_insert/` fence while it checks the source head and sends the shared row, so
 a value write of the source, such as a relabel to `high`, cannot land between the two.
@@ -95,7 +100,15 @@ A head changed after selection refuses the batch; the sweep re-reads it, removes
 candidates and retries once with the same admission check. A second refusal leaves the remaining batch for the
 next pass. Only accepted rows produce search mirrors and webhook events. Other copy
 writers that do not request exact-head admission fence only their insert: a write with
-a lower version between their source read and the fence is still overtaken.
+a lower version between their source read and the fence is still overtaken. A deletion is
+not: a live copy of a row deleted since it was read is refused with the same 503, so a
+touch, an unpin or a status mark never brings a deleted memory back. A write of a batch
+(a conflict mark, a touch by `memory_keys`, an automatic retirement, a run's retention, a
+rejection, `observe.crystallize`, the reactivation of orphan duplicates) reads its rows
+again and leaves the deleted one; a write of one memory answers the 503. A
+`namespace.rollback` reads again too, and reinstates the version it was asked for over the
+deletion, unless the deletion refuses that text: a `memory.delete` of it, or a blacklist
+sweep, whose patterns the rollback then checks again.
 Under Postgres the copy commits only
 over the head it read (`heads_unchanged`), and a head written since refuses it.
 
@@ -2687,6 +2700,24 @@ ClickHouse's ledger TTL (90 days) would drop it, since ClickHouse's fences hold 
 then. Under the ClickHouse authority each fence reads `loom.erasure_requests` with `FINAL`
 and sequential consistency.
 
+A head is served by its `value` text, and the checks of a commit that hash the value it
+holds (the review rule, a required suite) take that text alone
+(`hashing.served_row_value`). Its `value_json` can hold the object as ClickHouse renders
+it, in a row restored from a snapshot made there or reinstated from the history by
+`namespace.rollback`: the head keeps that column for ClickHouse's copy, and a deletion
+records the digest of each reading (`refusals._readings`), so its refusal covers the text
+and the rendering.
+
+A restore and a rollback keep the `content_sha256` stored with the row, which other rows
+name its content by: a redaction finds the later copies of a version by it, and a read at a
+past time tells whether the key changed since. A verification binds that hash, and one made
+on ClickHouse sets it to the hash of the rendering. Where the text has another hash,
+`memory.get` answers `stale` for such a head, whether a restore, a rollback or `loom
+authority migrate` wrote it. `memory.list` and the protection compare the two stored hashes,
+so it is listed as verified and stays protected. `memory.set` compares the hash of its value
+with the stored one, so the same text over such a head counts as a changed one. The answers
+agree once a person verifies it or its value is written again.
+
 Under the Postgres authority `namespace.snapshot` reads the heads the authority holds,
 so a delete ClickHouse has not published, or never will (a parked delivery), is not
 snapshotted. `namespace.inventory`'s memory counts read ClickHouse once it holds every
@@ -2715,11 +2746,12 @@ lists and cites only what the authority's head still shows: a lost proposal leav
 worklist, a finding on a lost value has no `evidence`, and no report holds a lost value
 or a lost version number. Its counts may include a row ClickHouse kept (a kind's
 `total`, the audit's summary, the inventory's sections). An audit finding lists a
-sample read from the memory tables only while the authority holds a head under the
-sample's key, live or deleted, judged in one statement for every finding
-(`namespace_audit.drop_unheld_samples`): the sample of a key the authority never held is
-left out, the finding keeps its count and answers `samples_complete: false`, and a
-judgement Postgres does not answer leaves out every such sample and names `samples` in
+sample from the memory tables if the authority holds a live or deleted head for the
+key that the caller may read. The audit waits for publication in the target and its
+readable shadows. One statement checks the keys of all findings under the same label
+scope (`namespace_audit.drop_unheld_samples`). A key with no visible head leaves the
+sample list. The finding keeps its count and reports `samples_complete: false`.
+If Postgres cannot answer, the audit omits all such samples and lists `samples` in
 `skipped`. The hot keys of `exact_key_store` are keys callers read, taken
 from the call ledger, and are listed whatever the authority holds. `memory.get` answers
 from the authority, and `memory.list` and `memory.inspect` return no row of a lost
@@ -2823,14 +2855,19 @@ pattern's scope (503 `PROJECTION_BEHIND` past its wait), matches there with a se
 read, then pages through the live heads whose memory row ClickHouse keeps refusing (a
 parked delivery) in the deliveries' key order, so a sweep takes longer with the parked
 backlog `GET /v1/health?include=postgres` reports. The delete then reads each head from the
-authority and judges it with the same RE2 match, and a head that moves after this read
-refuses the commit. Its `matched` counts what ClickHouse matched and the parked heads it
-tombstoned. A failed match query is answered in `error`. A failure while tombstoning is the
-call's error until a row may have landed, and after that the sweep answers what landed,
-with `error` set; `blacklist.add` reports either in `sweep_error` with the pattern
-kept. A commit whose answer was lost may have landed: its tombstones are in the
-authority, each with its audit row, and the answer does not count them; their
-`memory.tombstoned` events and `memory_drops` count are not sent.
+authority and judges it with the same RE2 match, 500 rows a commit. A head that moves
+after this read refuses the commit, and the sweep splits its rows in halves, each read and
+judged again, until the row that moved is alone; that one gets three tries. A row whose
+head moved under each of them stays, the rows after it are still judged, and the sweep's
+`error` says `ADMISSION_CONTENDED` (or the call answers it, when no row the caller reads
+was tombstoned). Under the ClickHouse authority the insert fence compares the heads, with
+the same answers. The sweep's `matched` counts what ClickHouse matched and the parked
+heads it tombstoned or left protected. A failed match query is answered in `error`. A failure while
+tombstoning is the call's error until a row may have landed, and after that the sweep
+answers what landed, with `error` set; `blacklist.add` reports either in `sweep_error` with the pattern
+kept. A commit whose answer was lost may have landed: its tombstones are in the authority,
+each with its audit row, and the answer does not count them; their `memory.tombstoned`
+events and `memory_drops` count are not sent.
 
 The record of a deleted requirement, hypothesis, experiment or decision row is retired
 once its tombstone is committed, as a target of its delivery of its own
@@ -3888,7 +3925,7 @@ A ClickHouse-authority server opens no Postgres connection. Two tests hold this:
   Postgres statement on one of these paths fails its request.
 - `tests/unit/test_pg_down_no_fallback.py` refuses every Postgres connection: each op of
   its `BODIES` answers 503 `POSTGRES_UNAVAILABLE` and writes ClickHouse nothing but a
-  lease. Every other memory and knowledge op is exempt with its reason. The four ops of a
+  lease. Every other memory and knowledge op is exempt with its reason. The five ops of a
   source worker's turn that refuse a caller that is no worker are sent as that caller,
   which each refuses before any row, and as a worker, where each answers 503 the same way.
   The worker's poll is sent both ways too: no worker is answered `none`, and a worker 503.
@@ -3948,6 +3985,9 @@ ClickHouse deployment that holds memory keeps the ClickHouse authority.
 numbered, additive, never edited once merged. The boot and `loom migrate` apply the pending
 files after ClickHouse's preflight and before its files, under a Postgres session advisory
 lock, each in one transaction with its row in `loom.pg_migrations` (the file's SHA-256).
+On an empty ledger the first file's row also holds the run's aim, its newest file, in a
+`new_deployment_aim` column that run adds: the upgrade floor resumes a ledger stopped short
+of it ([deployment moves](deployment-moves.md)).
 Before them, a deployment's ClickHouse record is checked against the database `LOOM_PG_DSN`
 names (`pg_profile.check_recorded_deployment`): the provider configuration lock that fences
 ClickHouse's files is a `loom.leases` row, so a wrong DSN would take it beside a rebuild

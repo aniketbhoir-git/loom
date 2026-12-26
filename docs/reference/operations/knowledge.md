@@ -3274,7 +3274,7 @@ Claim, read, label, adjudicate or give back the sampled items of a namespace's d
 
 ## `knowledge.suites.decision_sample`
 
-Draw, read or close a namespace's measurement task of mined decisions.
+Draw, read, report on or close a namespace's measurement task of mined decisions.
 
 `POST /v1/knowledge.suites.decision_sample` · not served over MCP · role `admin` · write · audited · experimental
 
@@ -3282,8 +3282,8 @@ Draw, read or close a namespace's measurement task of mined decisions.
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `action` | `Literal['draw', 'get', 'close']` | required | `draw` a new task (refused while one is open), `get` a task, `close` it. |
-| `task_id` | `str` | `''` | With `get` or `close`, the task; '' names the open task, else the newest closed one. |
+| `action` | `Literal['draw', 'get', 'report', 'close']` | required | `draw` a new task (refused while one is open), `get` a task with its stored report, `report` to compute and store the task's figures, `close` it. |
+| `task_id` | `str` | `''` | With `get`, `report` or `close`, the task; '' names the open task, else the newest closed one. |
 | `rule` | `SampleRuleIn \| None` | `None` | With `draw` only: the rule the task is drawn by; unset takes every default. |
 | `include_items` | `bool` | `False` | With `get`: also list the sampled items your own read admits, a page at a time. |
 | `limit` | `int` | `50` | Items per page (1-100). |
@@ -3300,6 +3300,11 @@ Draw, read or close a namespace's measurement task of mined decisions.
 | `items` | `list[SampledItemOut]` | With `include_items`: the page's items your own read admits, by reference. |
 | `hidden_items` | `int` | The page's items your read does not admit. |
 | `next_cursor` | `str` | Pass as `cursor` for the next page; '' on the last. |
+| `figures` | `dict[str, OriginFigures]` | The task's latest report, as `report` computed it: every figure per drawn origin with its interval and state; empty before the first report. |
+| `by_source` | `dict[str, SourceFigures]` | The latest report's decision precision and recall per source. |
+| `below_gate` | `list[str]` | The origins with a figure below the gate in the latest report. |
+| `reported_at` | `datetime \| None` | When the latest report was computed (UTC); null before the first. |
+| `public_default_origins` | `list[str]` | The origins Loom ships decision mining on for, whose public stratum passed the gate. |
 
 ## `knowledge.suites.dismiss_drafts`
 

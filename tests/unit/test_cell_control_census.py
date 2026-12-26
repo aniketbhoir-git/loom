@@ -232,6 +232,8 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/core/schema/migrate_lease.py": {("", "CREATE TABLE IF NOT EXISTS", "{LOCK_TABLE}"): 1},
     "server/core/schema/pg_migrate.py": {
         ("_ledger", "CREATE TABLE IF NOT EXISTS", "{schema}"): 1,
+        ("_begin", "ALTER TABLE", "{schema}"): 1,
+        ("_begin", "INSERT INTO", "{schema}"): 1,
         ("_record_online", "INSERT INTO", "{schema}"): 1,
         ("_apply", "INSERT INTO", "{schema}"): 1,
     },

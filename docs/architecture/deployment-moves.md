@@ -76,10 +76,19 @@ a version at once and none reads rows another version wrote:
 - **An upgrade keeps the type**, from the release line before
   (`server/core/schema/upgrade_floor.py`): `loom migrate` and the boot refuse stores whose
   ledger stops short of that line's newest migration, and name the release to upgrade to
-  first. An empty ledger is a new deployment. A run that applies judges a refusal again on
-  the ledger it reads under the migration lock: the processes of a new deployment boot
-  together, and one that read the ledger while another recorded the first files waits for
-  that run rather than refusing. Each release sets the floor to the line it follows.
+  first. A new deployment is not an upgrade. A run that finds a ledger empty puts its aim,
+  the last migration it applies, on its first file's row: ClickHouse's `applied_by` ends
+  with ` (new deployment to N)`, and the Postgres ledger's `new_deployment_aim` holds N. A
+  ledger below its aim is that run stopped short (a failed file, a killed boot), and the
+  next run resumes it whatever the floor (`upgrade_floor.stopped_short`). At its aim the
+  store may serve, or `loom backup restore` may load a backup into it after
+  `loom migrate --target`, so the floor judges it as any other ledger. The mark cannot see
+  an older build: a first install that stopped short and was rolled back to an older image,
+  which finished the ledger or served it, is resumed by a later build as new. A run that
+  applies judges a refusal again on the ledger it reads under the migration lock: the
+  processes of a new deployment boot together, and one that read the ledger while another
+  recorded the first files waits for that run rather than refusing. Each release sets the
+  floor to the line it follows.
 - **A move changes the type of a deployment at this version.** `loom deployment move`
   reads the source's ClickHouse and Postgres ledgers before its plan and refuses any
   pending or unknown migration, and never migrates the source itself. A move run with

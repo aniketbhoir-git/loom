@@ -69,6 +69,10 @@ EMBEDDING_SURFACES = (
     # The catalogue refresh derives every line from the current cards. Clearing
     # it also covers an endpoint change that keeps the model name and width.
     EmbeddingSurface("knowledge_catalog_index", "embedding", "refresh_catalog"),
+    # The index table for memory chunk vectors and its staging table, as `chunk_vectors`
+    # is for chunks.
+    EmbeddingSurface("memory_chunk_vectors", "embedding", "derive_index"),
+    EmbeddingSurface("memory_chunk_vectors_staging", "embedding", "derive_index"),
     EmbeddingSurface("memory_chunks", "embedding", "reembed"),
     EmbeddingSurface("memory_embeddings", "embedding", "reembed"),
     EmbeddingSurface("memory_embeddings", "memory_key_embedding", "reembed"),

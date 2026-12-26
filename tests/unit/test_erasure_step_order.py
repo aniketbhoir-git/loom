@@ -142,6 +142,19 @@ _CLASS_VECTORS_NS = (
         for step in (*_class_drop(cls), (L, f"loom.{cls}_vector_state"))
     ),
 )
+
+
+# The memory chunk index: its partitions alone in a namespace erasure, before the memory
+# index's step deletes the state both keep.
+_MEMORY_CHUNK_DROP = (
+    ("DROP PARTITION", "loom.memory_chunk_vectors_staging"),
+    ("DROP PARTITION", "loom.memory_chunk_vectors"),
+)
+_MEMORY_CHUNK_VECTORS_USER = (
+    "memory_chunk_vectors.drop",
+    (("OTHER", "INSERT"), *_MEMORY_CHUNK_DROP, ("OTHER", "INSERT")),
+)
+_MEMORY_CHUNK_VECTORS_NS = ("memory_chunk_vectors.drop", _MEMORY_CHUNK_DROP)
 # The spelling counts: once a refresh pass that may have read the erased rows has ended,
 # deleted with the other aggregates in a namespace erasure, rebuilt from the live rows of
 # the user's namespaces in a user erasure's `memory.retire`.
@@ -412,6 +425,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _chunk_ivf_ns(),
     ("vector_centroids.delete", ((L, "loom.vector_centroids"),)),
     _CHUNK_VECTORS_NS,
+    _MEMORY_CHUNK_VECTORS_NS,
     _MEMORY_VECTORS_NS,
     (
         "documents.tombstone",
@@ -595,6 +609,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
 # deleted, with the summaries built from them, in `memory.retire`.
 USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("memory.refusals", _SILENT),
+    ("memory.proven_query_by_actor", ()),
     ("memory.tombstone", ((U, "loom.memory"),)),
     (
         "consolidated.tombstone",
@@ -649,6 +664,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ((D, "loom.memory_change_requests"), (U, "loom.memory_change_requests")),
     ),
     ("memory_chunks.tombstone", ((L, "loom.memory_chunks"), (L, "loom.memory_chunks"))),
+    _MEMORY_CHUNK_VECTORS_USER,
     (
         "source_links.tombstone",
         (

@@ -1825,8 +1825,8 @@ def retirement_victims(
     memory retires when it carried a CLOSED value (subject, relation,
     old_object) and did not also carry the surviving value, was not written by
     this batch (`new_keys`), is not pinned and is not judged alone (`memories` carry
-    `memory_type`): the key of a definition, requirement, hypothesis or experiment is its
-    identity. `superseded_by` is the memory
+    `memory_type`): the key of a definition, requirement, hypothesis, experiment or proven
+    query is its identity. `superseded_by` is the memory
     that carried the new object, when one is known, else empty. A closed value and the
     value closing it may be stored under two forms of one verb (an alias's, written
     before the alias was registered): the values compare by `same_verb` of their

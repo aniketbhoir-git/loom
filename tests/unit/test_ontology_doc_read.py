@@ -5,16 +5,21 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
+import re
 import threading
+from pathlib import Path
 from typing import Any
 
 import pytest
+from loom import cli_ontology
 
 from server.core import yaml_shape
 from server.core.errors import OverloadedError, ValidationError
 from server.identity.app import ontology_plan_apply as opa
 from server.identity.domain import ontology_doc
 
+ROOT = Path(__file__).resolve().parents[2]
 DOC = """format: loom-ontology/1
 scope: {org: acme, namespace: billing}
 terms:
@@ -135,6 +140,12 @@ async def test_a_json_key_written_twice_is_refused() -> None:
     )
 
 
+# What each document past the bound is told to do: a file is split into parts, and a base
+# holds only the earlier terms its file holds.
+_SPLIT = "split it into parts of at most {limit} and apply each without prune, or each with its own base."
+_CUT = "send as base only the earlier version's terms this file holds."
+
+
 @pytest.mark.parametrize(("base", "what"), [(False, "file"), (True, "base")])
 async def test_a_document_past_the_bound_is_refused_before_it_is_read(
     base: bool, what: str
@@ -144,9 +155,36 @@ async def test_a_document_past_the_bound_is_refused_before_it_is_read(
     assert caught.value.extra["reason"] == "document_too_large"
     assert caught.value.extra["limit"] == ontology_doc.MAX_BYTES
     assert caught.value.extra["document"] == what
-    said = "the base" if base else "the document"
+    said = "the base" if base else "the file"
     # rounded up: one byte past 2 MiB never reads as 2.0
-    assert caught.value.message.startswith(f"Not applied: {said} is 2.1 MiB, past the 2 MiB")
+    told = _CUT if base else _SPLIT.format(limit="2 MiB")
+    assert caught.value.message == (
+        f"Not applied: {said} is 2.1 MiB, past the 2 MiB a plan reads; {told}"
+    )
+
+
+@pytest.mark.parametrize("base", [False, True])
+async def test_the_refusal_states_the_bound_it_reads(
+    base: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ontology_doc, "MAX_BYTES", 2**20)
+    with pytest.raises(ValidationError) as caught:
+        await opa.parse("#" * (2**20 + 1), "yaml", base=base)
+    said = "the base" if base else "the file"
+    told = _CUT if base else _SPLIT.format(limit="1 MiB")
+    assert caught.value.message == (
+        f"Not applied: {said} is 1.1 MiB, past the 1 MiB a plan reads; {told}"
+    )
+
+
+def test_each_client_s_copy_of_the_bound_is_the_server_s() -> None:
+    """Fails when the bound the CLI or the dashboard compares an export's size with, and
+    the dashboard refuses a picked file past, drifts from `MAX_BYTES`."""
+    assert cli_ontology.PLAN_MAX_BYTES == ontology_doc.MAX_BYTES
+    source = (ROOT / "frontend/src/views/structure/planLimit.ts").read_text(encoding="utf-8")
+    stated = re.search(r"^export const PLAN_MAX_BYTES = ([\d *]+);$", source, re.MULTILINE)
+    assert stated is not None
+    assert math.prod(int(n) for n in stated[1].split("*")) == ontology_doc.MAX_BYTES
 
 
 async def test_a_yaml_parse_waits_for_the_slot_then_is_told_to_retry(

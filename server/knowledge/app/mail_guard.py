@@ -28,8 +28,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final
 
-from server.auth import alias_rows, scim
-from server.core import governance_journal, instances
+from server.auth import alias_rows, machines, scim
+from server.core import ch, governance_journal, instances
 from server.core.datetimes import utc_now
 from server.core.errors import OverloadedError, ValidationError
 from server.core.governance_fields import Effect
@@ -42,7 +42,6 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceMailbox,
     KnowledgeSourceMailboxEvidence,
 )
-from server.knowledge.app import source_gates
 from server.knowledge.domain import mail_guard as rules
 from server.knowledge.domain.mail_guard import (
     UNREADABLE,
@@ -76,8 +75,11 @@ FIELDS: Final = ("shape", *MAIL_CARD_FIELDS)
 
 
 async def require_fleet() -> None:
-    """503 `rollout_incomplete` until every live process reads mail sources."""
-    await source_gates.require_fleet(rules.MAIL_SOURCES_MIGRATION)
+    """503 `rollout_incomplete` until every live process reads mail sources. Every caller
+    asks before it writes anything, so the refusal is resendable on an op that is not
+    idempotent too (`retryable`)."""
+    if not await machines.fleet_at(ch.get_client(), rules.MAIL_SOURCES_MIGRATION):
+        raise machines.rollout_refusal(stored_nothing=True)
 
 
 # -- facts ------------------------------------------------------------------------------------

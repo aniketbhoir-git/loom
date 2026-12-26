@@ -31,6 +31,7 @@ from server.transport.lean_results import (
     fit_for_assistant,
     keep_coverage,
     mcp_op_result,
+    structured_grep,
     tool_text,
 )
 from server.transport.mcp_config import TOOL_EXEC_FAILED, _err, _ok
@@ -559,7 +560,11 @@ async def _success_response(
     # The receipts follow each kept hit whole, never the form it is sent as.
     kept = _answer_kept(fitted.kept, shortened)
     await read_receipts.flush_deferred(fitted.payload, dropped=fitted.dropped, kept=kept)
-    text, lean_dict = sent.blocks(fitted.payload)
+    # A cut can page the definitions independently of the hits that quote them.
+    shown = fitted.payload
+    if op.name == "code.grep" and call.fenced_structured and not fitted.cut:
+        shown = structured_grep(shown, result, arguments)
+    text, lean_dict = sent.blocks(shown)
     # A handler that answered from what an earlier send of the key committed says so. The
     # label lists the items kept, read whole as the receipts read them.
     meta = {"idempotentReplay": True} if request_work.replayed() else {}

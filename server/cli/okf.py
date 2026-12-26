@@ -71,6 +71,7 @@ from server.cli._client import (
     not_signed_in,
     printed_command,
     refusal_code,
+    refusal_detail,
     refused_for_agent,
     renewed,
     run_notes,
@@ -173,11 +174,7 @@ class _OpRefused(RuntimeError):
 
     def __init__(self, line: str, raw: bytes) -> None:
         super().__init__(line)
-        try:
-            detail = json.loads(raw or b"{}").get("detail")
-        except (ValueError, AttributeError):
-            detail = None
-        self.detail: dict[str, Any] = detail if isinstance(detail, dict) else {}
+        self.detail = refusal_detail(raw)
         self.code = str(self.detail.get("code") or "")
 
 

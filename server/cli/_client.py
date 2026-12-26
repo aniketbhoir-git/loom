@@ -573,13 +573,18 @@ def error_line(status: int, reason: str, raw: bytes) -> str:
     return detail_line(status, reason, detail)
 
 
-def refusal_code(raw: bytes) -> str:
-    """The `code` of Loom's error envelope; '' for any other body."""
+def refusal_detail(raw: bytes) -> dict[str, Any]:
+    """The `detail` object of Loom's error envelope; {} for any other body."""
     try:
         detail = json.loads(raw or b"{}").get("detail")
     except (ValueError, AttributeError):
-        return ""
-    return str(detail.get("code") or "") if isinstance(detail, dict) else ""
+        return {}
+    return detail if isinstance(detail, dict) else {}
+
+
+def refusal_code(raw: bytes) -> str:
+    """The `code` of Loom's error envelope; '' for any other body."""
+    return str(refusal_detail(raw).get("code") or "")
 
 
 def undeclared_hint(code: str) -> str:
@@ -596,13 +601,8 @@ def shed_wait_s(status: int, raw: bytes) -> float | None:
     [1, 30], else 2; None for any other answer."""
     if status != 429:
         return None
-    try:
-        detail = json.loads(raw or b"{}").get("detail")
-    except (ValueError, AttributeError):
-        return None
-    if not isinstance(detail, dict) or detail.get("code") != "SERVER_BUSY":
-        return None
-    if not isinstance(detail.get("criticality"), str):
+    detail = refusal_detail(raw)
+    if detail.get("code") != "SERVER_BUSY" or not isinstance(detail.get("criticality"), str):
         return None
     s = detail.get("retry_after_s")
     if isinstance(s, bool) or not isinstance(s, int | float) or s <= 0:

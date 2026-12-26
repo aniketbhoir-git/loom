@@ -264,25 +264,26 @@ class StateSql(NamedTuple):
 def sql(spec: IndexSpec) -> StateSql:
     """The statements on the spec's state table."""
     t = spec.state_table
-    fill_wait = fill_wait_sql(t, slot=BUILD, limit_s=FILL_TIME_LIMIT_SECONDS)
+    build, purge, purge_due = spec.slot(BUILD), spec.slot(PURGE), spec.slot(PURGE_DUE)
+    fill_wait = fill_wait_sql(t, slot=build, limit_s=FILL_TIME_LIMIT_SECONDS)
     build_state = (
         "SELECT org, namespace, "
         f"anyIf(value, slot = '{METHOD}') AS method, "
         f"anyIf(age_ms, slot = '{METHOD}') AS method_age_ms, "
         f"anyIf(toUnixTimestamp64Milli(written_at), slot = '{RESET}') AS reset, "
         f"anyIf({_PENDING_DETAIL}, slot = '{RESET}') AS reset_pending, "
-        f"anyIf(value, slot = '{BUILD}') AS build, "
-        f"anyIf(detail, slot = '{BUILD}') AS build_detail, "
-        f"anyIf(age_ms, slot = '{BUILD}') AS build_age_ms, "
-        f"anyIf(written_at, slot = '{BUILD}') AS build_written_at, "
+        f"anyIf(value, slot = '{build}') AS build, "
+        f"anyIf(detail, slot = '{build}') AS build_detail, "
+        f"anyIf(age_ms, slot = '{build}') AS build_age_ms, "
+        f"anyIf(written_at, slot = '{build}') AS build_written_at, "
         f"anyIf(JSONExtractString(detail, 'reason'), slot = '{RESET}') AS reset_reason, "
-        f"if(countIf(slot = '{PURGE}') > 0, anyIf(age_ms, slot = '{PURGE}'), NULL) "
+        f"if(countIf(slot = '{purge}') > 0, anyIf(age_ms, slot = '{purge}'), NULL) "
         "AS purge_age_ms, "
-        f"if(countIf(slot = '{PURGE_DUE}') > 0, anyIf(age_ms, slot = '{PURGE_DUE}'), NULL) "
+        f"if(countIf(slot = '{purge_due}') > 0, anyIf(age_ms, slot = '{purge_due}'), NULL) "
         "AS purge_due_age_ms, "
-        f"anyIf({age_ms_sql('due_at')}, slot = '{PURGE_DUE}') AS purge_due_past_ms, "
+        f"anyIf({age_ms_sql('due_at')}, slot = '{purge_due}') AS purge_due_past_ms, "
         + ", ".join(
-            f"anyIf({age_ms_sql(key)}, slot = '{BUILD}') AS {key}_age_ms" for key in BUILD_TIMES
+            f"anyIf({age_ms_sql(key)}, slot = '{build}') AS {key}_age_ms" for key in BUILD_TIMES
         )
         + " FROM (SELECT org, namespace, slot, value, detail, written_at, "
         "dateDiff('millisecond', written_at, now64(3)) AS age_ms "
@@ -352,20 +353,20 @@ def sql(spec: IndexSpec) -> StateSql:
             f"JSONExtractUInt(detail, '{GRAPH}', '{GRAPH_BYTES}'), "
             f"JSONExtractUInt(detail, '{GRAPH_BYTES}')) AS bytes "
             f"FROM {t} FINAL "
-            f"WHERE slot = '{BUILD}' AND (value = '{READY}' OR JSONHas(detail, '{READY_AT}') "
+            f"WHERE slot = '{build}' AND (value = '{READY}' OR JSONHas(detail, '{READY_AT}') "
             f"OR {_KEEPS_OLD_GRAPH}) "
             f"AND ({_KEEPS_OLD_GRAPH} OR (org, namespace) IN (SELECT org, namespace FROM {t} "
             f"FINAL WHERE slot = '{METHOD}' AND value = '{HNSW}')))"
         ),
-        write_build=write_layered_sql(t, BUILD),
+        write_build=write_layered_sql(t, build),
         write_purge=(
             f"INSERT INTO {t} {_STATE_COLUMNS} "
-            f"SELECT {{org:String}}, {{ns:String}}, '{PURGE}', '', {{detail:String}}, "
-            f"{{actor:String}}, {NEXT_VERSION} " + newest.replace("<slot>", PURGE)
+            f"SELECT {{org:String}}, {{ns:String}}, '{purge}', '', {{detail:String}}, "
+            f"{{actor:String}}, {NEXT_VERSION} " + newest.replace("<slot>", purge)
         ),
         write_purge_due=(
             f"INSERT INTO {t} {_STATE_COLUMNS} "
-            f"SELECT {{org:String}}, {{ns:String}}, '{PURGE_DUE}', '', "
+            f"SELECT {{org:String}}, {{ns:String}}, '{purge_due}', '', "
             f"toJSONString(map('due_at', toString(least({_WINDOW_END}, "
             f"ifNull({{due_by:Nullable(DateTime64(3, 'UTC'))}}, {_WINDOW_END}), "
             f"if(held_due > now64(3, 'UTC'), assumeNotNull(held_due), {_WINDOW_END}))))), "
@@ -373,7 +374,7 @@ def sql(spec: IndexSpec) -> StateSql:
             "FROM (SELECT max(written_at) AS newest, parseDateTime64BestEffortOrNull("
             "JSONExtractString(argMax(detail, written_at), 'due_at'), 3, 'UTC') AS held_due "
             f"FROM {t} FINAL "
-            f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND slot = '{PURGE_DUE}')"
+            f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND slot = '{purge_due}')"
         ),
     )
 
@@ -463,7 +464,7 @@ async def read_fill_wait(
     filled inside the limit."""
     if in_postgres(spec):
         return await pg_state.fill_wait_seconds(
-            org, namespaces, slot=BUILD, limit_s=FILL_TIME_LIMIT_SECONDS
+            org, namespaces, slot=spec.slot(BUILD), limit_s=FILL_TIME_LIMIT_SECONDS
         )
     client = ch or _default_client()
     if namespaces is None:
@@ -784,8 +785,9 @@ class SlotValues(dict[tuple[str, str], str]):
         self.moves: Mapping[tuple[str, str], Move] = moves or {}
 
     @classmethod
-    def of_rows(cls, rows: Sequence[Mapping[str, Any]]) -> SlotValues:
-        """The values of an org's state rows, as `read_state` returns them."""
+    def of_rows(cls, rows: Sequence[Mapping[str, Any]], build: str = BUILD) -> SlotValues:
+        """The values of an org's state rows, as `read_state` returns them, of the index
+        whose `build` row is the slot `build` names (`IndexSpec.slot`)."""
         keys = [(str(r.get("namespace") or ""), str(r.get("slot") or "")) for r in rows]
         keyed = list(zip(keys, rows, strict=True))
         moves = {
@@ -795,7 +797,7 @@ class SlotValues(dict[tuple[str, str], str]):
         }
         return cls(
             dict(zip(keys, map(slot_value, rows), strict=True)),
-            (key for key, row in keyed if keeps_old_graph(row)),
+            (key for key, row in keyed if keeps_old_graph(row, build)),
             (key for key, row in keyed if by_upgrade(row)),
             moves,
         )
@@ -808,13 +810,14 @@ class _State:
     rows: list[dict[str, Any]]
     indexed: frozenset[str]  # the namespaces whose index takes rows (`indexed_in`)
     width: int  # the declared index's vector width; 0 with no such namespace or index
+    build: str = BUILD  # the slot of the index's `build` rows (`IndexSpec.slot`)
 
     @functools.cached_property
     def values(self) -> SlotValues:
         """The value of each `(namespace, slot)` as this release reads it
         (`SlotValues`), built at the first lookup of this read: a caller on a request's
         path asks for its own namespaces and walks no row of the org."""
-        return SlotValues.of_rows(self.rows)
+        return SlotValues.of_rows(self.rows, self.build)
 
     @functools.cached_property
     def by_namespace(self) -> dict[str, dict[str, str]]:
@@ -900,9 +903,10 @@ async def _read(spec: IndexSpec, org: str, *, fresh: bool) -> _State:
     # A fresh read is of rows another replica may just have written or deleted.
     with own_write_reads() if fresh else nullcontext():
         rows = await read_state(spec, org)
-    indexed = indexed_in(rows)
+    build = spec.slot(BUILD)
+    indexed = indexed_in(rows, build)
     width = await declared_width(spec) if indexed else 0
-    state = _State(rows, indexed, width)
+    state = _State(rows, indexed, width, build)
     if _forgets.get((spec, org)) == forgets:
         _cache[(spec, org)] = (now + STATE_CACHE_SECONDS, state)
     return state
@@ -985,7 +989,7 @@ async def index_targets(spec: IndexSpec, org: str) -> dict[str, tuple[str, int]]
     if switched_off():
         return {}
     state = await _state(spec, org)
-    return {} if state is None else build_targets(state.rows)
+    return {} if state is None else build_targets(state.rows, spec.slot(BUILD))
 
 
 async def index_width(spec: IndexSpec, org: str) -> int:

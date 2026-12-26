@@ -78,7 +78,7 @@ from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as repo
 from server.memory.app import class_index_build
 from server.memory.app import vector_index_build as memory_build
-from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
 from server.settings import settings
 from server.workers import pass_context, registry
 from tests.unit.ch_fake import RecordingCH
@@ -352,6 +352,8 @@ class _CH:
             return list(self.memory_states)
         if sql in _CLASS_BUILD_STATES:
             return []
+        if sql == index_state.sql(MEMORY_CHUNK_INDEX).build_states:
+            return []  # the memory chunk index holds no build here
         if sql == S.build_state:
             return [self._shown(scope)] if scope in self.rows else []
         if sql == repo.INDEXED_NAMED:
@@ -4417,12 +4419,14 @@ async def test_each_drop_of_a_pass_is_inside_the_builds_journal_path(
 
 
 @pytest.mark.parametrize(
-    "plane", [build.DOCUMENTS, memory_build.MEMORY], ids=lambda p: p.spec.index_table
+    "plane",
+    [build.DOCUMENTS, memory_build.MEMORY, memory_build.MEMORY_CHUNKS],
+    ids=lambda p: p.spec.index_table,
 )
 async def test_a_build_drops_either_index_table_inside_its_journal_path(
     monkeypatch: pytest.MonkeyPatch, census_guard: Callable[[Any], None], plane: engine.Plane
 ) -> None:
-    """The document index and the memory index are dropped by the same build, each
+    """The document index and the memory indexes are dropped by the same build, each
     through its plane's erasure step, the staging table's partition first: every table
     is the build's path's."""
     drops = RecordingCH().on("_partition_id", [{"partition_id": "0af3", "n": 2}])
@@ -4440,13 +4444,20 @@ async def test_a_build_drops_either_index_table_inside_its_journal_path(
     assert governance_journal.bypasses() == []
     assert governance_journal.REMOVAL_PATHS["vector_index.build"].tables == {
         table
-        for spec in (build.DOCUMENTS.spec, memory_build.MEMORY.spec, *CLASS_INDEXES.values())
+        for spec in (
+            build.DOCUMENTS.spec,
+            memory_build.MEMORY.spec,
+            memory_build.MEMORY_CHUNKS.spec,
+            *CLASS_INDEXES.values(),
+        )
         for table in (spec.index_table, spec.staging_table, spec.state_table)
     }
 
 
 @pytest.mark.parametrize(
-    "plane", [build.DOCUMENTS, memory_build.MEMORY], ids=lambda p: p.spec.state_table
+    "plane",
+    [build.DOCUMENTS, memory_build.MEMORY, memory_build.MEMORY_CHUNKS],
+    ids=lambda p: p.spec.index_table,
 )
 async def test_a_sweep_deletes_a_build_row_with_no_method_inside_the_builds_journal_path(
     monkeypatch: pytest.MonkeyPatch, census_guard: Callable[[Any], None], plane: engine.Plane
@@ -4468,7 +4479,9 @@ async def test_a_sweep_deletes_a_build_row_with_no_method_inside_the_builds_jour
 
     [delete] = sent.statements("DELETE FROM", kind="execute")
     assert f"DELETE FROM {plane.spec.state_table}" in delete.sql
-    assert "slot = 'build'" in delete.sql
+    # The index's own build row: the chunk index's shares the memory index's table.
+    assert "slot = {slot:String}" in delete.sql
+    assert delete.params["slot"] == plane.spec.slot(vi.BUILD)
     assert governance_journal.bypasses() == []
     # Outside the sweep the guard refuses the same step's delete.
     with pytest.raises(GovernanceBypass, match=plane.spec.state_table):

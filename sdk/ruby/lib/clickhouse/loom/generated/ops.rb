@@ -53,7 +53,7 @@ module ClickHouse
         "code.edit_context" => OpSpec.new("code.edit_context", "code", "edit_context", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set include_lessons lesson_namespaces org namespace agent user_id consumer name flow_to clues names source_mode include_related_source at_commit diff token_budget include_per_item].freeze, [].freeze),
         "code.enclosing" => OpSpec.new("code.enclosing", "code", "enclosing", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set include_lessons lesson_namespaces org namespace agent user_id consumer locations include_body token_budget neighbours neighbour_k include_per_item].freeze, %w[locations].freeze),
         "code.examples" => OpSpec.new("code.examples", "code", "examples", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id consumer name symbol_id top_k include_per_item].freeze, [].freeze),
-        "code.files" => OpSpec.new("code.files", "code", "files", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id consumer glob stem path_prefix limit include_declarations include_per_item].freeze, [].freeze),
+        "code.files" => OpSpec.new("code.files", "code", "files", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id consumer glob stem path_prefix limit include_declarations include_links include_per_item].freeze, [].freeze),
         "code.first_build" => OpSpec.new("code.first_build", "code", "first_build", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id consumer sha pr_number include_per_item].freeze, [].freeze),
         "code.grep" => OpSpec.new("code.grep", "code", "grep", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set include_lessons lesson_namespaces focus_paths org namespace agent user_id consumer pattern prioritize_patterns regex related_on_miss related_on_prefix include_dependencies case_sensitive context_lines prefer_complete_context path_prefix cursor exclude_unit_ids mode include_body limit path_globs exclude_globs langs namespaces repo_group neighbours neighbour_k deadline_ms lead at_commit include_per_item].freeze, %w[pattern].freeze),
         "code.history" => OpSpec.new("code.history", "code", "history", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id consumer name symbol_id path numbers limit offset reviews_per_pr include_per_item].freeze, [].freeze),
@@ -3244,7 +3244,7 @@ module ClickHouse
         end
 
         # `knowledge.suites.decision_sample` (admin, experimental).
-        # Draw, read or close a namespace's measurement task of mined decisions.
+        # Draw, read, report on or close a namespace's measurement task of mined decisions.
         # Required: org, namespace, action.
         def suites_decision_sample(body = nil, request_options: nil, **fields)
           call_op("knowledge.suites.decision_sample", body, fields, request_options)

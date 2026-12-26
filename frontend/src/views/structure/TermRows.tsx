@@ -1,4 +1,4 @@
-import { memo, useId, useLayoutEffect, useRef } from "react";
+import { type CSSProperties, memo, useId, useLayoutEffect, useRef } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import type { ConfirmAnswer, InheritedAction, OntologyEntry } from "../../api/structure";
@@ -204,7 +204,7 @@ export const TermRow = memo(function TermRow({
       })),
   ];
   return (
-    <li style={depth ? { paddingInlineStart: `${depth * 1.5}rem` } : undefined}>
+    <li className="term-depth" style={depth ? ({ "--depth": depth } as CSSProperties) : undefined}>
       <ListRow
         trailing={
           <div className="list-row-control flex shrink-0 items-center gap-2">

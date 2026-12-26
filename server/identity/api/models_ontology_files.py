@@ -217,7 +217,8 @@ class NamespacePlanOntologyOutput(AudienceEcho):
     # Accepted entity types before this plan; add each row's type_delta for the count
     # after it.
     types_accepted: int = 0
-    # The accepted entity types extraction offers per input, those the input names first.
+    # How many accepted entity types extraction offers per input, those the input names
+    # first.
     offered_per_input: int = 0
 
 

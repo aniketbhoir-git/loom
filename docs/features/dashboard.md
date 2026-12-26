@@ -3218,7 +3218,11 @@ with **Undo**, which has no clock: the rejects are held while it shows, and Undo
 nothing and gives the drafts their buttons back. They are sent when the notice leaves (its
 close button, or pushed off by later notices), before the card is read again (the card
 says "Sending 1 reject…"), when the card closes, and as the page goes; a reject that fails
-gives its draft its buttons back and says why. Each ontology draft shows its drafted
+gives its draft its buttons back and says why. As the page goes, each namespace's held
+rejects are sent as one `namespace.apply_ontology`, which stores each draft rejected, keeps
+a name stored since the drafts were read as it is, and skips one it refuses; with no page
+to say so, a reject past the page's keepalive budget, or refused, comes back as a draft on
+the next read. Each ontology draft shows its drafted
 **Description** ("No description drafted" when empty). All of this is unavailable, with
 the reason, to a role below admin. **Draft from code**, a toggle drawn pressed while on,
 reads the card again with entity types drafted from the domain types in the namespace's

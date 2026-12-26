@@ -143,6 +143,7 @@ EXEMPT: dict[str, str] = {
     "loom.session_term_freq": _DERIVED,
     "loom.namespace_calibration_result": _DERIVED,
     "loom.namespace_finding_counts": _DERIVED,
+    "loom.stored_advice": _DERIVED,
     "loom.namespace_write_marks": _DERIVED,
     "loom.memory_code_links": _DERIVED,
     "loom.memory_code_link_queue": _DERIVED,

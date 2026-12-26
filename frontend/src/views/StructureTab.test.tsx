@@ -1101,11 +1101,11 @@ describe("StructureTab team vocabulary", () => {
     ]);
     // Each subtype is indented by the parent types above it among the rows.
     const indents = await Promise.all(
-      ["service", "microservice, a kind of service", "worker, a kind of microservice"].map(
-        async (name) => (await rowOf(name)).style.paddingInlineStart,
+      ["service", "microservice, a kind of service", "worker, a kind of microservice"].map(async (name) =>
+        (await rowOf(name)).style.getPropertyValue("--depth"),
       ),
     );
-    expect(indents).toEqual(["", "1.5rem", "3rem"]);
+    expect(indents).toEqual(["", "1", "2"]);
   });
 
   it("lists retired and rejected terms under their own filter, which the address keeps", async () => {
@@ -1365,6 +1365,73 @@ describe("StructureTab team vocabulary", () => {
     );
     await waitFor(() => expect(vi.mocked(toast).mock.calls.filter((c) => c[0] === said)).toHaveLength(2));
     expect(toastError).not.toHaveBeenCalled();
+  });
+
+  // Fails if a refused Undo leaves the focus on the page's body: its opener, the toast, left
+  // as it ran, and the retired row is not drawn to take it. Any refusal moves the focus, not
+  // the 409 alone.
+  const moved = new ApiError({
+    status: 409,
+    code: "PRECONDITION_FAILED",
+    message: "Customer changed since it was read",
+    detail: { reason: "ontology_entry_moved", changed_by: "ann@acme.com", changed_at: "" },
+  });
+  const broken = new ApiError({ status: 500, code: "INTERNAL", message: "boom" });
+  it.each([
+    [
+      "as moved",
+      moved,
+      () => expect(toast).toHaveBeenCalledWith(expect.stringMatching(/^ann@acme.com changed Customer/), "info"),
+    ],
+    ["by a server error", broken, () => expect(toastError).toHaveBeenCalledWith("Couldn't change Customer", broken)],
+  ])("gives the focus of an Undo refused %s to the row drawn where the retired row was", async (_, refused, said) => {
+    const customer = term("entity_type", "Customer", { sha256: "a".repeat(64) });
+    const order = term("entity_type", "Order");
+    listed(customer, order);
+    signIn("admin");
+    vi.mocked(api.registerOntologyTerm)
+      .mockResolvedValueOnce({ registered: true, sha256: "b".repeat(64) })
+      .mockRejectedValueOnce(refused);
+    render(<StructureTab />);
+    const retire = await screen.findByRole("button", { name: "Retire Customer" });
+    listed({ ...customer, status: "tombstoned", sha256: "c".repeat(64) }, order);
+    await userEvent.click(retire);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Edit Customer" })).toBeNull());
+    // The toast leaves as its Undo runs.
+    (document.activeElement as HTMLElement | null)?.blur();
+    toastAction("Retired Customer.").run();
+    await waitFor(said);
+    expect(screen.getByRole("button", { name: "Edit Order" })).toHaveFocus();
+  });
+
+  // Fails if an Undo that went through leaves the focus on the page's body: its opener, the
+  // toast, left as it ran, and only the read after it draws the restored row. A focus the
+  // person moved elsewhere meanwhile stays there.
+  it.each([
+    ["on the page's body", null, "Actions for Customer"],
+    ["on Find", "Find a term", "Find a term"],
+  ])("gives the focus of a retire's Undo, when %s, to the restored row's menu button", async (_, at, focused) => {
+    const customer = term("entity_type", "Customer");
+    const order = term("entity_type", "Order");
+    listed(customer, order);
+    signIn("admin");
+    render(<StructureTab />);
+    const retire = await screen.findByRole("button", { name: "Retire Customer" });
+    listed({ ...customer, status: "tombstoned" }, order);
+    await userEvent.click(retire);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Edit Customer" })).toBeNull());
+    // The toast leaves as its Undo runs.
+    if (at) screen.getByLabelText(at).focus();
+    else (document.activeElement as HTMLElement | null)?.blur();
+    listed(customer, order);
+    toastAction("Retired Customer.").run();
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Restored Customer.", "ok"));
+    await screen.findByRole("button", { name: "Edit Customer" });
+    const target = at ? screen.getByLabelText(focused) : screen.getByRole("button", { name: focused });
+    expect(target).toHaveFocus();
+    // Given back as a closing menu gives it: no tooltip covers the row's inline action.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
   // Fails if a retire that wrote nothing, because another change had already retired the
@@ -1838,7 +1905,8 @@ describe("StructureTab team vocabulary", () => {
     });
 
     // Fails if a pending copy offers no way to drop it but Accept or a hide of the whole
-    // relation, or if its follow offers an Undo: a register stores no row as pending.
+    // relation, or if its follow offers an Undo: over the followed row a register refuses a
+    // pending status.
     it("drops a pending seed copy with Follow the seed, with no Undo", async () => {
       const pending = causedBy({ status: "pending", copy_of: "seed", inverse: "causes", sha256: "e".repeat(64) });
       const followed = causedBy({ sha256: "f".repeat(64) });
@@ -1884,6 +1952,68 @@ describe("StructureTab team vocabulary", () => {
         expect(toast).toHaveBeenCalledWith(expect.stringMatching(/^bob@acme.com changed caused_by/), "info"),
       );
       await waitFor(() => expect(vi.mocked(api.listOntology).mock.calls.length).toBeGreaterThan(reads));
+    });
+
+    // Fails if an Undo refused as moved leaves the focus on the page's body: its opener, the
+    // toast, left as it ran.
+    it("gives the focus of an Undo refused as moved to the row's menu button", async () => {
+      const before = causedBy({ memory_facts: true });
+      const after = causedBy({ memory_facts: false, memory_facts_own: true, sha256: "e".repeat(64) });
+      listed(before);
+      vi.mocked(api.setInherited)
+        .mockResolvedValueOnce(answered(after, before))
+        .mockRejectedValueOnce(
+          new ApiError({
+            status: 409,
+            code: "PRECONDITION_FAILED",
+            message: "moved",
+            detail: { reason: "ontology_entry_moved", changed_by: "bob@acme.com", changed_at: "" },
+          }),
+        );
+      signIn("admin");
+      render(<StructureTab />);
+      const menu = await menuOf("caused_by");
+      await userEvent.click(within(menu).getByRole("menuitem", { name: "Stop using for memory facts" }));
+      const done = "caused_by is no longer used for memory facts in team.";
+      await waitFor(() => expect(toast).toHaveBeenCalledWith(done, "ok", expect.anything()));
+      // The toast leaves as its Undo runs.
+      (document.activeElement as HTMLElement | null)?.blur();
+      toastAction(done).run();
+      await waitFor(() =>
+        expect(toast).toHaveBeenCalledWith(expect.stringMatching(/^bob@acme.com changed caused_by/), "info"),
+      );
+      expect(vi.mocked(api.setInherited).mock.lastCall?.slice(1, 3)).toEqual([after, "inherit_memory_facts"]);
+      expect(screen.getByRole("button", { name: "Actions for caused_by" })).toHaveFocus();
+      // Given back as a closing menu gives it: no tooltip covers the row's inline action.
+      await new Promise((r) => setTimeout(r, 50));
+      expect(screen.queryByRole("tooltip")).toBeNull();
+    });
+
+    // Fails if an Undo that went through leaves the focus on the page's body: its opener, the
+    // toast, left as it ran.
+    it("gives the focus of an Undo that went through to the row's menu button", async () => {
+      const before = causedBy({ memory_facts: true });
+      const after = causedBy({ memory_facts: false, memory_facts_own: true, sha256: "e".repeat(64) });
+      listed(before);
+      vi.mocked(api.setInherited)
+        .mockResolvedValueOnce(answered(after, before))
+        .mockResolvedValueOnce(answered(before, after));
+      signIn("admin");
+      render(<StructureTab />);
+      const menu = await menuOf("caused_by");
+      listed(after);
+      await userEvent.click(within(menu).getByRole("menuitem", { name: "Stop using for memory facts" }));
+      const done = "caused_by is no longer used for memory facts in team.";
+      await waitFor(() => expect(toast).toHaveBeenCalledWith(done, "ok", expect.anything()));
+      // The toast leaves as its Undo runs.
+      (document.activeElement as HTMLElement | null)?.blur();
+      listed(before);
+      toastAction(done).run();
+      await waitFor(() =>
+        expect(toast).toHaveBeenCalledWith("caused_by takes the seed's memory-facts use in team again.", "ok"),
+      );
+      await waitFor(() => expect(screen.getByRole("button", { name: "Actions for caused_by" })).toHaveFocus());
+      expect(vi.mocked(api.setInherited).mock.lastCall?.slice(1, 3)).toEqual([after, "inherit_memory_facts"]);
     });
 
     it("says a server without the op does not support the change yet", async () => {
@@ -2508,6 +2638,54 @@ describe("StructureTab team vocabulary", () => {
         expect(vi.mocked(api.setInherited).mock.lastCall?.slice(1, 3)).toEqual([used, "stop_using_for_memory_facts"]),
       );
       expect(vi.mocked(api.setInherited).mock.lastCall?.[1].sha256).toBe(ROW);
+    });
+
+    // Fails if an Undo refused as moved on a decision relation's row, which has no open
+    // button, leaves the focus anywhere but on the row's menu button, or, when the row is
+    // not drawn (here the re-read leaves it out, as a Show more cut can), on the row drawn
+    // where it was.
+    it.each([
+      ["the row's menu button", true, "Actions for supersedes"],
+      ["the row drawn where it was", false, "Edit Order"],
+    ])("gives the focus of an Undo refused as moved to %s", async (_, drawn, focused) => {
+      const used = decision("supersedes", "superseded_by", { memory_facts: true, memory_facts_own: true, sha256: ROW });
+      const stopped = decision("supersedes", "superseded_by", { memory_facts_own: true, sha256: "e".repeat(64) });
+      const [account, order] = [term("entity_type", "Account"), term("entity_type", "Order")];
+      listed(account, used, order);
+      vi.mocked(api.setInherited)
+        .mockResolvedValueOnce({
+          entry: stopped,
+          previous: used,
+          written: true,
+          consequence: "supersedes is no longer used for memory facts in team.",
+          folds: [],
+        })
+        .mockRejectedValueOnce(
+          new ApiError({
+            status: 409,
+            code: "PRECONDITION_FAILED",
+            message: "moved",
+            detail: { reason: "ontology_entry_moved", changed_by: "bob@acme.com", changed_at: "" },
+          }),
+        );
+      signIn("admin");
+      render(<StructureTab />);
+      await userEvent.click(await screen.findByRole("button", { name: "Actions for supersedes" }));
+      // The read after the change.
+      listed(...(drawn ? [account, stopped, order] : [account, order]));
+      await userEvent.click(await screen.findByRole("menuitem", { name: "Stop using for memory facts" }));
+      const done = "supersedes is no longer used for memory facts in team.";
+      await waitFor(() => expect(toast).toHaveBeenCalledWith(done, "ok", expect.anything()));
+      await waitFor(() =>
+        expect(screen.queryAllByRole("button", { name: "Actions for supersedes" })).toHaveLength(drawn ? 1 : 0),
+      );
+      // The toast leaves as its Undo runs.
+      (document.activeElement as HTMLElement | null)?.blur();
+      toastAction(done).run();
+      await waitFor(() =>
+        expect(toast).toHaveBeenCalledWith(expect.stringMatching(/^bob@acme.com changed supersedes/), "info"),
+      );
+      expect(screen.getByRole("button", { name: focused })).toHaveFocus();
     });
 
     // Fails if a decision relation's row an earlier build retired cannot be shown, or its

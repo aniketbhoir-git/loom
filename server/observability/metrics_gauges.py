@@ -606,6 +606,20 @@ def _register_search_leg_gauges(meter: Any, probe: Callable[[], CodeSeries] | No
     )
 
 
+def _register_decision_strata_gauge(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
+    """The decision strata below the quality gate, per origin. No probe, no gauge. Cached
+    five minutes: a report moves it, at an admin's request."""
+    if probe is None:
+        return
+    meter.create_observable_gauge(
+        name="loom.decision.stratum.below_gate",
+        callbacks=[_cached_series(_TTLCache(300.0, probe), "decision_strata_below_gate")],
+        description="Namespaces whose open decision stratum task's latest report has a "
+        "figure below the decision quality gate for this `origin`; 0 for an origin none has",
+        unit="{namespace}",
+    )
+
+
 def _cached_series(cache: _TTLCache | None, key: str) -> Callable[[Any], Any]:
     """A gauge callback reading one attributed series out of a TTL cache."""
 
@@ -2293,6 +2307,7 @@ def register_state_gauges(
     restore_drill_probe: Callable[[], CodeSeries] | None = None,
     replicas_probe: Callable[[], CodeSeries] | None = None,
     search_leg_probe: Callable[[], CodeSeries] | None = None,
+    decision_strata_probe: Callable[[], CodeSeries] | None = None,
 ) -> None:
     """Register observable gauges for system state.
 
@@ -2323,6 +2338,9 @@ def register_state_gauges(
 
     `search_leg_probe` feeds the searches and the CPU per search of each search leg, from
     one `system.query_log` read over every replica on the lease holder.
+
+    `decision_strata_probe` feeds the decision strata below the quality gate, per origin,
+    from one `loom.decision_strata` read on the lease holder.
     """
     try:
         cache = _TTLCache(30.0, ch_probe)
@@ -2343,6 +2361,7 @@ def register_state_gauges(
         _register_restore_drill_gauge(meter, restore_drill_probe)
         _register_replica_gauges(meter, replicas_probe)
         _register_search_leg_gauges(meter, search_leg_probe)
+        _register_decision_strata_gauge(meter, decision_strata_probe)
         _register_backlog_gauges(meter, reading)
         _register_process_gauges(meter)
         _register_config_changed_gauge(meter)

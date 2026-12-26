@@ -1,17 +1,17 @@
-"""The erasure steps of the index tables, `loom.chunk_vectors`, `loom.memory_vectors`
-and the vector classes' shared graph tables `loom.<class>_hnsw`, and of the staging
-tables a build fills before it moves their parts into them (`*_staging`): whole
-partitions, never rows.
+"""The erasure steps of the index tables, `loom.chunk_vectors`, `loom.memory_vectors`,
+`loom.memory_chunk_vectors` and the vector classes' shared graph tables
+`loom.<class>_hnsw`, and of the staging tables a build fills before it moves their parts
+into them (`*_staging`): whole partitions, never rows.
 
-Each table has one partition per (org, namespace, embedding_model), the memory tables
-one per scope as well, and a class's tables one per base table and scope as well. An
-erasure drops a staging table's partitions before the index table's: a `REPLACE
+Each table has one partition per (org, namespace, embedding_model), the memory index's
+tables one per scope as well, and a class's tables one per base table and scope as well.
+An erasure drops a staging table's partitions before the index table's: a `REPLACE
 PARTITION` the build sends between the two moves rows the second drop then removes, and
 one sent after both moves nothing. ClickHouse does not search the graph of a part that
 holds a deleted row, so no row leaves these tables one by one: an erasure drops every
 partition of each namespace in scope. The rows are derived from `loom.chunks`,
-`loom.memory_embeddings` and the classes' base tables, which keep every row the erasure
-did not reach.
+`loom.memory_embeddings`, `loom.memory_chunks` and the classes' base tables, which keep
+every row the erasure did not reach.
 
 A partition is addressed by its id. The id is read from `_partition_id` under the
 scope's own (org, namespace) predicate, checked to be hexadecimal and bound as a
@@ -41,10 +41,13 @@ CHUNK_TABLE = "loom.chunk_vectors"
 MEMORY_TABLE = "loom.memory_vectors"
 CHUNK_STAGING = "loom.chunk_vectors_staging"
 MEMORY_STAGING = "loom.memory_vectors_staging"
+MEMORY_CHUNK_TABLE = "loom.memory_chunk_vectors"
+MEMORY_CHUNK_STAGING = "loom.memory_chunk_vectors_staging"
 # The staging table of each index table.
 STAGING_OF = {
     CHUNK_TABLE: CHUNK_STAGING,
     MEMORY_TABLE: MEMORY_STAGING,
+    MEMORY_CHUNK_TABLE: MEMORY_CHUNK_STAGING,
     **{spec.index_table: spec.staging_table for spec in CLASS_INDEXES.values()},
 }
 # The tables that hold vector copies of a document's chunks, in the order a read of what
@@ -71,6 +74,15 @@ _OF_USER_MEMORIES = (
 MEMORY_USER_NAMESPACES = f"SELECT DISTINCT namespace FROM loom.memory_vectors {_OF_USER_MEMORIES}"
 MEMORY_STAGING_USER_NAMESPACES = (
     f"SELECT DISTINCT namespace FROM loom.memory_vectors_staging {_OF_USER_MEMORIES}"
+)
+# The user's memory chunks are theirs, and the chunks of no user under the user's
+# memories and of a summary of them (`steps_memory.delete_memory_chunks_by_user`): the
+# namespaces of the user's memory rows are dropped too.
+MEMORY_CHUNK_USER_NAMESPACES = (
+    f"SELECT DISTINCT namespace FROM loom.memory_chunk_vectors {_OF_USER_MEMORIES}"
+)
+MEMORY_CHUNK_STAGING_USER_NAMESPACES = (
+    f"SELECT DISTINCT namespace FROM loom.memory_chunk_vectors_staging {_OF_USER_MEMORIES}"
 )
 # The classes whose rows carry a user. An index row of a turn names the user its turn
 # named when it was copied: a turn written unowned and saved by the user later names
@@ -117,6 +129,14 @@ STAGING_DROP_PARTITION = (
 )
 MEMORY_STAGING_DROP_PARTITION = (
     "ALTER TABLE loom.memory_vectors_staging DROP PARTITION ID {partition_id:String} "
+    "SETTINGS max_partition_size_to_drop = 0"
+)
+MEMORY_CHUNK_DROP_PARTITION = (
+    "ALTER TABLE loom.memory_chunk_vectors DROP PARTITION ID {partition_id:String} "
+    "SETTINGS max_partition_size_to_drop = 0"
+)
+MEMORY_CHUNK_STAGING_DROP_PARTITION = (
+    "ALTER TABLE loom.memory_chunk_vectors_staging DROP PARTITION ID {partition_id:String} "
     "SETTINGS max_partition_size_to_drop = 0"
 )
 CODE_DROP_PARTITION = (
@@ -166,6 +186,8 @@ _DROPS = {
     MEMORY_TABLE: MEMORY_DROP_PARTITION,
     CHUNK_STAGING: STAGING_DROP_PARTITION,
     MEMORY_STAGING: MEMORY_STAGING_DROP_PARTITION,
+    MEMORY_CHUNK_TABLE: MEMORY_CHUNK_DROP_PARTITION,
+    MEMORY_CHUNK_STAGING: MEMORY_CHUNK_STAGING_DROP_PARTITION,
     "loom.code_hnsw": CODE_DROP_PARTITION,
     "loom.code_hnsw_staging": CODE_STAGING_DROP_PARTITION,
     "loom.conversations_hnsw": CONVERSATIONS_DROP_PARTITION,
@@ -182,6 +204,8 @@ _USER_NAMESPACES = {
     MEMORY_TABLE: MEMORY_USER_NAMESPACES,
     CHUNK_STAGING: STAGING_USER_NAMESPACES,
     MEMORY_STAGING: MEMORY_STAGING_USER_NAMESPACES,
+    MEMORY_CHUNK_TABLE: MEMORY_CHUNK_USER_NAMESPACES,
+    MEMORY_CHUNK_STAGING: MEMORY_CHUNK_STAGING_USER_NAMESPACES,
     "loom.conversations_hnsw": CONVERSATIONS_USER_NAMESPACES,
     "loom.conversations_hnsw_staging": CONVERSATIONS_STAGING_USER_NAMESPACES,
     "loom.entities_hnsw": ENTITIES_USER_NAMESPACES,

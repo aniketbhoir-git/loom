@@ -155,6 +155,11 @@ def _planned(
         if loom is None or not opts.prune or (base is not None and b is None):
             # a term the file never listed, or one Loom added since the base: never pruned
             return Planned(key, "untouched", base=b, loom=loom, file=file)
+        if b is not None and loom.layer != b.layer:
+            # Loom holds the row at another layer than the base's, moved by an earlier
+            # apply of this prune or in Loom since the base: that move wins over the
+            # prune with no conflict, so a prune sent again writes nothing.
+            return Planned(key, "untouched", base=b, loom=loom, file=file)
         reset = _reset(key, b, loom, opts)
         if key in opts.keep_loom and reset.action != "untouched":
             return Planned(key, "kept", base=b, loom=loom)
@@ -404,14 +409,18 @@ def _removes_alias(row: Planned) -> bool:
 
 
 def _frees_names(row: Planned) -> bool:
-    """Whether the row lets go of names: it leaves the term retired or hidden, whatever
-    else it changes, or an edit drops an alias."""
+    """Whether the row lets go of names a term holds: it hides a seed relation, or leaves a
+    stored term retired, whatever else it changes, or an edit drops an alias. A hide of a
+    seed relation the namespace stores no row of is planned as an add, yet the seed holds
+    its name and aliases until it; an add of an own term holds none, retired or not."""
     result = row.result
     if result is None:
         return False
-    if result.status == "retired" or result.layer == "hide":
+    if result.layer == "hide":
         return True
-    return row.action == "change" and _removes_alias(row)
+    if row.loom is None:
+        return False
+    return result.status == "retired" or (row.action == "change" and _removes_alias(row))
 
 
 def write_order(rows: Iterable[Planned]) -> list[Planned]:
@@ -420,7 +429,8 @@ def write_order(rows: Iterable[Planned]) -> list[Planned]:
     a name a row frees is free for the rows after it. Each check reads the rows before it,
     so an entity type goes after the parent type the same plan makes live, and a type that
     leaves the live types or goes pending goes after the rows that move or retire its
-    subtypes."""
+    subtypes. A retired type waits for no parent type: its check takes one the plan adds
+    before the add is written, so its retire frees names before any add takes them."""
 
     def group(r: Planned) -> int:
         if _frees_names(r):

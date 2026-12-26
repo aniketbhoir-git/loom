@@ -1347,6 +1347,83 @@ async def _class_graph_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         )
 
 
+# The chunk index's reads find one partition and one count, so each statement after them
+# renders; the delete's poll finds it done.
+_MEMORY_CHUNK_INDEX_ROWS = rows_by_substring(
+    {
+        "SELECT DISTINCT _partition_id": [{"partition_id": "0a1b"}],
+        "uniqExact(session_id": [{"n": 1, "keys": 1, "dead": 0, "expired": 0}],
+        "is_done = 0": [],
+        "system.mutations": [
+            {"mutation_id": "m1", "is_done": 1, "parts_to_do": 0, "latest_fail_reason": ""}
+        ],
+        "FROM system.parts": [
+            {"parts": 1, "n": 1, "estimate": 1, "part_rows": [1], "disk_bytes": 0}
+        ],
+    }
+)
+
+
+async def _memory_chunk_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Every statement of the memory chunk index: its writes and purge request on its
+    own slots, the build's state on them, its walk, counts and checks, the reads of a
+    stored vector's candidates, the read that loads the graph, a search's candidates and
+    identity counts, the rows a dry run prices the graph by, and the delete of its own
+    build row."""
+    from server.core.vectors.index import state as S
+    from server.erasure.store import steps_ledgers
+    from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX
+    from server.memory.store import chunk_vector_index as V
+
+    await V.insert_index_rows([], ch=ch)
+    await S.request_purge(MEMORY_CHUNK_INDEX, ORG, NS, actor="process:x", ch=ch)
+    await S.request_purge_within(MEMORY_CHUNK_INDEX, ORG, NS, actor="process:x", ch=ch)
+    S.forget(MEMORY_CHUNK_INDEX, ORG)
+    await S.org_build_states(MEMORY_CHUNK_INDEX, ORG, ch=ch)
+    await S.graph_bytes_held(MEMORY_CHUNK_INDEX, ORG, NS, ch=ch)
+    start = '["s", 1, "' + "a" * 64 + '"]'
+    span: dict[str, Any] = {"model": "m", "dim": 8, "after": "", "upto": start}
+    await V.batch_end(ORG, NS, model="m", after="", rows=10, ch=ch)
+    for staged in (False, True):
+        await V.missing(ORG, NS, **span, staged=staged, ch=ch)
+        await V.fill(ORG, NS, **span, rows=10, staged=staged, ch=ch)
+        await V.partition_ids(ORG, NS, model="m", staged=staged, ch=ch)
+        await V.stored_key(ORG, NS, model="m", staged=staged, ch=ch)
+    await V.counts(ORG, NS, model="m", after="", upto=start, ch=ch)
+    await V.counts(ORG, NS, model="m", after=start, upto=None, ch=ch)
+    await V.parts(ORG, NS, model="m", ch=ch)
+    await V.staging_sample(ORG, NS, model="m", vectors=30, ch=ch)
+    own = ("s", 1, "a" * 64, 1)
+    read: dict[str, Any] = {"model": "m", "of": own, "count": 160}
+    read.update(candidate_list=256, seconds=60)
+    await V.warm(ORG, NS, **read, ch=ch)
+    await V.staging_load_probe(ORG, NS, **read, ch=ch)
+    await V.staging_nearest_keys(ORG, NS, **read, keys=20, ch=ch)
+    await V.staging_exact_neighbours(ORG, NS, model="m", dim=8, of=own, count=10, ch=ch)
+    await V.staging_held_keys(ORG, NS, model="m", keys=[own], ch=ch)
+    await V.candidates(
+        ORG, NS, model="m", vector=[0.0] * 8, count=160, candidate_list=256, seconds=1, ch=ch
+    )
+    await V.index_rows_count(ORG, NS, model="m", ch=ch)
+    await V.kept_count(
+        ORG,
+        NS,
+        model="m",
+        terms=["agent = {agent:String}", "session_id IN {session_ids:Array(String)}"],
+        params={"agent": "a", "session_ids": ["s"]},
+        ch=ch,
+    )
+    await V.graph_rows(ORG, NS, model="m", dim=8, ch=ch)
+    await V.indexed(ch=ch)
+    await steps_ledgers.delete_index_build_row(
+        ORG,
+        NS,
+        table=MEMORY_CHUNK_INDEX.state_table,
+        slot=MEMORY_CHUNK_INDEX.slot("build"),
+        ch=ch,
+    )
+
+
 # A part of an index table is found, so its declared index is read.
 _BUDGET_ROWS = rows_by_substring({"SELECT rows FROM system.parts": [{"rows": 1}]})
 
@@ -3129,7 +3206,10 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements of the lineage edge store (`server.memory.store.decision_sources`),
     the document head read the lineage takes (`documents.head_facts`) and the head's
-    labels a decision's quote links from (`documents.head_labels`)."""
+    labels a decision's quote links from (`documents.head_labels`). `rewrite` is the
+    edge rewrite's form: a re-mine's before the versions gate (`plain`), one past it that
+    also writes the lineage columns (`lineage`), or a placement's, which also writes the
+    versions its edge supports and its stance (`placed`)."""
     from server.knowledge.store import documents
     from server.memory.domain.lineage import LineageEdge
     from server.memory.store import decision_sources as store
@@ -3165,7 +3245,9 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await store.set_edge_state([edge], state="deleted", cause="retention", ch=ch)
     await store.set_edge_state([edge], state="deleted", cause="erasure", ch=ch)
-    await store.rewrite_edges([(edge, 5)], ch=ch)
+    await store.rewrite_edges([(edge, 5)], form=c["rewrite"], ch=ch)
+    await store.fold_edges(ORG, [edge], ch=ch)
+    await store.pin_edges(ORG, [edge], _UUID, ch=ch)
     await store.stamp_versions(ORG, key, [_UUID], active_id=None, cause="redact", ch=ch)
     await store.drop_edges(ORG, [edge], ch=ch)
     await store.kept_ids(ORG, [_UUID], ch=ch)
@@ -3212,12 +3294,33 @@ _DECISION_EDGE_ROWS = rows_by_substring(
 
 
 async def _decision_proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The reads of the proposals a source stated (`server.memory.store.decision_proposals`):
-    a key's pending ones and a document's."""
+    """The statements on the proposals a source stated
+    (`server.memory.store.decision_proposals`): a key's pending ones, every one it stores
+    and a document's, a new proposal, and a state change over the version read with its
+    read-back."""
     from server.memory.store import decision_proposals as store
 
     await store.pending_of(ORG, NS, ["k1"], ch=ch)
+    await store.stored_of(ORG, NS, ["k1"], ch=ch)
     await store.of_document(ORG, NS, ["a.md"], ch=ch)
+    proposal = store.Proposal(
+        key=(NS, "loom-decisions", "-", "-", "k1"),
+        proposal_id=_UUID,
+        base_record_id=_UUID,
+        record_json='{"outcome": "x"}',
+        said_at=_DT,
+        doc_namespace=NS,
+        source_uri="a.md",
+        doc_user_id="-",
+        quotes=(),
+        state="pending",
+        decided_by="",
+        decided_at=None,
+        created_at=_DT,
+        version=5,
+    )
+    await store.insert(ORG, proposal, ch=ch)
+    await store.set_state(ORG, proposal, "superseded", ch=ch)
 
 
 async def _decision_versions(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3264,7 +3367,11 @@ async def _record_rewrites(ch: RecordingCH, c: dict[str, Any]) -> None:
     ids, names = [_UUID], ["outcome", "owner"]
     await store.stored(*key, ids, names, ch=ch)
     change = store.Restamp(
-        record_json='{"outcome": "x"}', status="superseded", valid_to=_DT, tombstoned_at=None
+        record_json='{"outcome": "x"}',
+        status="superseded",
+        valid_to=_DT,
+        tombstoned_at=None,
+        valid_at=_DT,
     )
     await store.restamp(*key, {_UUID: change}, {_UUID: 5}, version=6, now=_DT, whole=True, ch=ch)
     await store.delete_below(*key, ids, names, version=6, ch=ch)
@@ -3276,7 +3383,8 @@ async def _record_query_at(ch: RecordingCH, c: dict[str, Any]) -> None:
     (`past_time_records.query_at`): the records statement, with a filter and a predicate
     of each value kind so every term renders over both the field rows and the record JSON,
     then the erasure fence and the start of the record history. In the `at_fenced` case
-    the fence holds a user, and the history start leaves that user's records out."""
+    the fence holds a user, and the history start leaves that user's records out. The
+    decision schema picks the record that applied by its interval, any other by its start."""
     from server.core.past_time import Instants
     from server.memory.api.models_records import MemoryRecordQueryInput, RecordPredicate
     from server.memory.app import past_time_records
@@ -3284,7 +3392,7 @@ async def _record_query_at(ch: RecordingCH, c: dict[str, Any]) -> None:
     query = MemoryRecordQueryInput(
         org=ORG,
         namespace=NS,
-        schema_name="decision",
+        schema_name=c["schema_name"],
         filters={"outcome": "x"},
         predicates=[
             RecordPredicate(field="cost", op="gt", number=1),
@@ -3297,6 +3405,9 @@ async def _record_query_at(ch: RecordingCH, c: dict[str, Any]) -> None:
     await past_time_records.query_at(query, Instants("record", record_ns))
     await past_time_records.query_at(query, Instants("world", record_ns, world=_DT))
 
+
+# The decision schema and one other: `query_at` picks each one's decider by its schema.
+_RECORD_SCHEMAS = ("decision", "vendor")
 
 # An unfinished user erasure the ledger read answers: the fence of `query_at` holds the user.
 _USER_ERASURE_ROWS = rows_by_substring(
@@ -4825,7 +4936,7 @@ def cases() -> list[Case]:
             "decision_sources",
             "server.memory.store.decision_sources",
             _decision_sources,
-            {},
+            {"rewrite": ("plain", "lineage", "placed")},
             rows=_DECISION_EDGE_ROWS,
         )
     )
@@ -4847,13 +4958,20 @@ def cases() -> list[Case]:
         )
     )
     out.append(Case("record_rewrites", "server.memory.store.record_rewrites", _record_rewrites, {}))
-    out.append(Case("record_query.at", "server.memory.store.record_query", _record_query_at, {}))
+    out.append(
+        Case(
+            "record_query.at",
+            "server.memory.store.record_query",
+            _record_query_at,
+            {"schema_name": _RECORD_SCHEMAS},
+        )
+    )
     out.append(
         Case(
             "record_query.at_fenced",
             "server.memory.store.record_query",
             _record_query_at,
-            {},
+            {"schema_name": _RECORD_SCHEMAS},
             rows=_USER_ERASURE_ROWS,
         )
     )
@@ -5246,6 +5364,13 @@ def cases() -> list[Case]:
             _MEMORY_INDEX_ROWS,
         ),
         Case("class_graph_reads", "server.core.vectors.index.class_index", _class_graph_reads, {}),
+        Case(
+            "memory_chunk_vector_index",
+            "server.memory.store.chunk_vector_index",
+            _memory_chunk_vector_index,
+            {},
+            _MEMORY_CHUNK_INDEX_ROWS,
+        ),
         Case(
             "vector_index_budget",
             "server.core.vectors.index.budget",

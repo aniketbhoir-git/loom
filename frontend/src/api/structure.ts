@@ -181,9 +181,10 @@ export interface RelationAttribute {
 }
 
 /** What a relation verb says about links. A memory verb's aliases count for declared
- *  cardinality, for a closure and for the ontology warnings. A closure also accepts the
- *  verb's inverse, which walks the verb's facts the other way; facts stated under the
- *  inverse are not walked. The other fields apply to links only. */
+ *  cardinality, for a closure and for the ontology notes, and a fact stated under one is
+ *  stored under the verb's own form. A closure also accepts the verb's inverse, which walks
+ *  the verb's facts the other way; facts stated under the inverse are not walked. The other
+ *  fields apply to links only. */
 export interface RelationFields {
   /** The relation's name read from the other end; "" for none. */
   inverse: string;
@@ -1157,11 +1158,14 @@ export async function planOntology(id: Scope, r: PlanRequest, opts: RequestOpts 
 }
 
 /** POST /v1/namespace.apply_ontology with the plan's `expect`, so it writes exactly what the
- *  plan previewed; a term changed since is a 422 `plan_refused` row `changed_since_preview`. */
+ *  plan previewed; a term changed since is a 422 `plan_refused` row `changed_since_preview`.
+ *  With no `expect` it writes what the server plans now. `keepalive`: sent as the page goes,
+ *  and allowed to finish after it. */
 export async function applyOntology(
   id: Scope,
   r: PlanRequest,
-  expect: OntologyPlan["expect"],
+  expect: OntologyPlan["expect"] | undefined,
+  opts: { keepalive?: boolean } = {},
 ): Promise<OntologyApplied> {
-  return post("/v1/namespace.apply_ontology", { ...planBody(id, r), expect });
+  return post("/v1/namespace.apply_ontology", { ...planBody(id, r), expect }, undefined, opts);
 }

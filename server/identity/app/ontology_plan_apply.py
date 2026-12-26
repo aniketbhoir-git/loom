@@ -121,7 +121,12 @@ _MS: Final = timedelta(milliseconds=1)
 
 _TEXT: Final = {
     "too_large": (
-        "Not applied: {what} is {size} MiB, past the 2 MiB a plan reads; split it by kind."
+        "Not applied: the file is {size}, past the {limit} a plan reads; split it into parts "
+        "of at most {limit} and apply each without prune, or each with its own base."
+    ),
+    "base_too_large": (
+        "Not applied: the base is {size}, past the {limit} a plan reads; send as base only the "
+        "earlier version's terms this file holds."
     ),
     "parse_busy": "another ontology file is being read; retry shortly",
     "keep_source": (
@@ -196,10 +201,11 @@ async def parse(
     past `PARSE_WAIT_S`."""
     size = len(text.encode())
     if size > ontology_doc.MAX_BYTES:
-        # rounded up, so a document just past the bound never reads as the bound
-        mib = f"{math.ceil(size * 10 / 2**20) / 10:.1f}"
+        # in MiB, the size rounded up, so a document just past the bound never reads as it
+        said = f"{math.ceil(size * 10 / 2**20) / 10:.1f} MiB"
+        limit = f"{ontology_doc.MAX_BYTES // 2**20} MiB"
         raise ValidationError(
-            _TEXT["too_large"].format(what="the base" if base else "the document", size=mib),
+            _TEXT["base_too_large" if base else "too_large"].format(size=said, limit=limit),
             reason="document_too_large",
             document="base" if base else "file",
             size=size,
@@ -940,7 +946,10 @@ async def _checked(
     over the rows read with every row checked before it; one a check refuses becomes a
     refused row. The facet fields a rule may project are read once for every row: here
     only for a rule Loom holds that the file does not state (`_read`)."""
-    working = PlanView([dict(r) for r in rows])
+    added = frozenset(
+        p.key[1] for p in planned if p.key[0] == "entity_type" and p.action == "add" and p.writes
+    )
+    working = PlanView([dict(r) for r in rows], types_added=added)
     label = _source_label(input)
     writes: list[_Write] = []
     refused: dict[Key, Refusal] = {}

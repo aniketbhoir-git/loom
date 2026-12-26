@@ -2204,8 +2204,11 @@ _LEASE_LOST = "knowledge_ingest: lost the lease of job {}"
 
 
 def _run_logged(w: World, caplog: pytest.LogCaptureFixture, job_id: str) -> list[tuple[str, str]]:
-    """Run the job to an answer of None: the (level, text) of each record its run logged."""
+    """Run the job to an answer of None: the (level, text) of each record its run logged.
+    A run before it logs too once the root logger is at INFO, where `server.main` sets it
+    when the session imports it while it collects the tests."""
     with caplog.at_level("INFO", logger=ingest_run.log.name):
+        caplog.clear()
         assert _run(w, job_id) is None
     return [(r.levelname, r.getMessage()) for r in caplog.records if r.name == ingest_run.log.name]
 

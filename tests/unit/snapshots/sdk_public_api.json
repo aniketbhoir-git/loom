@@ -3272,7 +3272,8 @@
         "file_catalog": [
           "namespace",
           "path_prefix",
-          "extension"
+          "extension",
+          "include_links"
         ],
         "file_selection": [
           "query",
@@ -3283,7 +3284,8 @@
           "stem",
           "path_prefix",
           "limit",
-          "include_declarations"
+          "include_declarations",
+          "include_links"
         ],
         "first_build": [
           "sha",

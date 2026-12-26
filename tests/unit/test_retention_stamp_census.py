@@ -60,6 +60,7 @@ COMPUTED_TARGETS = {
     ("server/core/instances.py", "<module>"): "Postgres cell heartbeats",
     ("server/core/leases.py", "<module>"): "the lease table",
     ("server/core/namespace_write_marks.py", "<module>"): "the write-mark keys",
+    ("server/core/schema/pg_migrate.py", "_begin"): "the Postgres migration ledger",
     ("server/core/schema/pg_migrate.py", "_record_online"): "the Postgres migration ledger",
     ("server/core/schema/pg_migrate.py", "_apply"): "the Postgres migration ledger",
     ("server/core/schema/table_rebuild.py", "copy_sql"): (

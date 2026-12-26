@@ -6,14 +6,15 @@ screen, and the row builder of `loom.content_screen_terms`, held to the table's 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import random
 import string
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from loom.cli_screen_terms import screen_term_id, screen_term_problem
@@ -356,6 +357,8 @@ async def test_a_text_past_the_limit_is_not_screened_in_part(
     # An answer's addresses count with its texts.
     out = await outbound_screen.screen("acme", ["x" * 600], ["y" * 600])
     assert (out.verdict, out.reason) == ("unavailable", "too_long")
+    # A limit set below what answers reach withholds them all, so Health names it.
+    assert outbound_screen.recent_unavailable() == "too_long"
 
 
 async def test_a_stalled_classifier_withholds_at_the_timeout(
@@ -393,6 +396,19 @@ async def test_a_matcher_that_outlasts_the_timeout_withholds_and_stops_in_its_th
 
 async def _ready(terms: Any) -> Any:
     return terms
+
+
+async def test_a_classifier_set_with_no_server_llm_withholds_and_calls_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stored(monkeypatch, ROWS)
+    classifier = _Classifier()
+    _classify(monkeypatch, classifier)
+    monkeypatch.setattr(settings, "llm_provider", "none")
+    out = await outbound_screen.screen("acme", ["Plain text."])
+    assert (out.verdict, out.reason, out.parts) == ("unavailable", "llm_disabled", ())
+    assert classifier.calls == 0
+    assert outbound_screen.recent_unavailable() == "llm_disabled"
 
 
 async def test_a_classifier_reply_that_is_no_clear_verdict_withholds(
@@ -442,13 +458,30 @@ async def test_the_classifier_can_block_and_never_passes_a_block(
 
 
 class _TracedClassifier(_Classifier):
-    """A classifier whose call opens its spans and records its text as a provider's does."""
+    """A classifier whose call opens its spans and records its text as a provider's does,
+    and keeps the prompt and the text it was sent."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.sent: dict[str, str] = {}
 
     async def complete(self, **kwargs: Any) -> _Reply:
+        self.sent = {"system": kwargs["system"], "user": kwargs["user"]}
         with genai.provider_call(provider="fake", model="judge-1") as call:
             reply = await call.send(super().complete(**kwargs))
             call.record_content(system=kwargs["system"], user=kwargs["user"], output=reply.text)
         return reply
+
+
+def _carried(spans: list[dict[str, Any]], texts: Iterable[str]) -> set[tuple[str, str]]:
+    """Each (attribute, text) where an attribute of `spans`, whatever its name, holds one of
+    `texts`, as written or JSON-quoted, as an attribute holding JSON writes it."""
+    found: set[tuple[str, str]] = set()
+    for attributes in spans:
+        for name, value in attributes.items():
+            said = "\n".join(map(str, value if isinstance(value, list | tuple) else [value]))
+            found |= {(name, t) for t in texts if t in said or json.dumps(t)[1:-1] in said}
+    return found
 
 
 async def test_the_classifier_call_records_no_text_on_its_span(
@@ -463,19 +496,28 @@ async def test_the_classifier_call_records_no_text_on_its_span(
     _stored(monkeypatch, ROWS)
     classifier = _TracedClassifier()
     _classify(monkeypatch, classifier)
-    out = await outbound_screen.screen("acme", ["Project Falcon ships to ada@example.com."])
+    screened = "Project Falcon ships to ada@example.com."
+    out = await outbound_screen.screen("acme", [screened])
     assert out.verdict == "redact" and classifier.calls == 1
+    prompt, sent = classifier.sent["system"], classifier.sent["user"]
     # The call's span and its one request's span, which holds the text when any does.
     spans = [dict(span.attributes or {}) for span in exporter.get_finished_spans()]
     assert len(spans) == 2
     assert {a["loom.llm.stage"] for a in spans} == {"outbound_screen_classify"}
     assert not any("langfuse.observation.input" in a for a in spans)
     assert not any("langfuse.observation.output" in a for a in spans)
-    # The capture level allows text: the same call outside the screen records it.
+    # No attribute of either span, whatever its name, holds the whole text screened, its
+    # term or its address, the text the classifier was sent, its prompt or its reply.
+    texts = (screened, "Project Falcon", "ada@example.com", sent, prompt, classifier.reply)
+    assert _carried(spans, texts) == set()
+    # The capture level allows text: the same call outside the screen records it, where
+    # the scan finds each text it was sent and its reply.
     exporter.clear()
-    await classifier.complete(system="s", user="u")
+    await classifier.complete(system=prompt, user=sent)
     spans = [dict(span.attributes or {}) for span in exporter.get_finished_spans()]
     assert any("langfuse.observation.input" in a for a in spans)
+    said = (prompt, sent, classifier.reply)
+    assert {t for _, t in _carried(spans, said)} == set(said)
 
 
 async def test_a_set_through_another_replica_applies_to_the_next_screen(
@@ -512,7 +554,7 @@ async def test_screens_of_a_changed_list_share_one_read(monkeypatch: pytest.Monk
 
     monkeypatch.setattr(store, "probe", probe)
     monkeypatch.setattr(store, "load", load)
-    held = await asyncio.gather(*(outbound_screen.held("acme") for _ in range(5)))
+    held = await asyncio.gather(*(outbound_screen.current_terms("acme") for _ in range(5)))
     assert loads == 1 and all(h is held[0] for h in held)
 
 
@@ -560,10 +602,10 @@ async def test_a_screen_that_finds_a_read_under_another_stamp_reads_again(
 
     monkeypatch.setattr(store, "probe", probe)
     monkeypatch.setattr(store, "load", load)
-    before = asyncio.create_task(outbound_screen.held("acme"))
+    before = asyncio.create_task(outbound_screen.current_terms("acme"))
     await started.wait()
     rows[0], stamp[0] = {**ROWS[0], "action": "block"}, 2
-    after = asyncio.create_task(outbound_screen.held("acme"))
+    after = asyncio.create_task(outbound_screen.current_terms("acme"))
     await asyncio.sleep(0)
     release.set()
     assert [t.action for t in (await before).terms] == ["redact"]
@@ -590,15 +632,15 @@ async def test_a_screen_that_finds_a_newer_read_takes_its_list(
 
     monkeypatch.setattr(store, "probe", probe)
     monkeypatch.setattr(store, "load", load)
-    newer = asyncio.create_task(outbound_screen.held("acme"))
+    newer = asyncio.create_task(outbound_screen.current_terms("acme"))
     await started.wait()
     stamp[0] = 1
-    older = asyncio.create_task(outbound_screen.held("acme"))
+    older = asyncio.create_task(outbound_screen.current_terms("acme"))
     await asyncio.sleep(0)
     release.set()
     assert await older is await newer
     stamp[0] = 2
-    await outbound_screen.held("acme")
+    await outbound_screen.current_terms("acme")
     assert loads == 1
 
 
@@ -617,7 +659,7 @@ async def test_the_kept_lists_are_bounded_by_their_terms(monkeypatch: pytest.Mon
     monkeypatch.setattr(store, "probe", probe)
     monkeypatch.setattr(store, "load", load)
     for org in sizes:
-        await outbound_screen.held(org)
+        await outbound_screen.current_terms(org)
     assert list(outbound_screen._terms) == ["small", "other"]
 
 
@@ -660,18 +702,33 @@ async def test_no_log_line_holds_the_screened_text(
     assert errors == ["JSONDecodeError", "RuntimeError"]
 
 
-def test_health_shows_a_screen_that_could_not_run() -> None:
-    found = [
+def _screen_problems(reason: str) -> list[Any]:
+    return [
         p
-        for p in collect_problems(settings, HealthState(outbound_screen_unavailable="timeout"))
+        for p in collect_problems(settings, HealthState(outbound_screen_unavailable=reason))
         if p.code == "outbound_screen_unavailable"
     ]
-    assert len(found) == 1 and "timeout" in found[0].message
-    assert not [
-        p
-        for p in collect_problems(settings, HealthState())
-        if p.code == "outbound_screen_unavailable"
-    ]
+
+
+# What each reason's next step names: what clears it.
+_FIX_NAMES = {
+    "load": "ClickHouse",
+    "over_limit": "outbound_screen_terms_max",
+    "timeout": "outbound_screen_timeout_ms",
+    "classifier": "outbound_screen_classifier_model",
+    "llm_disabled": "LOOM_LLM_PROVIDER=none",
+    "too_long": "outbound_screen_max_chars",
+}
+
+
+def test_health_shows_a_screen_that_could_not_run_with_what_clears_its_reason() -> None:
+    assert set(get_args(outbound_screen.Reason)) - {""} == set(_FIX_NAMES)
+    for reason, named in _FIX_NAMES.items():
+        (found,) = _screen_problems(reason)
+        assert reason in found.message and named in found.fix
+    (found,) = _screen_problems("llm_disabled")
+    assert "outbound_screen_classifier_model" in found.fix
+    assert not _screen_problems("")
 
 
 # ---- loom.content_screen_terms ----

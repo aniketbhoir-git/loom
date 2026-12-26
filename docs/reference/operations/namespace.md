@@ -49,7 +49,7 @@ Apply a loom-ontology/1 file as planned now, or as a plan's optional `expect` pr
 | `last_applied` | `AppliedFile \| None` | The version of this source Loom last applied, when source is sent; null when none is recorded, and on apply. |
 | `first_types` | `str \| None` | Set when the namespace has no accepted entity type and the plan accepts one. |
 | `types_accepted` | `int` | Accepted entity types before this plan; add each row's type_delta for the count after it. |
-| `offered_per_input` | `int` | The accepted entity types extraction offers per input, those the input names first. |
+| `offered_per_input` | `int` | How many accepted entity types extraction offers per input, those the input names first. |
 | `applied` | `AppliedCounts` | What the apply wrote: the term rows it stored and the refused terms it left out. |
 
 ## `namespace.audit`
@@ -701,7 +701,7 @@ Preview what applying a loom-ontology/1 file changes in this namespace; writes n
 | `last_applied` | `AppliedFile \| None` | The version of this source Loom last applied, when source is sent; null when none is recorded, and on apply. |
 | `first_types` | `str \| None` | Set when the namespace has no accepted entity type and the plan accepts one. |
 | `types_accepted` | `int` | Accepted entity types before this plan; add each row's type_delta for the count after it. |
-| `offered_per_input` | `int` | The accepted entity types extraction offers per input, those the input names first. |
+| `offered_per_input` | `int` | How many accepted entity types extraction offers per input, those the input names first. |
 
 ## `namespace.register`
 

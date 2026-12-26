@@ -10,7 +10,7 @@ import pytest
 
 from server.code.api.models_grep import CodeFilesInput
 from server.code.app import file_declarations as declarations
-from server.code.app import files
+from server.code.app import file_links, files
 from server.code.domain.units import estimate_json_tokens, reply_chars
 from server.code.store.index import CodeRepo
 from server.settings import settings
@@ -54,9 +54,9 @@ def listing(monkeypatch):
     return repo, across.after.return_value
 
 
-async def _call(**options: Any):
+async def _call(*, glob: str = "**", **options: Any):
     return await files.handle_code_files(
-        CodeFilesInput(org=SCOPE[0], namespace=SCOPE[1], glob="**", **options)
+        CodeFilesInput(org=SCOPE[0], namespace=SCOPE[1], glob=glob, **options)
     )
 
 
@@ -67,6 +67,7 @@ async def test_default_files_reads_no_declarations(listing):
     repo.state_generation.assert_not_awaited()
     repo.outline_rows_for_paths.assert_not_awaited()
     repo.file_rows_for_paths.assert_not_awaited()
+    repo.edges_for_symbols.assert_not_awaited()
 
 
 async def test_complete_listing_prices_the_returned_rows_and_keeps_earlier_file_revisions(listing):
@@ -291,14 +292,19 @@ def _many_files(repo):
 
 
 @pytest.mark.parametrize("mcp", [False, True])
-async def test_resumed_files_stay_plain_when_the_budget_increases(listing, mcp):
+async def test_resumed_files_stay_plain_when_the_budget_increases(connected, mcp):
     from server.core.read_envelope import bind_budget
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport.lean_results import sent_form
     from server.transport.reply_budget import HTTP_MEASURE, Measure, fit_answer, reply_budget
 
-    repo, _ = listing
-    rows = _many_files(repo)
+    repo, _ = connected
+    rows, _ = repo.list_files.return_value
+    for i in range(8):
+        path = f"src/{i}.py"
+        rows.append({**F, "path": path})
+        repo.file_rows_for_paths.return_value[path] = {**F, "path": path, "index_error": ""}
+    repo.list_files.return_value = rows, len(rows)
     op = OPERATIONS_BY_NAME["code.files"]
 
     async def page(args, chars):
@@ -318,16 +324,21 @@ async def test_resumed_files_stay_plain_when_the_budget_increases(listing, mcp):
             )
             return fitted.payload
 
-    first = await page(
-        dict(org=SCOPE[0], namespace=SCOPE[1], glob="**", include_declarations=True), 1100
+    args = dict(
+        org=SCOPE[0], namespace=SCOPE[1], glob="**", include_declarations=True, include_links=True
     )
+    whole = await page(args, None)
+    assert whole["files"][0]["links"] == [[0, 1, 0, "calls"]]
+    first = await page(args, 1100)
     assert first["files"] and not any("declarations" in f for f in first["files"])
     repo.state_generation.reset_mock()
+    repo.edges_for_symbols.reset_mock()
     rest = await page(first["cut"]["next"]["arguments"], None)
     assert not any("declarations" in f for f in rest["files"])
     assert not rest.get("set_changed")
     assert first["files"] + rest["files"] == rows
     repo.state_generation.assert_not_awaited()
+    repo.edges_for_symbols.assert_not_awaited()
 
 
 @pytest.mark.parametrize("unknown", ["include_per_itm", "x" * 400], ids=["typo", "long"])
@@ -415,3 +426,342 @@ async def test_a_failed_reference_lookup_keeps_verified_declarations(listing):
         assert any("reference_siblings_unread" in note for note in degradations.current())
     assert out.files[0]["declarations"] == []
     assert out.files[1]["declarations"] == [SYMBOL]
+
+
+@pytest.fixture
+def connected(listing):
+    repo, _ = listing
+    rows, _ = repo.outline_rows_for_paths.return_value
+    rows[MODULE][0]["symbol_id"] = "run"
+    rows[ROOT] = [
+        {
+            **SYMBOL,
+            "path": ROOT,
+            "name": "start",
+            "qualified_name": "entry::start",
+            "symbol_id": "start",
+            "indexed_commit": HEAD,
+        }
+    ]
+    repo.list_files.return_value[0][0]["indexed_commit"] = HEAD
+    repo.file_rows_for_paths.return_value[ROOT]["indexed_commit"] = HEAD
+    edge = {
+        "tier": "treesitter",
+        "edge_kind": "calls",
+        "path": ROOT,
+        "line": 2,
+        "from_symbol_id": "start",
+        "from_qualified_name": "entry::start",
+        "to_symbol_id": "run",
+        "to_qualified_name": "pkg.run::run",
+        "indexed_commit": HEAD.encode(),
+        "confidence": 0.8999999761581421,  # the parser's 0.9 as a Float32
+    }
+    repo.edges_for_symbols.return_value = [edge]
+    repo.chunk_tag_owners = AsyncMock(
+        return_value=[
+            {"symbol_id": "run", "path": MODULE, "indexed_commit": REV},
+            {"symbol_id": "start", "path": ROOT, "indexed_commit": HEAD.encode()},
+        ]
+    )
+    return repo, edge
+
+
+async def test_file_links_use_only_positions_in_the_returned_declarations(connected):
+    repo, edge = connected
+    repo.edges_for_symbols.return_value.extend(
+        [
+            {**edge, "line": 3},
+            {**edge, "to_symbol_id": "external", "to_qualified_name": "private::run"},
+        ]
+    )
+    out = await _call(include_declarations=True, include_links=True)
+    assert [r["links"] for r in out.files] == [[[0, 1, 0, "calls"]], []]
+    assert "private" not in out.model_dump_json() and "symbol_id" not in out.model_dump_json()
+    call = repo.edges_for_symbols.await_args
+    assert call.args == (*SCOPE, ["start", "run"])
+    assert call.kwargs["with_revision"] and call.kwargs["direction"] == "callees"
+    assert call.kwargs["min_confidence"] == 0.9
+    assert call.kwargs["edge_kinds"] == ["calls", "inherits"]
+    assert files.schedule_code_trace.call_args.kwargs["tokens_returned"] == estimate_json_tokens(
+        out.files
+    )
+
+
+async def test_file_links_follow_file_order_and_collapsed_declarations(connected):
+    repo, edge = connected
+    rows, _ = repo.outline_rows_for_paths.return_value
+    repo.list_files.return_value[0].reverse()
+    for path in (ROOT, MODULE):
+        first = rows[path][0]
+        first["kind"] = "class"
+        rows[path].insert(0, {**first, "tier": "scip", "end_line": 1})
+        rows[path].insert(
+            0, {**first, "qualified_name": f"{path}::other", "symbol_id": path, "name": "other"}
+        )
+    edge.update(edge_kind="inherits", line=1)
+    out = await _call(include_declarations=True, include_links=True)
+    assert [r["links"] for r in out.files] == [[], [[1, 0, 1, "inherits"]]]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"tier": "scip"},
+        {"edge_kind": "writes"},
+        {"resolved": False},
+        {"to_symbol_id": "somewhere_else"},
+        {"confidence": 0.6},
+    ],
+)
+async def test_file_links_exclude_unrelated_or_weak_edges(connected, change):
+    _, edge = connected
+    edge.update(change)
+    out = await _call(include_declarations=True, include_links=True)
+    assert [r["links"] for r in out.files] == [[], []]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"indexed_commit": REV},
+        {"path": MODULE},
+        {"line": 5},
+        {"from_qualified_name": "different::start"},
+        {"to_qualified_name": "different::run"},
+    ],
+)
+async def test_one_inconsistent_site_withholds_all_links_and_keeps_declarations(connected, change):
+    repo, edge = connected
+    repo.edges_for_symbols.return_value.append({**edge, **change})
+    out = await _call(include_declarations=True, include_links=True)
+    assert all("links" not in r and r["declarations"] for r in out.files)
+
+
+@pytest.mark.parametrize("glob", ["**", "**/*.py"])
+@pytest.mark.parametrize("position", [0, 1])
+async def test_a_link_needs_independent_owner_evidence_at_both_ends(connected, glob, position):
+    repo, _ = connected
+    same = repo.chunk_tag_owners.return_value[position]
+    out = await _call(include_declarations=True, include_links=True, glob=glob)
+    assert out.files[0]["links"] == [[0, 1, 0, "calls"]]
+    args = repo.chunk_tag_owners.await_args.args
+    assert args[:3] == (*SCOPE, ["run", "start"])
+    # The symbol-table key can collapse two platform files into one owner.
+    repo.chunk_tag_owners.return_value.append({**same, "path": "outside/run.h"})
+    out = await _call(include_declarations=True, include_links=True, glob=glob)
+    assert all("links" not in r and r["declarations"] for r in out.files)
+    assert "outside" not in out.model_dump_json()
+
+
+@pytest.mark.parametrize("change", [None, {"indexed_commit": "e" * 40}, {"path": "other.py"}])
+async def test_missing_or_stale_chunk_evidence_withholds_links(connected, change):
+    repo, _ = connected
+    witnesses = repo.chunk_tag_owners.return_value
+    if change:
+        witnesses[1].update(change)
+    else:
+        witnesses.pop()
+    out = await _call(include_declarations=True, include_links=True)
+    assert all("links" not in r and r["declarations"] for r in out.files)
+
+
+async def test_inheritance_cannot_point_to_a_function(connected):
+    repo, edge = connected
+    rows, _ = repo.outline_rows_for_paths.return_value
+    rows[ROOT][0]["kind"] = "class"
+    edge["edge_kind"] = "inherits"
+    out = await _call(include_declarations=True, include_links=True)
+    assert all(not row.get("links") for row in out.files)
+
+
+async def test_a_failed_edge_read_keeps_verified_declarations(connected):
+    repo, _ = connected
+    repo.edges_for_symbols.side_effect = TimeoutError
+    out = await _call(include_declarations=True, include_links=True)
+    assert all("links" not in r and r["declarations"] for r in out.files)
+
+
+async def test_a_file_reply_too_small_for_links_still_fits_its_declarations(connected):
+    from server.core.read_envelope import ReplyBudget, bind_budget
+
+    full = await _call(include_declarations=True, include_links=True)
+    payload = full.model_dump(mode="json")
+    for row in payload["files"]:
+        del row["links"]
+    with bind_budget(ReplyBudget(chars=reply_chars(payload))):
+        out = await _call(include_declarations=True, include_links=True)
+    assert out.files == payload["files"]
+
+
+async def test_a_later_batch_that_exceeds_the_shared_site_limit_drops_all_links(
+    connected, monkeypatch
+):
+    repo, edge = connected
+    monkeypatch.setattr(file_links, "EDGE_READ_IDS_MAX", 1)
+    monkeypatch.setattr(file_links, "_MAX_SITES", 1)
+    repo.edges_for_symbols.side_effect = [[edge], [edge]]
+    out = await _call(include_declarations=True, include_links=True)
+    assert all("links" not in r and r["declarations"] for r in out.files)
+    batches = repo.edges_for_symbols.await_args_list
+    assert [c.args[2] for c in batches] == [["start"], ["run"]]
+    assert [c.kwargs["limit"] for c in batches] == [2, 1]
+
+
+async def test_too_many_declarations_skip_the_graph_read(connected, monkeypatch):
+    repo, _ = connected
+    monkeypatch.setattr(file_links, "_MAX_SYMBOLS", 1)
+    out = await _call(include_declarations=True, include_links=True)
+    assert all("links" not in r and r["declarations"] for r in out.files)
+    repo.edges_for_symbols.assert_not_awaited()
+
+
+@pytest.mark.parametrize("repair", [False, True])
+async def test_graph_reads_end_before_the_publication_check(connected, repair):
+    repo, edge = connected
+
+    async def moved(*args, **kwargs):
+        if repair:
+            repo.get_states.return_value["dependents_pending"] = "1"
+        else:
+            repo.state_generation.return_value += 1
+        return [edge]
+
+    repo.edges_for_symbols.side_effect = moved
+    out = await _call(include_declarations=True, include_links=True)
+    assert out.files == repo.list_files.return_value[0]
+
+
+async def test_a_refused_edge_read_is_not_a_missing_graph(connected):
+    repo, _ = connected
+    repo.edges_for_symbols.side_effect = PermissionError
+    with pytest.raises(PermissionError):
+        await _call(include_declarations=True, include_links=True)
+
+
+async def test_a_compiler_row_cannot_hide_a_second_owner_of_a_parser_id(connected):
+    repo, _ = connected
+    rows, _ = repo.outline_rows_for_paths.return_value
+    duplicate = {**rows[MODULE][0], "path": ROOT, "indexed_commit": HEAD}
+    rows[ROOT].extend([duplicate, {**duplicate, "tier": "scip"}])
+    out = await _call(include_declarations=True, include_links=True)
+    assert out.files[0]["declarations"][1]["tier"] == "scip"
+    assert all("links" not in r for r in out.files)
+    repo.edges_for_symbols.assert_not_awaited()
+
+
+async def test_an_incomplete_edge_read_cannot_supply_links_or_spoil_the_listing(connected):
+    from server.core import ch
+    from server.observability import degradations
+
+    repo, edge = connected
+    observed = {}
+
+    async def incomplete(*args, **kwargs):
+        observed.update(ch.statement_settings("SELECT 1"))
+        degradations.partial("code_index", "incomplete")
+        return [edge]
+
+    repo.edges_for_symbols.side_effect = incomplete
+    with degradations.scoped():
+        out = await _call(include_declarations=True, include_links=True)
+        assert degradations.keepable()
+    assert all("links" not in r and r["declarations"] for r in out.files)
+    assert observed["max_execution_time"] == 0.1
+    assert observed["max_result_rows"] == 4097
+    assert observed["max_result_bytes"] == 2 << 20
+    assert observed["max_memory_usage"] == 64 << 20
+    assert observed["select_sequential_consistency"] == 1
+    assert observed["readonly"] == 2
+
+
+async def test_a_class_initializer_call_cannot_discard_a_function_link(connected):
+    repo, edge = connected
+    rows, _ = repo.outline_rows_for_paths.return_value
+    classifier = {
+        **rows[ROOT][0],
+        "kind": "class",
+        "name": "Factory",
+        "qualified_name": "entry::Factory",
+        "symbol_id": "factory",
+    }
+    rows[ROOT].append(classifier)
+    repo.edges_for_symbols.return_value.append(
+        {**edge, "from_symbol_id": "factory", "from_qualified_name": "entry::Factory"}
+    )
+    out = await _call(include_declarations=True, include_links=True)
+    assert [r["links"] for r in out.files] == [[[0, 1, 0, "calls"]], []]
+
+
+async def test_test_declarations_are_visible_but_do_not_spend_the_link_budget(
+    connected, monkeypatch
+):
+    repo, _ = connected
+    rows, _ = repo.outline_rows_for_paths.return_value
+    path = "tests/test_factory.py"
+    spec = {**F, "path": path, "indexed_commit": HEAD}
+    repo.list_files.return_value = ([*repo.list_files.return_value[0], spec], 3)
+    repo.file_rows_for_paths.return_value[path] = {**spec, "index_error": ""}
+    rows[path] = [
+        {**rows[ROOT][0], "path": path, "qualified_name": "tests::start", "symbol_id": "case"}
+    ]
+    monkeypatch.setattr(file_links, "_MAX_SYMBOLS", 2)
+    out = await _call(include_declarations=True, include_links=True)
+    assert out.files[2]["declarations"][0]["qualified_name"] == "tests::start"
+    assert [r["links"] for r in out.files] == [[[0, 1, 0, "calls"]], [], []]
+    assert repo.edges_for_symbols.await_args.args[2] == ["start", "run"]
+
+
+@pytest.mark.parametrize("line", [1, 9, None])
+async def test_a_disputed_or_untagged_owner_is_excluded_in_both_directions(connected, line):
+    repo, edge = connected
+    rows, _ = repo.outline_rows_for_paths.return_value
+    rows[ROOT][0]["start_line"] = 2
+    unrelated = {
+        **rows[ROOT][0],
+        "name": "inspect_job",
+        "start_line": 5,
+        "end_line": 7,
+        "qualified_name": "entry::inspect_job",
+        "symbol_id": "inspect_job",
+    }
+    rows[ROOT].append(unrelated)
+    repo.chunk_tag_owners.return_value[1]["symbol_id"] = "inspect_job"
+    repo.edges_for_symbols.return_value.extend(
+        [
+            {
+                **edge,
+                "line": 6,
+                "from_symbol_id": "inspect_job",
+                "from_qualified_name": "entry::inspect_job",
+            },
+            {
+                **edge,
+                "path": MODULE,
+                "indexed_commit": REV.encode(),
+                "from_symbol_id": "run",
+                "from_qualified_name": edge["to_qualified_name"],
+                "to_symbol_id": "start",
+                "to_qualified_name": edge["from_qualified_name"],
+            },
+            {**edge, "line": line or 3},
+        ]
+    )
+    out = await _call(include_declarations=True, include_links=True)
+    assert [r["links"] for r in out.files] == [[[1, 1, 0, "calls"]], []]
+    assert out.files[0]["declarations"][0]["name"] == "start"
+
+
+async def test_declarations_alone_skip_the_graph_read(connected):
+    repo, _ = connected
+    out = await _call(include_declarations=True)
+    assert all("links" not in f and "declarations" in f for f in out.files)
+    repo.edges_for_symbols.assert_not_awaited()
+
+
+async def test_links_without_declarations_cannot_expand_a_plain_listing(connected):
+    repo, _ = connected
+    out = await _call(include_links=True)
+    assert all("links" not in f and "declarations" not in f for f in out.files)
+    repo.edges_for_symbols.assert_not_awaited()
+    repo.outline_rows_for_paths.assert_not_awaited()

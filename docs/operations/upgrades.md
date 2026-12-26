@@ -22,9 +22,12 @@ This release upgrades from 1.4: every 1.4 build ends at ClickHouse migration 119
 Postgres migration 014. `loom migrate` and the boot refuse stores whose migration ledger
 stops short of those, with `this deployment is older than Loom 1.4, the release this
 version upgrades from`: upgrade to the newest 1.4 release first and let it migrate, then
-to this one. A new deployment, with no ledger yet, is not an upgrade, nor is one that
-another process is migrating: a run that applies judges a refusal again on the ledger it
-reads under the migration lock. From 1.4, a deployment that holds a code index runs the
+to this one. A new deployment is not an upgrade, whether it has no ledger yet, its first
+run stopped short of the last migration it aimed at (a failed file or a killed boot, which
+the next boot resumes), or another process is migrating it: a run that applies judges a
+refusal again on the ledger it reads under the migration lock. A later run refuses a store
+whose first run, `loom migrate --target` below 119, reached that target, as it refuses a
+restored backup that old. From 1.4, a deployment that holds a code index runs the
 table rebuild of migration 165, `loom.code_chunks`, in step 2 of the
 [upgrade procedure](#upgrade-procedure) before the new build boots: the boot refuses the
 file while the old table holds rows. The deployment-moves
@@ -3568,7 +3571,10 @@ the setting, and need the `knowledge_vector_index` and `memory_vector_index` wor
 running. Before rolling back below migration 444, also wait until
 `SELECT count() FROM loom.chunk_vectors_staging` and
 `SELECT count() FROM loom.memory_vectors_staging` answer 0: the build before does not
-know the staging tables, and its erasure does not reach them (rule 886). The chosen
+know the staging tables, and its erasure does not reach them (rule 886). Before rolling
+back below migration 458, also wait until `SELECT count() FROM loom.memory_chunk_vectors`
+and `SELECT count() FROM loom.memory_chunk_vectors_staging` answer 0: the build before
+does not know them, and its erasure does not reach them (rule 922). The chosen
 methods stay stored, and each index is built again once the newer build serves alone
 and the budget is unset ([rolling upgrades](../architecture/rolling-upgrades.md),
 rules 141 and 173). A rollback to a build that has the indexes but not the memory budget

@@ -1331,6 +1331,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A live leg whose reach cannot be read is listed `unavailable: reach_unverified`
         # in coverage, and the other legs answer.
         ("server/live/app/reach.py", "_read", never),
+        # A cited statement's proven-query record, kept after the answer: an unread writer
+        # check keeps none, and the answer is served whole either way.
+        ("server/live/app/proven.py", "_record", never),
         # Namespaces Loom adds to the answer on its own.
         ("server/code/app/answers_cache.py", "reuse_allowed", never),
         # (the trunk a cached answer came from, which files its read receipts when the caller

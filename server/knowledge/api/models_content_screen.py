@@ -114,7 +114,8 @@ class ContentScreenTermsListInput(BaseModel):
     action, the count and the list's revision."""
 
     org: str
-    after: str = Field(
+    # A term's id, an unkeyed hash of the term, so the ledger keeps nothing of it.
+    after: Annotated[str, LEDGER_HIDDEN] = Field(
         default="", max_length=24, description="The `next_after` of the previous page."
     )
     limit: int = Field(default=1000, ge=1, le=100_000, description="The most terms one page holds.")

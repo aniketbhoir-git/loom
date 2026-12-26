@@ -15,10 +15,10 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Final
 
-from server.core import leases
+from server.core import leases, request_work
 from server.core.errors import OverloadedError
 from server.observability import metrics
 
@@ -54,14 +54,21 @@ async def scope_lease(org: str, namespace: str, *, apply: bool = False) -> Async
     unanswered when the block ends: the row may have landed, so read the term before
     sending the save again. `settle_writes`: an insert the server has not answered keeps
     the claim until it can no longer land, so the next holder's read never misses a row an
-    earlier holder sent. The wait is recorded either way (`loom.ontology.lease_wait`)."""
+    earlier holder sent. The wait is recorded either way (`loom.ontology.lease_wait`). The
+    take, its wait included, is a gate's wait (`request_work.gate_wait`): it depends on the
+    other saves of the namespace, not on the op, so the op's budget does not price it; the
+    block and the release are the op's."""
     started = time.monotonic()
-    async with leases.holding(
-        lease_name(org, namespace),
-        ttl_s=APPLY_TTL_S if apply else REGISTER_TTL_S,
-        wait_s=APPLY_WAIT_S if apply else REGISTER_WAIT_S,
-        settle_writes=True,
-    ) as held:
+    async with AsyncExitStack() as stack:
+        with request_work.gate_wait():
+            held = await stack.enter_async_context(
+                leases.holding(
+                    lease_name(org, namespace),
+                    ttl_s=APPLY_TTL_S if apply else REGISTER_TTL_S,
+                    wait_s=APPLY_WAIT_S if apply else REGISTER_WAIT_S,
+                    settle_writes=True,
+                )
+            )
         metrics.record_ontology_lease_wait(time.monotonic() - started, held=held)
         if not held:
             raise OverloadedError(

@@ -405,11 +405,13 @@ class Refused(NamedTuple):
 
 def register_status(stored: str | None, sent: ServedStatus | None) -> str | Refused:
     """The status a register of a seed relation's name stores, from the stored row's
-    status (None for no row) and the status sent (None when left out). A register never
-    changes whether the relation applies or whether memory facts use it: a new row follows
-    the seed's default, a stored one keeps its status, and a status sent that differs from
-    the one the list serves asks for a hide or a show (`inherited_term`). A pending copy
-    the register accepts follows."""
+    status (None for no row) and the status sent (None when left out). A stored row keeps
+    its status, and a status sent that differs from the one the list serves asks for a hide
+    or a show (`inherited_term`). The one status a register changes is a pending copy's,
+    which it accepts: the row then follows the seed and applies. A new row follows the
+    seed's default, or, sent `pending`, is a pending copy: while it is stored the seed
+    relation does not apply in the namespace, so a link under one of its names is refused,
+    until a register accepts the copy or a follow drops it."""
     if stored is None:
         if sent in (None, "accepted"):
             return "follows"

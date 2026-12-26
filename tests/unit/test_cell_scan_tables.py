@@ -190,6 +190,8 @@ _DATA_TABLES = frozenset(
         "loom.memory_categories",
         "loom.memory_change_requests",
         "loom.memory_chunk_sources",
+        "loom.memory_chunk_vectors",
+        "loom.memory_chunk_vectors_staging",
         "loom.memory_chunks",
         "loom.memory_code_link_queue",
         "loom.memory_code_links",

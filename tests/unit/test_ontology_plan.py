@@ -124,6 +124,53 @@ def test_prune_of_a_seed_copy_follows_the_seed_again():
     assert "inverse" not in got[0].result.fields
 
 
+def _seed(layer: Any, memory_facts: bool | None = None, **fields: Any) -> TermEntry:
+    """The seed relation `blocks` as a namespace's row holds it."""
+    return TermEntry("relation_verb", "blocks", layer, "seed", "accepted", memory_facts, fields)
+
+
+def _pruned(base: TermEntry | None, loom: TermEntry) -> TermEntry:
+    """Loom's row after an apply of a file that dropped it, with `prune`."""
+    [row] = op.plan(keyed(base) if base else None, keyed(loom), {}, op.Options(prune=True))
+    return row.result if row.writes and row.result is not None else loom
+
+
+def test_a_prune_with_base_steps_only_a_row_loom_holds_at_the_base_s_layer():
+    """Fails when a prune steps a seed row Loom holds at another layer than the base's, or
+    a prune sent again does not end where one apply ended: a copy Loom hid since the base
+    (its relation fields kept), or a follow Loom copied since, would show and then drop
+    the inverse, or follow and then drop the usage notes."""
+    copied = _seed("copy_of", inverse="held_up_by")
+    followed = _seed("follow", usage_notes="Only for work items.")
+    for base, loom in (
+        (copied, _seed("hide", inverse="held_up_by")),
+        (followed, _seed("copy_of", inverse="held_up_by", usage_notes="Only for work items.")),
+    ):
+        once = _pruned(base, loom)
+        assert (once, _pruned(base, once)) == (loom, loom)
+    # at the base's layer the prune steps once, and a prune sent again writes nothing
+    once = _pruned(copied, copied)
+    assert (once.layer, once.fields) == ("follow", {})
+    assert _pruned(copied, once) == once
+
+
+def test_a_prune_with_base_leaves_a_follow_loom_moved_to_with_its_memory_facts():
+    """Fails when a prune of a copy the base lists with memory facts on drops the memory
+    facts of the follow Loom moved it to since: the row is Loom's."""
+    base = _seed("copy_of", memory_facts=True, inverse="held_up_by")
+    loom = _seed("follow", memory_facts=True)
+    [row] = op.plan(keyed(base), keyed(loom), {}, op.Options(prune=True))
+    assert (row.action, row.writes) == ("untouched", False)
+
+
+def test_a_prune_with_no_base_still_steps_a_row_sent_again():
+    """With no base nothing tells a prune sent again from a first one: a copy follows, then
+    drops its own fields."""
+    once = _pruned(None, _seed("copy_of", inverse="held_up_by", usage_notes="u"))
+    assert (once.layer, once.fields) == ("follow", {"usage_notes": "u"})
+    assert _pruned(None, once).fields == {}
+
+
 def test_three_way_takes_the_side_that_changed_a_field():
     base = [term("a", description="d0", usage_notes="u0")]
     loom = [term("a", description="d0", usage_notes="u-loom")]
@@ -271,6 +318,51 @@ def test_write_order_frees_a_name_a_retire_with_other_changes_lets_go_of():
 def test_write_order_puts_a_parent_type_before_its_new_subtype():
     file = [term("a_child", parent_type="z_parent"), term("z_parent")]
     assert _order([], file) == ["add:z_parent", "add:a_child"]
+
+
+def test_write_order_puts_no_parent_type_before_a_retired_subtype():
+    # A retire's check takes a parent type the plan adds as held, so a retired add sorts
+    # by its name alone.
+    file = [term("a_child", parent_type="z_parent", status="retired"), term("z_parent")]
+    assert _order([], file) == ["add:a_child", "add:z_parent"]
+
+
+def test_write_order_retires_a_type_before_the_parent_type_it_names_takes_its_names():
+    # `svc` is retired under `service`, which takes `svc` as an alias: the retire frees it
+    # before the add.
+    file = [term("svc", parent_type="service", status="retired"), term("service", aliases=["svc"])]
+    assert _order([term("svc")], file) == ["change:svc", "add:service"]
+    # Every retire goes before every add, whatever the names: `old` sorts before `svc` and
+    # names `service`, which takes `svc`.
+    loom = [term("old"), term("svc")]
+    file = [
+        term("old", parent_type="service", status="retired"),
+        term("svc", parent_type="legacy", status="retired"),
+        term("legacy"),
+        term("service", aliases=["svc"]),
+    ]
+    assert _order(loom, file) == ["change:old", "change:svc", "add:legacy", "add:service"]
+
+
+def test_write_order_puts_a_retired_add_with_the_adds():
+    # An add frees no name, retired or not.
+    loom = [term("b", description="old")]
+    file = [term("a_old", status="retired"), term("b", description="new")]
+    assert _order(loom, file) == ["change:b", "add:a_old"]
+
+
+def test_write_order_hides_a_seed_relation_the_namespace_stores_no_row_of_first():
+    # The plan reads stored rows alone, so the hide is an add, yet the unstored seed
+    # relation holds `references` and `related_to` until it, and the terms that take them
+    # sort before it: attributes and entity types sort before relation verbs.
+    hide = TermEntry("relation_verb", "references", "hide", "seed", "accepted", None, {})
+    file = [hide, term("references", kind="attribute"), term("link", aliases=["related_to"])]
+    planned = op.plan(None, {}, keyed(*file), op.Options())
+    assert [(p.action, *p.key) for p in op.write_order(planned)] == [
+        ("add", "relation_verb", "references"),
+        ("add", "attribute", "references"),
+        ("add", "entity_type", "link"),
+    ]
 
 
 def test_write_order_retires_subtypes_before_their_parent():

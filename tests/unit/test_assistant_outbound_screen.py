@@ -1,32 +1,40 @@
 """An answer bound for an audience wider than its asker passes the outbound screen before
-its first byte leaves (`runtime._screened`): its text frames are held, a term set to block
-withholds the whole answer (`withheld.screen`, outcome `no_answer`, `screen_withheld`)
-while its ledger row keeps what it searched, one set to redact masks it in every frame
-sent, what a destination shows of a citation, the searches the answer lists and the names
-its coverage shows are screened with it, a citation whose address holds a term or an
-email address is left out with its marker while a long id in its link is no phone number,
-a coverage link or ref is read as an address and masked in place, a card number in a
-citation's locator is masked while a long offset is kept, a chart whose title, columns or
-values hold a term, or whose numbers hold a card number, is left out whole and listed as
-screened while the titles of the charts the answer left out are masked, a chart of long
-counts is no phone number, a masked snippet is cut to its wire bound, and a screen that
-cannot run withholds. The same answer to its asker alone streams unscreened."""
+its first byte leaves (`answer_screen.screened`): its text frames are held, a term set to
+block withholds the whole answer (`withheld.screen`, outcome `no_answer`,
+`screen_withheld`) while its ledger row keeps what it searched, one set to redact masks it
+in every frame sent, what a destination shows of a citation (every field of text but its
+addresses and fixed words, a decision's line and people included), the searches the
+answer lists and the names its coverage shows are screened with it, a citation whose
+address holds a term or an email address is left out with its marker and no longer backs
+the answer's support, while its ledger row's quality trail grades what the model wrote,
+and a long id in its link is no phone number, a coverage link or ref is read as an
+address and masked in place, a card number in a citation's locator is masked while a long
+offset is kept, a chart whose title, columns or values hold a term, or whose numbers hold
+a card number, is left out whole and listed as screened while the titles of the charts
+the answer left out are masked, a chart of long counts is no phone number, a masked
+snippet is cut to its wire bound, and a screen that cannot run withholds. The same answer
+to its asker alone streams unscreened."""
 
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
-from typing import Any
+from collections.abc import Iterator, Mapping, Sequence
+from typing import Any, Literal, get_args, get_origin
 
 import pytest
+from pydantic import BaseModel
 
-from server.assistant.app import ledger_facts, runtime
+from server.assistant.api.models import AssistantCitation
+from server.assistant.app import answer_screen, ledger_facts, runtime
 from server.assistant.app.charts import CHART_TOOL
 from server.assistant.domain.answer_set import AnswerSet
 from server.assistant.domain.citation_fields import SNIPPET_CHARS
 from server.auth import reach
+from server.core import request_work
 from server.knowledge.app import outbound_screen
 from server.knowledge.domain.screen import build_terms, term_id
+from server.observability import metrics
+from server.observability.event_args import request_work_columns
 from tests.unit._assistant_script import (
     NAMESPACE,
     ORG,
@@ -36,7 +44,7 @@ from tests.unit._assistant_script import (
     run_answer,
 )
 from tests.unit.test_assistant_chart_loop import _live_call
-from tests.unit.test_assistant_citation_fields import CITED, HIT
+from tests.unit.test_assistant_citation_fields import CITED, DECISION_KEY, GOT, HIT
 from tests.unit.test_assistant_live_tools import LIVE, OFFERED, STATUS
 from tests.unit.test_assistant_sink import ANSWER, GROUP, QUESTION, SEARCH, _search
 
@@ -46,11 +54,11 @@ TERM = "Fridays"
 def _terms(monkeypatch: pytest.MonkeyPatch, action: str = "block", term: str = TERM) -> None:
     rows = [{"term_id": term_id(term), "term": term, "action": action}]
 
-    async def held(org: str) -> Any:
+    async def current_terms(org: str) -> Any:
         assert org == ORG
         return build_terms(rows)
 
-    monkeypatch.setattr(outbound_screen, "held", held)
+    monkeypatch.setattr(outbound_screen, "current_terms", current_terms)
 
 
 def _answer(
@@ -183,6 +191,111 @@ def test_a_masked_snippet_is_cut_to_its_wire_bound(monkeypatch: pytest.MonkeyPat
     assert all(len(c["snippet"]) <= SNIPPET_CHARS for c in _citations(events))
 
 
+def _model_in(annotation: Any) -> type[BaseModel] | None:
+    """The model `annotation` holds: itself, a list's item or an optional's value."""
+    for t in (annotation, *get_args(annotation)):
+        if isinstance(t, type) and issubclass(t, BaseModel):
+            return t
+    return None
+
+
+def _leaves(model: type[BaseModel], path: str = "") -> Iterator[tuple[str, Any]]:
+    """Each field of `model` that nests no model, by its dotted path, with its type."""
+    for name, info in model.model_fields.items():
+        if (inner := _model_in(info.annotation)) is not None:
+            yield from _leaves(inner, f"{path}{name}.")
+        else:
+            yield f"{path}{name}", info.annotation
+
+
+# The types of a field a source or a person can write text into.
+_TEXT_TYPES = (str, list[str], dict[str, Any] | None)
+
+
+def _filled(model: type[BaseModel], path: str = "") -> Any:
+    """`model` with each field of text holding its own dotted path, through the models it
+    nests, a fixed word its first value and every other field its default."""
+    values: dict[str, Any] = {}
+    for name, info in model.model_fields.items():
+        at, kind = f"{path}{name}", info.annotation
+        if (inner := _model_in(kind)) is not None:
+            one = _filled(inner, at + ".")
+            values[name] = [one] if get_origin(kind) is list else one
+        elif kind is str:
+            values[name] = at
+        elif kind == list[str]:
+            values[name] = [at]
+        elif kind == dict[str, Any] | None:
+            values[name] = {"at": at}
+        elif get_origin(kind) is Literal:
+            values[name] = get_args(kind)[0]
+    return model.model_construct(**values)
+
+
+def _excluded(path: str, spec: Any) -> bool:
+    """Whether a dump `exclude`s the field at `path` by `spec`."""
+    head, _, rest = path.partition(".")
+    if isinstance(spec, set):
+        return head in spec
+    inner = spec.get(head)
+    if isinstance(inner, dict):
+        inner = inner.get("__all__", inner)
+    return inner is True or (bool(rest) and inner is not None and _excluded(rest, inner))
+
+
+def test_every_text_a_citation_shows_is_screened_but_its_addresses_and_fixed_words() -> None:
+    """A field a citation gains is screened unless it is listed as fixed, and a field that
+    holds no text (a count, a flag, a time, a fixed word) is listed, so the screen reads
+    no number or word Loom wrote as a citation's text."""
+    leaves = dict(_leaves(AssistantCitation))
+    texts = {p for p, kind in leaves.items() if kind in _TEXT_TYPES}
+    cited = _filled(AssistantCitation)
+    read = set(answer_screen._strings(cited.model_dump(exclude=answer_screen._NOT_TEXT)))
+    addressed = set(answer_screen._strings(cited.model_dump(include=answer_screen._ADDRESS_FIELDS)))
+    assert read <= texts and addressed == {"ref", "link", "namespace"}
+    assert {"decision.line", "decision.decision_maker", "decision.owner"} <= read
+    assert texts - read - addressed == {
+        "reason",
+        "anchor",
+        "date",
+        "modified_at",
+        "created_at",
+        "synced_at",
+        "sql_digest",
+        "parameter_digest",
+        "doc_sets.cut",
+        "doc_sets.window.since",
+        "doc_sets.window.until",
+        "decision.said_at",
+        "decision.version",
+    }
+    unlisted = [p for p in leaves.keys() - texts if not _excluded(p, answer_screen._NOT_TEXT)]
+    assert unlisted == []
+
+
+def test_a_term_in_a_decisions_line_and_people_is_masked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _terms(monkeypatch, "redact", "Diaz")
+    calls = [("loom_memory_get", {"memory_key": DECISION_KEY})]
+    text = f"The rollout ships on Monday [memory:{DECISION_KEY}@v7]."
+
+    def tools_answer(name: str, arguments: dict[str, Any]) -> Any:
+        if name == "loom_memory_get":
+            return {**GOT, "namespace": NAMESPACE, "audience": GROUP}
+        return _search(GROUP)(name, arguments)
+
+    run: dict[str, Any] = {"text": text, "tools_answer": tools_answer, "calls": calls}
+    alone, _ = _answer(monkeypatch, enabled=False, **run)
+    (decision,) = [c.decision for c in alone.citations if c.decision is not None]
+    assert "Diaz" in decision.line, "unscreened, the line names the speaker"
+    answer, events = _answer(monkeypatch, **run)
+    (cited,) = answer.citations
+    assert cited.decision is not None and "[removed: term]" in cited.decision.line
+    assert (cited.decision.speaker, cited.decision.decision_maker) == ("Ana [removed: term]",) * 2
+    assert "Diaz" not in json.dumps(events)
+
+
 def test_a_citation_whose_address_holds_a_term_is_left_out_with_its_marker(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -192,10 +305,27 @@ def test_a_citation_whose_address_holds_a_term_is_left_out_with_its_marker(
     text = f"Deploys freeze on Friday [doc:{ref} § Deploys > Freeze]."
     alone, _ = _answer(monkeypatch, text=text, tools_answer=tools_answer, enabled=False)
     assert [c.ref for c in alone.citations if c.verified] == [ref], "unscreened, it is cited"
-    answer, events = _answer(monkeypatch, text=text, tools_answer=tools_answer)
+    assert alone.support == "supported"
+    bag = request_work.RequestWork()
+    grades: list[str] = []
+    record = ledger_facts.record
+    monkeypatch.setattr(ledger_facts, "record", lambda _, state, **f: record(bag, state, **f))
+    monkeypatch.setattr(
+        metrics, "record_answer_support", lambda *, grade, **_: grades.append(grade)
+    )
+    with request_work.bind(bag):
+        answer, events = _answer(monkeypatch, text=text, tools_answer=tools_answer)
     assert answer.citations == [] and _citations(events) == []
     assert "".join(answer.text) == _text(events) == "Deploys freeze on Friday."
     assert "falcon" not in json.dumps(events)
+    # The citation that backed it is not sent, so what is sent claims what nothing backs.
+    (checked,) = [e for e in events if isinstance(e, dict) and e.get("object") == "loom.citations"]
+    assert answer.support == checked["support"] == "unsupported"
+    assert _done(events)["completion"]["outcome"] == "ok_unsupported"
+    # The row grades what the model wrote, counted once, and its outcome is what was sent.
+    row = request_work_columns(bag)
+    assert (row["out_support"], row["out_outcome"]) == ("supported", "ok_unsupported")
+    assert grades == ["supported"]
 
 
 @pytest.mark.parametrize(
@@ -419,10 +549,10 @@ def test_a_withheld_answers_ledger_row_keeps_what_it_searched(
 
 
 def test_a_screen_that_cannot_run_withholds(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def held(org: str) -> Any:
+    async def current_terms(org: str) -> Any:
         raise ConnectionError("down")
 
-    monkeypatch.setattr(outbound_screen, "held", held)
+    monkeypatch.setattr(outbound_screen, "current_terms", current_terms)
     answer, events = _answer(monkeypatch)
     assert "".join(answer.text) == "" and _text(events) == ""
     assert answer.screen_withheld == "unavailable"

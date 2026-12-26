@@ -141,18 +141,33 @@ class CodeClient:
         return await self._agent.transport.post("/v1/code.search", body)
 
     async def file_catalog(
-        self, *, namespace: str, path_prefix: str = "", extension: str = ""
+        self,
+        *,
+        namespace: str,
+        path_prefix: str = "",
+        extension: str = "",
+        include_links: bool = False,
     ) -> FileCatalog | None:
         """Fetch declaration owners once for repeated questions about a small repository.
 
         Restrict suggestions to one directory (for example, src/) or extension (.go).
+        With `include_links`, ask for observed calls and base types between files.
         Returns None for an incomplete or stale listing. Use file_selection for a
         single question or whenever the catalog has no clear suggestion.
         """
         org = self._agent.org
         request = catalog_request(org, namespace, path_prefix, extension)
+        if include_links:
+            request["include_links"] = True
         reply = await self._agent.transport.post("/v1/code.files", request)
-        return from_files(org, namespace, reply, path_prefix=path_prefix, extension=extension)
+        return from_files(
+            org,
+            namespace,
+            reply,
+            path_prefix=path_prefix,
+            extension=extension,
+            include_links=include_links,
+        )
 
     async def file_selection(self, query: str, *, namespace: str) -> FileSelection:
         """Locate an implementation in one code namespace, without text generation.
@@ -322,6 +337,7 @@ class CodeClient:
         path_prefix: str = "",
         limit: int = 50,
         include_declarations: bool = False,
+        include_links: bool = False,
     ) -> dict[str, Any]:
         """Indexed files by NAME: an rg-style glob, a
         basename stem (exact or leading prefix: `05138_with_fill` finds
@@ -333,7 +349,8 @@ class CodeClient:
         NNNNN exist, and where".
         With `include_declarations`, each file can carry a `declarations` list of
         indexed callables and types. A truncated, oversized or unverified listing
-        omits the field on every file."""
+        omits the field on every file. Add `include_links` to request cross-file
+        calls and inheritance alongside declarations."""
         body: dict[str, Any] = {
             "glob": glob,
             "stem": stem,
@@ -342,6 +359,8 @@ class CodeClient:
         }
         if include_declarations:
             body["include_declarations"] = True
+        if include_links:
+            body["include_links"] = True
         return await self._agent.transport.post("/v1/code.files", body)
 
     async def enclosing(

@@ -929,6 +929,7 @@ export const DOCS_TEXT = {
   "ui.structure.export.refs_hidden_one": "1 code ref in a repository you cannot read was left out.",
   "ui.structure.export.unreadable": "{n} terms this server cannot read were left out ({names}).",
   "ui.structure.export.unreadable_one": "1 term this server cannot read was left out ({names}).",
+  "ui.structure.export.past_plan": "The file is {size} MiB, past the {limit} MiB a plan reads: apply it in parts.",
   "ui.structure.files_unsupported": "This server does not support ontology files yet; try again after its upgrade.",
   // Apply file (`namespace.plan_ontology`, then `namespace.apply_ontology`): its dialog, the
   // review table, the status line's sentence and the multi-term actions' toasts.
@@ -958,7 +959,10 @@ export const DOCS_TEXT = {
   "ui.structure.review.reading": "Reading the file…",
   "ui.structure.review.checking": "Checking {file}…",
   "ui.structure.review.nothing": "Nothing to change: every term in the file matches {namespace}.",
-  "ui.structure.review.too_large": "{file} is {size} MiB; the limit is 2 MiB. Split it by kind.",
+  "ui.structure.review.too_large":
+    "{file} is {size} MiB; the limit is {limit} MiB. Split it into parts and apply each without retiring terms not in the file, or each with its own earlier version.",
+  "ui.structure.review.base_too_large":
+    "{file} is {size} MiB; the limit is {limit} MiB. Pick an earlier version that holds only the terms the file holds.",
   "ui.structure.review.file_busy_retrying": "Too many file checks in {namespace} right now; trying again in {s} s",
   "ui.structure.review.file_busy": "Too many file checks in {namespace} right now; try again in {s} s",
   "ui.structure.review.plan_failed": "Could not check the file.",

@@ -37,9 +37,12 @@ from server.identity.domain import ontology_hash
 from server.identity.domain.ontology_layers import SEED_BY_NAME, term_of
 
 FORMAT: Final = "loom-ontology/1"
-# The most bytes a plan or an apply reads: 5,000 terms with full descriptions take 1.9 MiB.
+# The most bytes a plan or an apply reads: about 5,000 terms of 400 bytes, a term with a
+# typical description and usage note.
 # not a setting: the `document` field's wire bound, stated in its description; the parse
-# slot's wait is sized to libyaml's time on a document this large
+# slot's wait is sized to libyaml's time on a document this large. A vocabulary is bounded
+# in terms (`namespace_ontology_entries_max`), not in bytes, so an export may pass it: such
+# a file applies back in parts, each a run of its terms (docs/features/ontology-files.md).
 MAX_BYTES: Final = 2 * 1024 * 1024
 # The deepest a document nests: the terms list, a term, an entity spec and its lists.
 # not a setting: the format's own depth; a deeper document is refused either way, and the

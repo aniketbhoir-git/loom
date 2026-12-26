@@ -74,6 +74,7 @@ import { docsCount, docsText, shortCommit } from "../lib/docsText";
 import { DerivedRuleDialog } from "../flows/DerivedRuleDialog";
 import { andList, fmtInt, relativeTime } from "../lib/format";
 import { openButtonRows, useRowNav } from "../lib/useRowNav";
+import { giveFocusBack } from "../lib/place";
 import { MORE_SHOWN, useShowMore } from "../lib/useShowMore";
 import { namesakeRepos } from "./structure/CodeRefChip";
 import { copyFields, undoOf } from "./structure/InheritedActions";
@@ -809,9 +810,10 @@ const ACTION_STATUS: Record<RowAction, OntologyStatus> = {
  * (`?term=<kind>/<name>`) opens at its row in a list read after the link, with the focus on
  * it, and the address then drops the term (`useTermLink`). When a row leaves the list under
  * the focus, the focus goes to the row after it, else the one before, else the heading (the
- * filter, under Possibly stale). The heading says when delivery to agents is off or some
- * terms are past its limit, a delivered term's row says so, and Try a prompt, under the
- * list, shows what a prompt delivers.
+ * filter, under Possibly stale); an Undo, whose toast leaves as it runs, gives it to its
+ * row's menu button. The heading says when delivery to agents is off or some terms are past
+ * its limit, a delivered term's row says so, and Try a prompt, under the list, shows what a
+ * prompt delivers.
  */
 function Vocabulary({
   registerReason,
@@ -960,16 +962,48 @@ function Vocabulary({
     el?.addEventListener("focusin", note);
     return () => el?.removeEventListener("focusin", note);
   }, [list]);
+  // What takes the focus from a row no longer drawn at `index`: the row drawn there now,
+  // else the one before, else the heading (the filter, under Possibly stale).
+  const placeAt = (index: number) => {
+    const open = TERM_ROWS.rows(list.current);
+    const filterChoice =
+      filter === "stale" ? filterBox.current?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]') : null;
+    return open[index]?.[1] ?? open[index - 1]?.[1] ?? filterChoice ?? heading();
+  };
+  const focusLost = () => !document.activeElement || document.activeElement === document.body;
   useLayoutEffect(() => {
     const was = lastRow.current;
     if (!was || shown.some((e) => termKey(e) === was.key)) return;
     lastRow.current = null;
-    if (document.activeElement && document.activeElement !== document.body) return;
-    const open = TERM_ROWS.rows(list.current);
-    const filterChoice =
-      filter === "stale" ? filterBox.current?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]') : null;
-    (open[was.index]?.[1] ?? open[was.index - 1]?.[1] ?? filterChoice ?? heading())?.focus();
+    if (focusLost()) placeAt(was.index)?.focus();
   }, [shown]);
+  // An Undo's opener, its toast, leaves as the Undo runs, so the focus goes to the Undo's
+  // row: its menu button, else its name, or, when the row is not drawn, where the row was
+  // drawn when its action ran (`index`). The name is the open button, or a decision
+  // relation's name, which has none; both carry `data-key`. The focus is given back as a
+  // closing menu gives it: no tooltip covers the row's inline action.
+  const focusUndone = (key: string, index: number) => {
+    if (!focusLost()) return;
+    const name = list.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`);
+    const menu = name?.closest(".list-row")?.querySelector<HTMLElement>('[aria-haspopup="menu"]');
+    const target = menu ?? name ?? placeAt(index);
+    if (target) giveFocusBack(target);
+  };
+  // The row of an Undo that went through: the re-read it starts draws the row as the Undo
+  // left it (a retired row comes back), so the row takes the focus once that read is in.
+  const undoneRow = useRef<{ key: string; index: number } | null>(null);
+  useLayoutEffect(() => {
+    const was = undoneRow.current;
+    undoneRow.current = null;
+    if (was) focusUndone(was.key, was.index);
+  }, [data]);
+  // Where the row of `key` is drawn now, for `focusUndone`: the count of open buttons
+  // before its name, `placeAt`'s index, which a decision relation's row has too.
+  const drawnAt = (key: string) => {
+    const names = [...(list.current?.querySelectorAll<HTMLElement>("[data-key]") ?? [])];
+    const at = names.findIndex((el) => el.dataset.key === key);
+    return at < 0 ? -1 : names.slice(0, at).filter((el) => el.hasAttribute("data-row-open")).length;
+  };
 
   // A worklist link: its filter, and its row drawn past Show more with "What changed" open;
   // a term its filter does not list is said so. Find, and an Origin that hides the term, are
@@ -1040,6 +1074,7 @@ function Vocabulary({
       busy.current.add(key);
       setBusyKeys(new Set(busy.current));
       const name = e.name;
+      const at = drawnAt(key);
       // A change refused because the term changed after the list was read says who changed
       // it, and the list is read again, so a retry sends the term's new digest. A list read
       // before a subtype was added opens the subtypes dialog from the refusal, and a restore
@@ -1087,9 +1122,13 @@ function Vocabulary({
                   }),
                   "ok",
                 );
+                undoneRow.current = { key, index: at };
                 refresh();
               })
-              .catch(failed);
+              .catch((err) => {
+                failed(err);
+                focusUndone(key, at);
+              });
           toast(docsText(said, { name }), "ok", { action: { label: docsText("ui.structure.undo"), run: undo } });
         }
         refresh();
@@ -1253,16 +1292,23 @@ function Vocabulary({
       settle();
       busy.current.add(key);
       setBusyKeys(new Set(busy.current));
+      const at = drawnAt(key);
       const words = { name: e.name, namespace: identity.namespace };
       const failed = (sent: InheritedAction | "copy") => inheritedFailed(e.name, sent);
+      const undoFailed = (sent: InheritedAction | "copy") => (err: unknown) => {
+        failed(sent)(err);
+        focusUndone(key, at);
+      };
       // A pending copy shown again is pending, not applying.
       const doneText = (sent: InheritedAction | "copy", entry?: OntologyEntry) =>
         docsText(
           `ui.structure.inherited_done.${sent === "show" && entry?.status === "pending" ? "show_pending" : sent}`,
           words,
         );
+      // An Undo that went through.
       const done = (sent: InheritedAction | "copy", entry?: OntologyEntry) => {
         toast(doneText(sent, entry), "ok");
+        undoneRow.current = { key, index: at };
         refresh();
       };
       // Over the term as this change left it, so an Undo after a later change is refused.
@@ -1272,12 +1318,12 @@ function Vocabulary({
           return () =>
             void registerOntologyTerm(identity, answer.entry, copyFields(answer.previous))
               .then(() => done("copy"))
-              .catch(failed("copy"));
+              .catch(undoFailed("copy"));
         if (!back) return null;
         return () =>
           void setInherited(identity, answer.entry, back)
             .then((undone) => done(back, undone.entry))
-            .catch(failed(back));
+            .catch(undoFailed(back));
       };
       try {
         if (action === "use_for_memory_facts" && !(await memoryFactsConfirmed(identity, e))) return;

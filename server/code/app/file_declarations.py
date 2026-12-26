@@ -5,9 +5,12 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from starlette.exceptions import HTTPException
+
 from server.auth import reach
 from server.code.api.models_common import _safe_path
 from server.code.api.models_grep import CodeFilesOutput
+from server.code.app import file_links
 from server.code.app.index.denylist import under_prefixes
 from server.code.app.index.pr_overlay import TYPE_KINDS
 from server.code.app.symbol.coverage import repair_state
@@ -18,9 +21,10 @@ from server.code.store.index.symbols import FUNCTION_KINDS
 from server.core.read_envelope import PAGE_MARGIN_CHARS, current_budget
 from server.observability import degradations
 
-# Bound both the raw rows of both tiers and the whole serialized file list.
-_MAX_ROWS = 8192
-_MAX_BYTES = 2 << 20
+# Bound both the raw rows of both tiers and the whole serialized file list. Past either, the
+# listing answers its paths without declarations.
+_MAX_ROWS = 8192  # not a setting: the outline rows of both tiers one listing reads
+_MAX_BYTES = 2 << 20  # not a setting: the reply a listing with declarations may reach
 _KINDS = FUNCTION_KINDS + TYPE_KINDS
 _FIELDS = ("kind", "qualified_name", "name", "start_line", "end_line", "tier")
 _COMMIT = re.compile("(?!0{40})[0-9a-f]{40}")
@@ -74,7 +78,13 @@ def _declarations(file: Row, rows: list[Row]) -> list[Row] | None:
 
 
 async def _listing(
-    repo: CodeRepo, org: str, ns: str, files: list[Row], before: int
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    files: list[Row],
+    before: int,
+    *,
+    include_links: bool,
 ) -> tuple[list[Row], str] | None:
     cfg = repo_for_namespace(org, ns)
     prefixes = cfg.path_prefixes if cfg else ()
@@ -107,6 +117,8 @@ async def _listing(
         if declarations is None:
             return None
         result.append({**file, "declarations": declarations})
+    if include_links:
+        await file_links.attach(repo, org, ns, result, rows)
     head, gap = await repair_state(repo, org, ns, with_head=True)
     if gap or not _COMMIT.fullmatch(head) or before != await repo.state_generation(org, ns):
         return None
@@ -114,13 +126,21 @@ async def _listing(
 
 
 async def listing(
-    repo: CodeRepo, org: str, ns: str, files: list[Row], before: int
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    files: list[Row],
+    before: int,
+    *,
+    include_links: bool,
 ) -> tuple[list[Row], str] | None:
     try:
         # A failed reference lookup does not affect the declaration reads.
         with degradations.unit():
-            result = await _listing(repo, org, ns, files, before)
+            result = await _listing(repo, org, ns, files, before, include_links=include_links)
             return result if degradations.keepable() else None
+    except (PermissionError, HTTPException):
+        raise
     except Exception as exc:  # noqa: BLE001 — a failed declaration read leaves the paths available
         degradations.partial("code_index", "declarations_unread", exc)
         return None

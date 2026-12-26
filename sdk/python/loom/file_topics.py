@@ -8,7 +8,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
-from loom.file_selection import _parts, _root, _spelling
+from loom.file_selection import _incidental_file, _needs_context, _parts, _root, _spelling
 
 
 def _terms(words: Iterable[str]) -> tuple[str, ...]:
@@ -18,6 +18,8 @@ def _terms(words: Iterable[str]) -> tuple[str, ...]:
 @dataclass(frozen=True, slots=True)
 class Topic:
     path: str
+    size_bytes: int | None
+    loc: int
     stem: str
     directories: frozenset[str]
     names: frozenset[str]
@@ -53,7 +55,9 @@ def _compact(name: str) -> str:
     return re.sub("[^a-z]", "", name.lower())
 
 
-def topic(path: str, declarations: Iterable[tuple[str, str, str]]) -> Topic:
+def topic(
+    path: str, declarations: Iterable[tuple[str, str, str]], *, size_bytes: int | None, loc: int
+) -> Topic:
     file = PurePosixPath(path)
     directories = frozenset(t for part in file.parent.parts for t in _parts(part))
     functions: dict[str, set[str]] = defaultdict(set)
@@ -98,6 +102,8 @@ def topic(path: str, declarations: Iterable[tuple[str, str, str]]) -> Topic:
     )
     return Topic(
         path,
+        size_bytes,
+        loc,
         file.stem.strip("_").lower(),
         directories,
         frozenset(names),
@@ -189,6 +195,10 @@ def _rival(
 
 def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
     """Check competing filenames and directories before suggesting a declaration."""
+    # A module can name the subject without implementing the condition on it.
+    # Leave those questions to source passages or the live index.
+    if _needs_context(query):
+        return ()
     words = re.findall(r"[a-zA-Z]{3,}", query.lower())
     roots = {_root(word) for word in words}
     adjacent = list(zip(words, words[1:], strict=False))
@@ -210,7 +220,9 @@ def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
             competing.add(module.path)
         if key in roots or (len(stem) >= 4 and any(w.startswith(stem) for w in words)):
             competing.add(module.path)
-            if key in module.names or (pair and _supports(words, module)):
+            if (
+                key in module.names or (pair and _supports(words, module))
+            ) and not _incidental_file(query, stem):
                 winner = module.path
     terms = set(_terms(roots))
     phrases = [

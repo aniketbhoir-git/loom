@@ -369,7 +369,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         ),
         "knowledge.suites.decision_sample": (
             f"{NOT_YET_IN_DASHBOARD}: the Review queue's decision sample; `loom call` draws, "
-            "reads and closes a sample meanwhile"
+            "reads, reports on and closes a sample meanwhile"
         ),
     },
     {"live.query": AGENT_READ},

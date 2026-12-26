@@ -1,6 +1,6 @@
 """`content.screen`, `content.screen_terms.set` and `content.screen_terms.list`: their
-handlers on a fake store, their refusals with each reason's next step, and where each op
-is served."""
+handlers on a fake store, their refusals with each reason's next step, what their ledger
+rows keep of a term, and where each op is served."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import pytest
 from server.auth import machines
 from server.core.errors import (
     BackendUnavailableError,
+    LLMDisabledError,
     OverloadedError,
     ValidationError,
     classified,
@@ -32,6 +33,7 @@ from server.knowledge.domain.screen import (
 )
 from server.knowledge.store import screen_terms as store
 from server.memory.app.provenance import writer_actor
+from server.observability import event_args
 from server.operations.dashboard import NOT_IN_DASHBOARD
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import _MCP_HIDDEN_OPS
@@ -43,14 +45,14 @@ FALCON = "Project Falcon"
 
 
 class _Store:
-    """The org's rows, as `outbound_screen.held` and `store.page` read them, and every
-    row written."""
+    """The org's rows, as `outbound_screen.current_terms` and `store.page` read them, and
+    every row written."""
 
     def __init__(self, rows: list[dict[str, Any]] | None = None) -> None:
         self.rows = {r["term_id"]: r for r in rows or []}
         self.written: list[dict[str, Any]] = []
 
-    async def held(self, org: str) -> Any:
+    async def current_terms(self, org: str) -> Any:
         return build_terms(list(self.rows.values()))
 
     async def page(self, org: str, *, after: str, limit: int, contains: str = "") -> list[Any]:
@@ -80,7 +82,7 @@ def _row(term: str, action: str = "redact") -> dict[str, Any]:
 @pytest.fixture
 def terms(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Store]:
     fake = _Store([_row(FALCON, "block")])
-    monkeypatch.setattr(outbound_screen, "held", fake.held)
+    monkeypatch.setattr(outbound_screen, "current_terms", fake.current_terms)
     monkeypatch.setattr(store, "page", fake.page)
     monkeypatch.setattr(store, "write", fake.write)
     monkeypatch.setattr(content_screen, "get_client", lambda: None)
@@ -150,6 +152,31 @@ async def test_a_screen_that_cannot_run_answers_503(
             ContentScreenInput(org=ORG, namespace="shop", text="hi", destination="everyone")
         )
     assert e.value.extra["reason"] == "screen_unavailable" and e.value.extra["retry_after_s"] > 0
+
+
+async def test_a_classifier_set_with_no_server_llm_is_refused_with_no_retry(
+    terms: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "outbound_screen_classifier_model", "judge-1")
+    monkeypatch.setattr(settings, "llm_provider", "none")
+    with pytest.raises(LLMDisabledError) as e:
+        await content_screen.handle_content_screen(
+            ContentScreenInput(org=ORG, namespace="shop", text="hi", destination="everyone")
+        )
+    assert e.value.status_code == 409 and "retry_after_s" not in e.value.extra
+    assert "outbound_screen_classifier_model" in e.value.message
+
+
+async def test_a_destination_that_names_no_audience_is_refused_naming_destination(
+    terms: _Store,
+) -> None:
+    with pytest.raises(ValidationError) as e:
+        await content_screen.handle_content_screen(
+            ContentScreenInput(org=ORG, namespace="shop", text="hi", destination="team:x")
+        )
+    detail = classified(e.value.to_detail(), e.value.status_code)
+    assert (detail["reason"], detail["field"]) == ("audience_unresolved", "destination")
+    assert detail["message"].startswith("destination must be ")
 
 
 # ---- content.screen_terms.set ----
@@ -286,6 +313,22 @@ async def test_an_action_this_build_does_not_know_lists_as_block(terms: _Store) 
         ContentScreenTermsListInput(org=ORG, contains="later")
     )
     assert [t.action for t in out.terms] == ["block"]
+
+
+def test_the_term_ops_ledger_rows_keep_no_term_or_term_id() -> None:
+    """A term id is an unkeyed hash of its term: a row that kept one, or its digest, would
+    let a reader test guesses of the term."""
+    listed = event_args.project_args(
+        {"org": ORG, "after": term_id(FALCON), "limit": 2, "contains": "falc"},
+        ContentScreenTermsListInput,
+    )
+    assert listed == event_args.project_args({"org": ORG, "limit": 2}, ContentScreenTermsListInput)
+    changed = event_args.project_args(
+        {"org": ORG, "add": [{"term": FALCON}], "remove": [term_id(FALCON)]},
+        ContentScreenTermsSetInput,
+    )
+    assert changed == event_args.project_args({"org": ORG}, ContentScreenTermsSetInput)
+    assert term_id(FALCON) not in str([listed, changed]) and FALCON not in str(changed)
 
 
 # ---- where each op is served ----

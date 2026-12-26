@@ -140,16 +140,15 @@ inverse is written as the closure reads it, its arrow naming the inverse:
 `cart -depends_on (read from needed_by)-> pricing` for `pricing needed_by cart`.
 
 `--json` prints the operation's answer: the term as listed for `show`, the document in
-`document` for `export`, the plan for `apply`, `accept` and `retire` with a subtypes
-flag without --apply and the apply's answer with it, the `files` list for `applied`
-(with --source its one file, or null), for a run without
---apply `{"register_ontology": <the body --apply sends>}`, with `preview` (the try answer
-for the term, null from a server that cannot try one), `preview_without` (the fields a
-server a release behind could not try, which the preview leaves out; absent when none)
-and `new` for `set`, and for
-`stale` `{"namespace": ..., "terms": [...]}`, each term as listed with its
-`confirm_command`, or null and the `confirm_refusal` that says why the server would refuse
-it.
+`document` for `export`, the plan for `apply`, `accept` and `retire` with a subtypes flag
+without --apply and the apply's answer with it, the `files` list for `applied` (with
+--source its one file, or null), for a run without --apply
+`{"register_ontology": <the body --apply sends>}`, with `preview` (the try answer for the
+term, null from a server that cannot try one), `preview_without` (the fields a server a
+release behind could not try, which the preview leaves out; absent when none) and `new`
+for `set`, and for `stale` `{"namespace": ..., "terms": [...]}`, each term as listed with
+its `confirm_command`, or null and the `confirm_refusal` that says why the server would
+refuse it.
 
 Exit 0 when the command did what it printed, a run without --apply, a save that changes
 nothing and a prompt that delivers nothing included; 1 when the server refused or did not
@@ -165,6 +164,7 @@ import argparse
 import asyncio
 import difflib
 import json
+import math
 import re
 import sys
 from collections.abc import Callable, Coroutine, Mapping, Sequence
@@ -196,6 +196,9 @@ TRY_OP = "namespace.try_ontology"
 EXPORT_OP = "namespace.export_ontology"
 PLAN_OP = "namespace.plan_ontology"
 APPLY_OP = "namespace.apply_ontology"
+# The most bytes of a document a plan or an apply reads (the server's
+# `ontology_doc.MAX_BYTES`): an export past it applies back in parts.
+PLAN_MAX_BYTES = 2 * 1024 * 1024
 KINDS = ("entity_type", "relation_verb", "attribute")
 # A kind as a person reads it, with its article.
 KIND_WORD = {"entity_type": "entity type", "relation_verb": "relation", "attribute": "attribute"}
@@ -1377,7 +1380,11 @@ async def _registered(
     a relation's fields on another kind: said as what it is. A refused code ref is named
     as sent: its position counts the stored refs too, and a long ref is not quoted. A term
     changed after the command read it stops with who changed it and the command that shows
-    it as it is now, and a term past the namespace's live terms with the limit."""
+    it as it is now, and a term past the namespace's live terms with the limit. A word
+    another relation holds is noted with the command that frees it: the hide of a seed
+    relation, never of a decision relation, or, for a stored spelling, the retire of the
+    namespace's own relation. A refused inverse, which neither `set` nor `restore` sends,
+    is noted with the call that sends one."""
     try:
         answer: dict[str, Any] = await agent.call(REGISTER_OP, dict(body))
     except PreconditionFailed as e:
@@ -1394,18 +1401,18 @@ async def _registered(
         if reason == "relation_fields_on_kind":
             if body.get("kind") == "entity_type" and "aliases" in body:
                 raise _Stop(1, _OLDER_SERVER_ALIASES) from e
-        # A decision relation is never hidden, so its refusal gets no hide.
-        elif (
-            detail.get("other_origin") == "seed"
-            and detail.get("other")
-            and not detail.get("other_reserved")
-        ):
-            hide = ["loom", "ontology", "hide", str(detail["other"])]
-            hide += ["--kind", str(detail.get("other_kind") or "relation_verb")]
-            command = cli_output.printed_command(
-                hide, cli_output.session_words(args), ["--namespace", agent.namespace]
-            )
-            e.add_note(f"hide {_line(detail['other'])} with `{command}`")
+        elif reason == "relation_spelling_taken":
+            # Two of the relation's own spellings, read from both ends: no other term to free.
+            free = ""
+            if detail.get("other") != body["name"]:
+                free = _retire_note(args, agent.namespace, detail) or _hide_note(
+                    args, agent.namespace, detail
+                )
+            for note in (free, _inverse_note(args, agent.namespace, detail)):
+                if note:
+                    e.add_note(note)
+        elif note := _hide_note(args, agent.namespace, detail):
+            e.add_note(note)
         elif reason.startswith("ref_") and type(index) is int and 0 < index <= len(refs):
             e.add_note(f"code ref {index} is {_quoted(refs[index - 1])}")
         elif note := _type_note(args, agent, body, detail):
@@ -1723,7 +1730,7 @@ def _inherited_refusal(
     session = cli_output.session_words(args)
     if reason == "not_inherited" and (verb := _OWN_TERM_COMMAND.get(str(body["action"]))):
         argv = ["loom", "ontology", verb, name, "--kind", str(body["kind"])]
-        command = cli_output.printed_command(argv, session, ["--namespace", namespace])
+        command = cli_output.printed_command(argv, session, ["--namespace", namespace, "--apply"])
         own = f"{words['name']} is {words['namespace']}'s own term"
         return _Stop(1, f"{own}; {verb} it with `{command}`")
     if reason == "pending_copy":
@@ -1742,13 +1749,61 @@ def _inherited_refusal(
                 f"with `{cli_output.printed_command(unhide, session, scope)}`, then {steps}",
             )
         return _Stop(1, f"{words['name']} is pending in {words['namespace']}; {steps}")
-    if reason == "relation_spelling_taken" and detail.get("other_origin") == "namespace":
-        other = str(detail.get("other") or "")
-        argv = ["loom", "ontology", "retire", other]
-        argv += ["--kind", str(detail.get("other_kind") or "relation_verb")]
-        command = cli_output.printed_command(argv, session, ["--namespace", namespace, "--apply"])
-        e.add_note(f"retire {_line(other)} with `{command}`")
+    if note := _retire_note(args, namespace, detail):
+        e.add_note(note)
     return None
+
+
+def _retire_note(args: argparse.Namespace, namespace: str, detail: Mapping[str, Any]) -> str:
+    """The retire of the namespace's own relation that holds the spelling a
+    `relation_spelling_taken` refusal names, the way out its text gives; '' for another
+    refusal, and for a seed relation holding it, which is never retired."""
+    other = str(detail.get("other") or "")
+    if detail.get("reason") != "relation_spelling_taken" or not other:
+        return ""
+    if detail.get("other_origin") != "namespace":
+        return ""
+    argv = ["loom", "ontology", "retire", other]
+    argv += ["--kind", str(detail.get("other_kind") or "relation_verb")]
+    command = cli_output.printed_command(
+        argv, cli_output.session_words(args), ["--namespace", namespace, "--apply"]
+    )
+    return f"retire {_line(other)} with `{command}`"
+
+
+def _hide_note(args: argparse.Namespace, namespace: str, detail: Mapping[str, Any]) -> str:
+    """The hide of the seed relation a refusal names as holding a word of the written
+    term, the way out a seed relation takes in place of a retire; '' for any other holder,
+    and for a decision relation (`other_reserved`), which is never hidden. The holder may
+    share the term's name: an entity type `blocks` is refused over the seed relation."""
+    other = str(detail.get("other") or "")
+    if detail.get("other_origin") != "seed" or not other:
+        return ""
+    if detail.get("other_reserved"):
+        return ""
+    argv = ["loom", "ontology", "hide", other]
+    argv += ["--kind", str(detail.get("other_kind") or "relation_verb")]
+    command = cli_output.printed_command(
+        argv, cli_output.session_words(args), ["--namespace", namespace, "--apply"]
+    )
+    return f"hide {_line(other)} with `{command}`"
+
+
+def _inverse_note(args: argparse.Namespace, namespace: str, detail: Mapping[str, Any]) -> str:
+    """How to send another inverse for a refusal of the inverse a register keeps, or takes
+    from the seed, since no `loom ontology` register sends one; '' for a refusal of another
+    field. An empty inverse is left to the server's text: a seed relation with no other
+    relation field would follow the seed again, and be refused again."""
+    if detail.get("field") != "inverse":
+        return ""
+    call = ["loom", "call", REGISTER_OP, "--data", "@FILE"]
+    command = cli_output.printed_command(
+        call, cli_output.session_words(args), ["--namespace", namespace]
+    )
+    return (
+        "this command sends no inverse: add another inverse to the register_ontology object "
+        f"it prints with --json and no --apply, and send that object with `{command}`"
+    )
 
 
 def render_verbs(answer: Mapping[str, Any]) -> str:
@@ -1815,7 +1870,7 @@ async def _retire_or_restore(args: argparse.Namespace, agent: Any) -> int:
         verb, done = ("unhide", "show it") if restore else ("hide", "hide it")
         argv = ["loom", "ontology", verb, name, "--kind", kind]
         command = cli_output.printed_command(
-            argv, cli_output.session_words(args), ["--namespace", agent.namespace]
+            argv, cli_output.session_words(args), ["--namespace", agent.namespace, "--apply"]
         )
         raise _Stop(1, f"{_line(name)} comes from the seed; {done} with `{command}`")
     if (term.get("status") == "tombstoned") != restore:
@@ -2082,7 +2137,8 @@ async def _try(args: argparse.Namespace, agent: Any) -> int:
 
 
 def export_summary(answer: Mapping[str, Any]) -> list[str]:
-    """What an export wrote, for standard error: how many terms and what it left out."""
+    """What an export wrote, for standard error: how many terms, what it left out and,
+    for a document past the bytes a plan reads, that it applies back in parts."""
     terms = int(answer.get("terms") or 0)
     said = f"Exported {terms} {'term' if terms == 1 else 'terms'}."
     partial = answer.get("partial") or {}
@@ -2100,6 +2156,14 @@ def export_summary(answer: Mapping[str, Any]) -> list[str]:
             lines.append(
                 f"{len(unreadable)} terms this server cannot read were left out ({names})."
             )
+    size = len(str(answer.get("document") or "").encode())
+    if size > PLAN_MAX_BYTES:
+        # rounded up, so a file just past the bound never reads as the bound
+        mib = math.ceil(size * 10 / 2**20) / 10
+        bound = PLAN_MAX_BYTES // 2**20
+        lines.append(
+            f"The file is {mib:.1f} MiB, past the {bound} MiB a plan reads: apply it in parts."
+        )
     return lines
 
 

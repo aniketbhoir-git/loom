@@ -2643,9 +2643,8 @@ settings:
   # [restart]
   # code_reconcile_interval_seconds: 3600
 
-  # Stale paths re-ingested per run; also the queued dependents an entry's drain leg
-  # re-extracts per ingest pass, the rows a retirement scan reads a page and the refused
-  # paths a pass retires, with reconciliation on or off. [restart]
+  # Stale paths re-ingested per run; also the rows a retirement scan reads a page and
+  # the refused paths a pass retires, with reconciliation on or off. [restart]
   # code_reconcile_heal_per_pass: 200
 
   # Max distinct chunk commits a run compares; past it the stale set is a floor
@@ -2744,6 +2743,10 @@ settings:
   # drain stages at least one path from a cursor even when the queue size is zero.
   # [restart]
   # code_ingest_dependents_pending_max: 5000
+
+  # Queued dependents an entry's drain leg re-extracts per ingest pass, within its share
+  # of the pass time; also what a first index slice's drains share. [live]
+  # code_ingest_dependents_drain_per_pass: 2000
 
   # Closure repair: a bare function name the commit added with exactly ONE live
   # definition repo-wide binds its `unresolved` sites at 0.6 without re-parsing; several
@@ -3117,7 +3120,8 @@ settings:
   # code usually scores lower, but about one in five sent to another repository's index
   # still read low. With `LOOM_PROMPT_PACK_MIN_CONF` unset the coding-agent plugins send
   # their prompt pointers from it and, for a bug report, below it the first pick of an
-  # answer the pick model words `high` or `medium`. [restart]
+  # answer the pick model words `high` or `medium`; under their
+  # `LOOM_PROMPT_PLAN=compact` no search asks for a pick. [restart]
   # code_search_low_risk_from: 0.7
 
   # The question kinds the hypothetical answer votes on. [restart]
@@ -3489,9 +3493,11 @@ settings:
   # rest. [live]
   # session_brief_max_windows: 4
 
-  # Seconds a per-process mentor profile of one (org, namespace, agent) under one label
-  # scope is cached; the profile as each token is told it for one audience is kept at
-  # most as long (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack
+  # Seconds an (org, namespace, agent) mentor read serves before the agent is read
+  # again. A read under a plain label scope is made once for the deployment and stored,
+  # and the old one serves meanwhile, up to twice that age; one under another scope is
+  # cached per process. The profile as each token is told it for one audience is kept at
+  # most the TTL (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack
   # section, no call hints, empty mentor.brief). [live]
   # mentor_ttl_seconds: 3600
 
@@ -5902,10 +5908,10 @@ settings:
 
   # --- namespace health, knowledge graph, communities ---
 
-  # Seconds after which a namespace's health summary is re-audited in the background
-  # (after a failed lookup, at most `memory_namespace_health_failure_ttl_s`); the cached
-  # summary serves the pack meanwhile, up to twice that age. 0 disables the summary and
-  # its pack section. [restart]
+  # Seconds after which a namespace's health summary, audited once for the deployment
+  # and stored, is re-audited in the background (after a failed lookup, at most
+  # `memory_namespace_health_failure_ttl_s`); the old summary serves the pack meanwhile,
+  # up to twice that age. 0 disables the summary and its pack section. [restart]
   # namespace_health_ttl_seconds: 3600
 
   # Vector rows past which a namespace's writes note `namespace_over_scan_ceiling` on
@@ -6168,6 +6174,11 @@ settings:
   # Closest decision keys a candidate is checked against for a pinned or attested
   # restatement under another key (cosine only); the fetch caps at 500 rows. [live]
   # memory_decision_extract_restatement_top_k: 20
+
+  # Sources a mined decision keeps unfolded: past it, the first and latest by said time
+  # stay and the earliest restating sources in between fold (their quotes emptied in
+  # place). [live]
+  # memory_decision_lineage_max_sources: 50
 
   # --- fact-leg reads of memory_embeddings ---
 

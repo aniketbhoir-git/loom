@@ -2128,9 +2128,27 @@ def _security_canary_problems(st: HealthState) -> list[Problem]:
     return problems
 
 
+# What clears each reason the outbound screen could not run
+# (`server.knowledge.app.outbound_screen.Reason`).
+_OUTBOUND_SCREEN_FIX: Final[Mapping[str, str]] = {
+    "load": "Check that ClickHouse answers: each screen reads the org's terms from it.",
+    "over_limit": "Remove terms until the org's list fits outbound_screen_terms_max "
+    "(`loom guardrails screen-terms set --file`), or raise the setting.",
+    "timeout": "Check that ClickHouse and the classifier's provider answer, or raise "
+    "outbound_screen_timeout_ms.",
+    "classifier": "Check outbound_screen_classifier_model and its provider's API key, or "
+    "clear the setting.",
+    "llm_disabled": "Clear outbound_screen_classifier_model, or choose an LLM in Settings → "
+    "Models & keys or set LOOM_LLM_PROVIDER: LOOM_LLM_PROVIDER=none runs no classifier.",
+    "too_long": "Raise outbound_screen_max_chars, or lower assistant_max_output_chars: the "
+    "screen reads an answer with its citations, coverage and charts.",
+}
+
+
 def _outbound_screen_problems(st: HealthState) -> list[Problem]:
     """`outbound_screen_unavailable` while a screen of this process could not run in the
-    last 15 minutes: the answers it held were withheld, never sent unscreened."""
+    last 15 minutes, with what clears its reason: the answers it held were withheld, never
+    sent unscreened."""
     if not (reason := st.outbound_screen_unavailable):
         return []
     return [
@@ -2139,8 +2157,7 @@ def _outbound_screen_problems(st: HealthState) -> list[Problem]:
             "warn",
             f"The outbound screen could not run ({reason}); answers for shared audiences are "
             "withheld while it cannot.",
-            "Check the term count against outbound_screen_terms_max, ClickHouse, and "
-            "outbound_screen_classifier_model.",
+            _OUTBOUND_SCREEN_FIX.get(reason, "See docs/operations/monitoring.md."),
             source="outbound_screen",
         )
     ]

@@ -772,6 +772,39 @@
   },
   {
     "cli": "sdk",
+    "words": ["suites", "decisions", "label"],
+    "ops": ["knowledge.suites.decision_label"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": ["suites", "decisions", "label", "--namespace", "eng", "--list", "--json"],
+    "answers": {
+      "knowledge.suites.decision_label": { "task_id": "", "task_state": "none" }
+    }
+  },
+  {
+    "cli": "sdk",
+    "words": ["suites", "decisions", "report"],
+    "ops": ["knowledge.suites.decision_sample"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": ["suites", "decisions", "report", "--namespace", "eng", "--json"],
+    "answers": {
+      "knowledge.suites.decision_sample": { "task_id": "", "state": "none" }
+    }
+  },
+  {
+    "cli": "sdk",
+    "words": ["suites", "decisions", "sample"],
+    "ops": ["knowledge.suites.decision_sample"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": ["suites", "decisions", "sample", "--namespace", "eng", "--status", "--json"],
+    "answers": {
+      "knowledge.suites.decision_sample": { "task_id": "", "state": "none" }
+    }
+  },
+  {
+    "cli": "sdk",
     "words": ["worklist"],
     "ops": ["namespace.worklist"],
     "json": true,

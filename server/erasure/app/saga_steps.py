@@ -24,7 +24,7 @@ from collections.abc import (
 )
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Final
 
 from server.auth import alias_rows, namespace_labels, namespace_rows
 from server.auth.grant_claims import account_change, collections_change, group_change
@@ -82,15 +82,19 @@ from server.erasure.store import steps_living_documents as living_steps
 from server.erasure.store import steps_memory as memory_steps
 from server.erasure.store import steps_pg as pg_steps
 from server.erasure.store import steps_principals as principal_steps
+from server.erasure.store import steps_proven as proven_steps
 from server.erasure.store.mutations import (
+    MutationsAhead,
     completed,
     current_doc_filter,
     current_saga,
     doc_filter_scope,
+    find_pending_mutation,
     namespaces_of,
     recorded,
     recorded_at,
     step_scope,
+    step_tag,
     wait_for_saga_mutations,
 )
 from server.erasure.store.predicates import CONSENT_NS, CONSENT_PERSON
@@ -113,6 +117,7 @@ from server.knowledge.domain.attribution_optout import forget_adder
 from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.app import (
+    decision_purge,
     entity_key,
     entity_person_erasure,
     graph_write_marks,
@@ -120,8 +125,9 @@ from server.memory.app import (
     run_feedback,
 )
 from server.memory.app.code_links import queue_lease
+from server.memory.domain.lineage import ERASURE_CAUSE
 from server.memory.domain.run_reads import ERASED_KIND
-from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
 from server.observability import budget
 from server.workers.registry import DEADLINE_CAP_SECONDS
 
@@ -661,6 +667,69 @@ async def _step_scrub_decision_reviews_by_user(org: str, user_id: str) -> int:
     return await ledger_steps.scrub_decision_reviews_by_user(
         org, await folded_spellings(org, user_id)
     )
+
+
+# The identity of a shared proven-query record: agent, user and session `-`.
+_PROVEN_IDENTITY: Final = ("-", "-", "-")
+
+
+async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
+    """The shared proven-query records the user alone wrote, found by the principal their
+    actor names under every spelling the directory ties to them, in ClickHouse's rows and
+    history and in the Postgres authority, as the census counts them
+    (`steps_proven.proven_records`), purged with every version, copy and search row
+    (`decision_purge.purge_keys`, with no lineage). A key another writer also wrote a
+    version at, in either store, stays. A key a purge leaves unconfirmed is purged again
+    once the purge's own mutations, which carry the step's tag, finish, each waited for up
+    to `erasure_mutation_wait_s` (`_own_mutations_waited`). With none of them left, a
+    mutation another writer runs on a purge table holds the rest back (`MutationsAhead`,
+    whose attempt the saga gives back); with none of those either, the step purges once
+    more, then fails, and the saga runs it again, which finds the key by its history."""
+    own = (await proven_steps.proven_records(org, await folded_spellings(org, user_id))).own()
+    every = [(ns, *_PROVEN_IDENTITY, k) for ns, k in sorted(own)]
+    if not every:
+        return 0
+    saga, _ = current_saga()
+    tag = step_tag()
+    left, idle = every, False
+    while True:
+        done = await decision_purge.purge_keys(
+            org,
+            left,
+            identity=_PROVEN_IDENTITY,
+            lineage=False,
+            cause=ERASURE_CAUSE,
+            pass_id=saga,
+            vectors="now",
+            saga=saga,
+            tag=tag,
+        )
+        left = sorted(set(left) - set(done))
+        if not left:
+            return len(every)
+        if await _own_mutations_waited(tag):
+            idle = False
+            continue
+        unconfirmed = f"{len(left)} of {len(every)} proven-query records are not confirmed purged"
+        if await decision_purge.mutations_running():
+            raise MutationsAhead(f"{unconfirmed}: another writer's mutation runs first")
+        if idle:
+            raise RuntimeError(unconfirmed)
+        idle = True
+
+
+async def _own_mutations_waited(tag: str) -> bool:
+    """Whether a mutation carrying the step's `tag` was pending on a purge table; each
+    such table's is waited out (`wait_for_saga_mutations`). Outside a saga a mutation
+    carries no tag, so none is the step's."""
+    if not tag:
+        return False
+    waited = False
+    for table in decision_purge.MUTATION_TABLES:
+        if await find_pending_mutation(table, tag) is not None:
+            await wait_for_saga_mutations(table)
+            waited = True
+    return waited
 
 
 async def _step_scrub_pg_principals_by_user(org: str, user_id: str) -> int:
@@ -2105,6 +2174,27 @@ async def _step_drop_memory_vectors_by_ns(
     return await _drop_index_by_ns(MEMORY_INDEX, org, namespace, sleep)
 
 
+async def _step_drop_memory_chunk_vectors_by_user(
+    org: str, user_id: str, *, sleep: _Sleep = asyncio.sleep
+) -> int:
+    """The memory chunk index of every namespace that holds a chunk vector or a memory
+    row of the user (`_drop_index_by_user`): the chunks of no user under the user's
+    memories and of a summary of them leave with the user's own."""
+    return await _drop_index_by_user(MEMORY_CHUNK_INDEX, org, user_id, sleep)
+
+
+async def _step_drop_memory_chunk_vectors_by_ns(
+    org: str, namespace: _NS, *, sleep: _Sleep = asyncio.sleep
+) -> int:
+    """The namespace's memory chunk index and its staging rows, after the wait of
+    `_drop_index_by_ns`, which reads the chunk index's own `build` row. Its state is the
+    memory index's table, which `memory_vectors.drop` deletes after this step."""
+    await wait_out_fill(MEMORY_CHUNK_INDEX, org, namespaces_of(namespace), sleep)
+    return await index_vector_steps.drop_index_by_namespace(
+        org, namespace, table=MEMORY_CHUNK_INDEX.index_table
+    )
+
+
 async def _step_drop_entity_class_vectors_by_user(
     org: str, user_id: str, *, sleep: _Sleep = asyncio.sleep
 ) -> int:
@@ -2267,6 +2357,25 @@ async def drop_memory_vectors_of_build(org: str, namespace: str) -> int:
 async def delete_memory_vector_build_row(org: str, namespace: str) -> None:
     """The memory index's `build` row of a namespace that holds no `method` row."""
     await ledger_steps.delete_index_build_row(org, namespace, table=MEMORY_INDEX.state_table)
+
+
+async def drop_memory_chunk_vectors_of_build(org: str, namespace: str) -> int:
+    """Every partition of the namespace in `loom.memory_chunk_vectors` and its staging
+    table, for the memory chunk index build: the rows are copies of vectors
+    `loom.memory_chunks` still holds."""
+    return await index_vector_steps.drop_index_by_namespace(
+        org, namespace, table=MEMORY_CHUNK_INDEX.index_table
+    )
+
+
+async def delete_memory_chunk_vector_build_row(org: str, namespace: str) -> None:
+    """The memory chunk index's `build` row of a namespace that holds no `method` row."""
+    await ledger_steps.delete_index_build_row(
+        org,
+        namespace,
+        table=MEMORY_CHUNK_INDEX.state_table,
+        slot=MEMORY_CHUNK_INDEX.slot(BUILD),
+    )
 
 
 UserStep = tuple[str, Callable[[str, str], Awaitable[int]]]
@@ -2492,6 +2601,10 @@ USER_STEPS: tuple[UserStep, ...] = (
     # deletes ClickHouse's.
     ("pg_tasks.delete", _step_delete_pg_tasks_by_user),
     ("pg_working_memory.delete", pg_steps.delete_pg_working_memory_by_user),
+    # The shared proven-query records the user wrote (agent, user and session `-`), found
+    # by their actor: no step below matches them by user id, and `memory_principals.scrub`
+    # rewrites the actor the step finds them by.
+    ("memory.proven_query_by_actor", _step_purge_proven_queries_by_user),
     ("memory.tombstone", memory_steps.tombstone_memory_by_user),
     # The summaries built from the user's memories, under another identity: retired
     # with the user's rows, before the steps that remove what was derived from either.
@@ -2521,6 +2634,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("link_suggestions.delete", _step_delete_link_suggestions_by_user),
     ("change_requests.delete", _step_delete_change_requests_by_user),
     ("memory_chunks.tombstone", memory_steps.delete_memory_chunks_by_user),
+    # The memory chunk index's partitions, after the step that removes the chunks they
+    # are copies of, and before `memory.retire`, whose rows name the namespaces.
+    ("memory_chunk_vectors.drop", _step_drop_memory_chunk_vectors_by_user),
     ("source_links.tombstone", graph_steps.delete_source_links_by_user),
     ("entity_vectors.delete", graph_steps.delete_entity_vectors_by_user),
     # The alias map rows and upgrade entries of the names only the user's rows held, read
@@ -2768,6 +2884,9 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("chunk_vectors.drop", _step_drop_chunk_vectors_by_ns),
     # After the drop, as on ClickHouse: the index's state under the Postgres authority.
     ("pg_vector_state.delete", pg_steps.delete_pg_vector_state_by_namespace),
+    # Before the memory index's drop, which deletes the state both indexes keep: the
+    # chunk index's wait reads its `build` row.
+    ("memory_chunk_vectors.drop", _step_drop_memory_chunk_vectors_by_ns),
     ("memory_vectors.drop", _step_drop_memory_vectors_by_ns),
     (DOCUMENTS_TOMBSTONE_STEP, _step_delete_documents_by_ns),
     ("pg_document_catalog.delete", _step_delete_pg_document_catalog_by_ns),

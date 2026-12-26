@@ -9,7 +9,16 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
 
-from loom.file_selection import _complete, _ordered_anchors, looks_named, repository_path
+from loom.file_links import Link, connected, read_links
+from loom.file_selection import (
+    _complete,
+    _locations,
+    _ordered_anchors,
+    definition_reference,
+    looks_named,
+    repository_path,
+)
+from loom.file_sources import SourceCatalog, source_catalog, source_paths
 from loom.file_topics import Topic, match, topic
 from loom.pointers import implementation_path
 
@@ -26,8 +35,14 @@ class _Declaration:
     name: str
 
 
-def _module(path: str, rows: list[_Declaration]) -> Topic:
-    return topic(path, ((r.name, r.qualified, r.kind) for r in rows))
+def _module(path: str, rows: list[_Declaration], file: Mapping[str, Any]) -> Topic:
+    size = file.get("size_bytes")
+    return topic(
+        path,
+        ((r.name, r.qualified, r.kind) for r in rows),
+        size_bytes=size if type(size) is int else None,
+        loc=file["loc"],
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,6 +62,8 @@ class FileCatalog:
     _owners: Mapping[str, tuple[_Declaration, ...]] = field(repr=False)
     _modules: tuple[Topic, ...] = field(repr=False)
 
+    _links: tuple[Link, ...] = field(default=(), repr=False)
+
     def _matches(self, name: str) -> list[_Declaration]:
         leaf = name.rsplit(".", 1)[-1]
         return [
@@ -54,6 +71,21 @@ class FileCatalog:
             for row in self._owners.get(leaf, ())
             if ("." + row.qualified.replace("::", ".")).endswith("." + name)
         ]
+
+    @property
+    def source_paths(self) -> tuple[str, ...]:
+        """All required implementation paths, or () if the listing cannot take sources."""
+        return source_paths(self._modules) if len(self._modules) <= _FILES else ()
+
+    def with_sources(
+        self, sources: Mapping[str, str], *, expected_commit: str
+    ) -> SourceCatalog | None:
+        """Index the caller's authorized, unmodified checkout in memory, or return None.
+
+        Check repository, revision and access before supplying the complete texts.
+        The listing can confirm byte and line counts but cannot verify file contents.
+        """
+        return source_catalog(self, sources, expected_commit)
 
     def _linked(self, anchors: tuple[str, ...]) -> tuple[str, ...]:
         """Use a path for each distinct named endpoint, preserving mention order."""
@@ -72,11 +104,17 @@ class FileCatalog:
         query = query.strip()
         if self.commit != expected_commit or not query or len(query) > 256 or not query.isascii():
             return ()
-        if looks_named(query):
-            paths = {d.path for d in self._matches(query.replace("::", "."))}
+        name, implementation = definition_reference(query)
+        if looks_named(name):
+            matches = self._matches(name.replace("::", "."))
+            # A contract and the code implementing it can live in different files.
+            if implementation and any(d.kind != "function" for d in matches):
+                return ()
+            paths = {d.path for d in matches}
             return tuple(paths) if len(paths) == 1 else ()
         if anchors := _ordered_anchors(query):
-            return self._linked(anchors)
+            named = self._linked(anchors)
+            return _locations(query, named or connected(query, anchors, self._owners, self._links))
         if query.isidentifier():
             matches = self._matches(query)
             if matches:
@@ -89,7 +127,8 @@ class FileCatalog:
                     and d.qualified == d.path[:-3].replace("/", ".") + "::" + query
                 ]
                 return tuple(top) if len(top) == 1 and len(matches) > 1 else ()
-        return match(self._modules, query)
+        answer = _locations(query, match(self._modules, query))
+        return answer or connected(query, (), self._owners, self._links)
 
 
 def _declaration(path: str, loc: int, row: Any) -> _Declaration | None:
@@ -183,6 +222,7 @@ def from_files(
     *,
     path_prefix: str = "",
     extension: str = "",
+    include_links: bool = False,
 ) -> FileCatalog | None:
     """A missing or cut file could contain a conflicting declaration."""
     files, state = reply.get("files"), reply.get("as_of")
@@ -212,6 +252,7 @@ def from_files(
         return None
     owners: dict[str, list[_Declaration]] = defaultdict(list)
     modules: list[Topic] = []
+    by_file: list[list[_Declaration]] = []
     paths: set[str] = set()
     count = 0
     for row in files:
@@ -230,13 +271,22 @@ def from_files(
         ):
             return None
         paths.add(path)
+        by_file.append(records)
         if implementation_path(path):
-            modules.append(_module(path, records))
+            modules.append(_module(path, records, row))
             for record in records:
                 owners[record.name].append(record)
     if not owners:
         return None
     by_name = MappingProxyType({k: tuple(v) for k, v in owners.items()})
     return FileCatalog(
-        org, namespace, commit, trace, path_prefix, extension, by_name, tuple(modules)
+        org,
+        namespace,
+        commit,
+        trace,
+        path_prefix,
+        extension,
+        by_name,
+        tuple(modules),
+        read_links(files, by_file) if include_links else (),
     )

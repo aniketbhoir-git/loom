@@ -135,6 +135,12 @@ VECTOR_COLUMNS: Final[Mapping[tuple[str, str], VectorClass | Excluded]] = Mappin
         ("memory_vectors_staging", "embedding"): Excluded(
             "the memory staging table: a build's copy of memory_embeddings.embedding"
         ),
+        ("memory_chunk_vectors", "embedding"): Excluded(
+            "the memory chunk graph table: a copy of memory_chunks.embedding"
+        ),
+        ("memory_chunk_vectors_staging", "embedding"): Excluded(
+            "the memory chunk staging table: a build's copy of memory_chunks.embedding"
+        ),
         **{
             (f"{cls}_{kind}", "embedding"): Excluded(
                 f"the {cls} {what}: a copy of the vectors of the class's indexed base tables"
@@ -468,7 +474,7 @@ CLASS_TABLES: Final[Mapping[VectorClass, tuple[ClassTables, ...]]] = MappingProx
         ),
         "memory": (
             ClassTables("loom.memory_embeddings", _MEMORY_STATE, ("loom.memory_vectors",)),
-            ClassTables("loom.memory_chunks", _MEMORY_STATE),
+            ClassTables("loom.memory_chunks", _MEMORY_STATE, ("loom.memory_chunk_vectors",)),
         ),
         "code": _shared(
             "code", "code_chunks", "code_chunks_prefix", "code_summaries", "code_answers"

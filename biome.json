@@ -18,6 +18,7 @@
       "!scripts/**/*.json",
       "!schemas/loom-settings.schema.json",
       "!sdk/testdata/stable_op_vectors.json",
+      "!sdk/testdata/refusal_vectors.json",
       "!source_worker/tests/fixtures/worker_ops.json",
       "!integrations/claude-code-plugin/evals/mocks",
       "!dev/seccomp",

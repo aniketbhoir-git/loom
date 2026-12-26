@@ -1152,6 +1152,7 @@ Which indexed files have this NAME — an rg-style glob (`tests/queries/0_statel
 | `path_prefix` | `str` | `''` | Only paths under this prefix; '' = no prefix filter. |
 | `limit` | `int` | `50` | At most this many files (1..500). |
 | `include_declarations` | `bool` | `False` | Include indexed callable and type declarations only for a complete, fresh listing. |
+| `include_links` | `bool` | `False` | Include observed calls and inheritance between files with include_declarations. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |

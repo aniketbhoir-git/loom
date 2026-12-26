@@ -21,16 +21,27 @@ three-way plan still plans the term; a base's ref takes its id form from its rep
 alone, so one written as a path, or whose code is gone, is removed when the file drops or
 replaces it, one in no repository the caller reads stays text, and a base's terms do not
 count against the refs bound; a file's ref that names a stored ref in another form is not
-read in the index; and the facet fields a derived rule projects are read once per plan,
-before the claim when the file states the rule."""
+read in the index; the facet fields a derived rule projects are read once per plan,
+before the claim when the file states the rule; a file of retired subtypes, under a
+type it adds or one retired too, applies to an empty namespace; a retire under a type the
+file adds is written before every add, so the add may take its names, and `skip` keeps it
+when the add is refused; a hide of a seed relation the namespace stores no row of is
+written before a term that takes its words; tune drafts' rejects sent as one file with
+`create_only` store, column for column, the rows their registers store; an export at the
+document bound applies back, while one past it is refused with how to apply it in parts,
+each of which applies back; a part's base cut from the earlier whole version applies a
+term that moved between parts, and retires once what no part holds; and parts whose
+writes need each other's apply in passes with `on_refusal: skip` until a pass refuses no
+term."""
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
 import json
+import re
 from collections import Counter
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -40,17 +51,23 @@ import pytest
 
 from server.auth import authz, machines, reach
 from server.code.app.repo_scope import Repository
-from server.core.errors import BackendUnavailableError, OverloadedError, ValidationError
+from server.core.errors import (
+    BackendUnavailableError,
+    OverloadedError,
+    PreconditionFailedError,
+    ValidationError,
+)
 from server.identity.api.models_ontology_files import (
     NamespaceApplyOntologyInput,
     NamespaceApplyOntologyOutput,
+    NamespaceExportOntologyInput,
     NamespacePlanOntologyInput,
     NamespacePlanOntologyOutput,
 )
-from server.identity.app import code_refs, namespace_kinds, ontology_lease
+from server.identity.app import code_refs, namespace_kinds, ontology_files, ontology_lease
 from server.identity.app import namespace_ontology as onto
 from server.identity.app import ontology_plan_apply as opa
-from server.identity.domain import relation_map, relations
+from server.identity.domain import ontology_doc, ontology_offer, relation_map, relations
 from server.identity.store import ontology_files as files_store
 from server.knowledge.app import facet_reads
 from server.knowledge.domain.entity_catalog import ENTITY_CATALOG_MIGRATION
@@ -273,6 +290,83 @@ def _counted(built: Counter[str], name: str, real: Any) -> Any:
     return call
 
 
+# Tune drafts rejected while `order` was stored since the drafts were read.
+_REJECTED: list[dict[str, Any]] = [
+    {
+        "kind": "entity_type",
+        "name": "customer",
+        "description": "One row per paying customer.",
+        "code_refs": [f"{READ}:models/customer.py#Customer"],
+    },
+    {"kind": "relation_verb", "name": "manag_by", "description": ""},
+    {"kind": "entity_type", "name": "order", "description": ""},
+]
+
+
+async def _rejected_one_by_one() -> None:
+    """Each draft's reject as the tune card sends it: a register, refused once the name is
+    stored."""
+    *new, stored = _REJECTED
+    for draft in new:
+        await _register(status="tombstoned", if_match_sha256="absent", **draft)
+    with pytest.raises(PreconditionFailedError):
+        await _register(status="tombstoned", if_match_sha256="absent", **stored)
+
+
+async def _rejected_as_one_file() -> None:
+    """The rejects the dashboard holds as the page goes, sent as one apply."""
+    document = _doc(*({**draft, "status": "retired"} for draft in _REJECTED))
+    await _apply(document, mode="create_only", on_refusal="skip", keep_source=True)
+
+
+async def _stored_after(
+    send: Callable[[], Awaitable[None]], table: Ontology, ref_rows: RefRows
+) -> tuple[list[dict[str, Any]], list[tuple[str, list[str], list[str]]]]:
+    """The rows and ref rows `send` leaves in a namespace that stored `order` alone, after
+    the fake table and the namespace's cached vocabulary are emptied: a second send does
+    not see the first's rows."""
+    table.ch.calls.clear()
+    ref_rows.writes.clear()
+    onto.forget("acme", "eng")
+    await _register(kind="entity_type", name="order", description="Stored since.")
+    await send()
+    return table.final(), list(ref_rows.writes)
+
+
+async def test_tune_rejects_sent_as_one_file_store_the_rows_their_registers_store(
+    table: Ontology,
+    fleet: list[int],
+    clock: list[datetime],
+    refs: Refs,
+    ref_rows: RefRows,
+) -> None:
+    """Fails when the apply the dashboard sends as the page goes stores a held reject
+    otherwise than its register: any column of a row, the write times included since the
+    clock stands still, or its ref rows. Both store a new term retired, never accepted,
+    with its description, code refs and no source, and leave a name stored since as it
+    is."""
+    registered = await _stored_after(_rejected_one_by_one, table, ref_rows)
+    applied = await _stored_after(_rejected_as_one_file, table, ref_rows)
+    assert applied == registered
+    rows, writes = registered
+    stored = {
+        r["name"]: (r["status"], r["description"], r["code_refs"], r["ever_accepted"], r["source"])
+        for r in rows
+    }
+    assert stored == {
+        "customer": (
+            "tombstoned",
+            "One row per paying customer.",
+            _REJECTED[0]["code_refs"],
+            0,
+            "",
+        ),
+        "manag_by": ("tombstoned", "", [], 0, ""),
+        "order": ("accepted", "Stored since.", [], 1, ""),
+    }
+    assert writes == [("entity_type/customer", _REJECTED[0]["code_refs"], [f"code-{READ}"])]
+
+
 async def test_keep_source_keeps_each_term_s_recorded_source(
     table: Ontology, fleet: list[int], clock: list[datetime]
 ) -> None:
@@ -463,6 +557,136 @@ async def test_a_plan_whose_file_versions_were_not_read_says_so(
     out = await _plan(_doc({"name": "customer"}), source=SOURCE)
     assert out.last_applied is None and out.totals == {"add": 1}
     assert degradations.current() == ["namespace.plan_ontology: files_unread (ConnectionError)"]
+
+
+async def test_a_plan_answers_how_many_types_extraction_offers_per_input(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when a plan answers another offer size than extraction's."""
+    await _register(kind="entity_type", name="service")
+    out = await _plan(_doc({"name": "customer"}))
+    assert out.offered_per_input == ontology_offer.OFFERED_ONTOLOGY_NAMES
+    assert out.types_accepted == 1
+
+
+async def test_a_file_of_retired_subtypes_applies_to_an_empty_namespace(
+    table: Ontology, fleet: list[int], clock: list[datetime], ms_clock: list[datetime]
+) -> None:
+    """Fails when an apply checks a retired type's parent type before the row that adds
+    it, or refuses a parent type that is retired too: the export of a namespace holding a
+    retired subtype, or a subtree retired with its subtypes, would not apply elsewhere. A
+    parent type no row names is still refused."""
+    document = _doc(
+        {"name": "service"},
+        {"name": "microservice", "parent_type": "service", "status": "retired"},
+        {"name": "legacy", "status": "retired"},
+        {"name": "daemon", "parent_type": "legacy", "status": "retired"},
+    )
+    out = await _apply(document)
+    assert (out.applied.written, out.totals) == (4, {"add": 4})
+    stored = {name: (r["status"], r["parent_type"]) for name, r in _stored(table).items()}
+    assert stored == {
+        "daemon": ("tombstoned", "legacy"),
+        "legacy": ("tombstoned", ""),
+        "microservice": ("tombstoned", "service"),
+        "service": ("accepted", ""),
+    }
+    orphan = _doc({"name": "worker", "parent_type": "missing", "status": "retired"})
+    row = {r.name: r for r in (await _plan(orphan)).rows}["worker"]
+    assert row.action == "refused" and row.refusal is not None
+    assert (row.refusal.reason, row.refusal.field) == ("parent_type_unknown", "parent_type")
+
+
+async def test_an_apply_retires_a_type_under_the_parent_type_that_takes_its_alias(
+    table: Ontology, fleet: list[int], clock: list[datetime], ms_clock: list[datetime]
+) -> None:
+    """Fails when a retire under a parent type the apply adds waits for that add while the
+    add takes a name the retire frees: `service` is refused `alias_taken`, and `svc`
+    `parent_type_unknown`. Such a file is the export of a namespace that renamed `svc`,
+    applied to one that still holds it."""
+    await _register(kind="entity_type", name="svc")
+    document = _doc(
+        {"name": "svc", "parent_type": "service", "status": "retired"},
+        {"name": "service", "aliases": ["svc"]},
+        {"name": "legacy_worker", "parent_type": "service", "status": "retired"},
+    )
+    out = await _apply(document)
+    assert (out.applied.written, out.totals) == (3, {"add": 2, "change": 1})
+    stored = {name: (r["status"], r["parent_type"]) for name, r in _stored(table).items()}
+    assert stored == {
+        "legacy_worker": ("tombstoned", "service"),
+        "service": ("accepted", ""),
+        "svc": ("tombstoned", "service"),
+    }
+
+
+async def test_a_skipped_add_leaves_the_retire_under_it_written(
+    table: Ontology, fleet: list[int], clock: list[datetime], ms_clock: list[datetime]
+) -> None:
+    """Fails when the retire of `svc` under `service` is refused, or held back, once a check
+    refuses the add of `service` after it: the retire is checked first, so `skip` keeps it,
+    and the restore that makes `svc` live refuses the missing parent type."""
+    await _register(kind="entity_type", name="svc")
+    await _register(kind="entity_type", name="team", aliases=["crew"])
+    document = _doc(
+        {"name": "svc", "parent_type": "service", "status": "retired"},
+        {"name": "service", "aliases": ["svc", "crew"]},
+    )
+    out = await _apply(document, on_refusal="skip")
+    assert [t.name for t in out.applied.skipped] == ["service"]
+    stored = _stored(table)
+    assert "service" not in stored
+    assert (stored["svc"]["status"], stored["svc"]["parent_type"]) == ("tombstoned", "service")
+    clock[0] += timedelta(seconds=5)
+    with pytest.raises(ValidationError) as restore:
+        await _register(kind="entity_type", name="svc", parent_type="service", status="accepted")
+    assert restore.value.extra == {"reason": "parent_type_unknown", "field": "parent_type"}
+
+
+async def test_an_apply_retires_every_type_before_the_parent_types_it_adds(
+    table: Ontology, fleet: list[int], clock: list[datetime], ms_clock: list[datetime]
+) -> None:
+    """Fails when the retire of `old`, which sorts first and names the added `service`,
+    brings `service` in before the retire of `svc` frees the alias `service` takes."""
+    await _register(kind="entity_type", name="old")
+    await _register(kind="entity_type", name="svc")
+    document = _doc(
+        {"name": "old", "parent_type": "service", "status": "retired"},
+        {"name": "svc", "parent_type": "legacy", "status": "retired"},
+        {"name": "legacy"},
+        {"name": "service", "aliases": ["svc"]},
+    )
+    out = await _apply(document)
+    assert (out.applied.written, out.totals) == (4, {"add": 2, "change": 2})
+    stored = {name: (r["status"], r["parent_type"]) for name, r in _stored(table).items()}
+    assert stored == {
+        "legacy": ("accepted", ""),
+        "old": ("tombstoned", "service"),
+        "service": ("accepted", ""),
+        "svc": ("tombstoned", "legacy"),
+    }
+
+
+async def test_an_apply_hides_a_seed_relation_with_no_row_before_a_term_takes_its_words(
+    table: Ontology, fleet: list[int], clock: list[datetime], ms_clock: list[datetime]
+) -> None:
+    """Fails when an apply checks a term that takes a seed relation's name or alias before
+    the hide that frees them, for a seed relation the namespace stores no row of: the
+    attribute `references` is refused `name_taken`, and the entity type `link`
+    `alias_taken` by `related_to`, as both kinds sort before relation verbs."""
+    document = _doc(
+        {"kind": "relation_verb", "name": "references", "hide": "seed"},
+        {"kind": "attribute", "name": "references"},
+        {"name": "link", "aliases": ["related_to"]},
+    )
+    out = await _apply(document)
+    assert (out.applied.written, out.totals) == (3, {"add": 3})
+    stored = {(r["kind"], r["name"]): (r["status"], r["aliases"]) for r in table.final()}
+    assert stored == {
+        ("attribute", "references"): ("accepted", []),
+        ("entity_type", "link"): ("accepted", ["related_to"]),
+        ("relation_verb", "references"): ("tombstoned_follows", []),
+    }
 
 
 def _no_ref_read(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -945,3 +1169,190 @@ async def test_the_facets_a_rule_projects_are_read_once_per_plan_before_the_clai
     edited = _doc({**plain, "description": "Issues a change reaches."})
     [row] = [r for r in (await _plan(edited, base=_doc(plain))).rows if r.name == "affects"]
     assert (row.action, held) == ("change", [False])
+
+
+async def test_an_export_at_the_document_bound_applies_back_and_one_past_it_in_parts(
+    table: Ontology, fleet: list[int], clock: list[datetime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an export at the document bound does not apply back, or when the refusal
+    of one past it does not say how to apply it. The bound is lowered to the export's size,
+    where the export plans every term `same`; a byte lower it is refused, and its parts,
+    each a run of its terms under the file's head, apply back, each planning its own terms
+    `same` and leaving the others untouched."""
+    names = ("customer", "invoice", "order", "refund")
+    for name in names:
+        await _register(kind="entity_type", name=name, description=f"A {name} of the shop.")
+    exported = await ontology_files.handle_namespace_export_ontology(
+        NamespaceExportOntologyInput(org="acme", namespace="eng")
+    )
+    text = exported.document
+    monkeypatch.setattr(ontology_doc, "MAX_BYTES", len(text.encode()))
+    planned = await _plan(text, format="yaml")
+    assert {r.name: r.action for r in planned.rows} == dict.fromkeys(names, "same")
+    assert (await _apply(text, format="yaml")).applied.written == 0
+    bound = len(text.encode()) - 1
+    monkeypatch.setattr(ontology_doc, "MAX_BYTES", bound)
+    with pytest.raises(ValidationError) as caught:
+        await _apply(text, format="yaml")
+    extra = caught.value.extra
+    assert (extra["reason"], extra["size"], extra["limit"]) == (
+        "document_too_large",
+        bound + 1,
+        bound,
+    )
+    assert "; split it into parts of at most " in caught.value.message
+    head, *terms = re.split(r"(?m)^(?=  - kind: )", text)
+    assert len(terms) == len(names)
+    for held, run in ((names[:2], terms[:2]), (names[2:], terms[2:])):
+        part = head + "".join(run)
+        planned = await _plan(part, format="yaml")
+        actions = {r.name: r.action for r in planned.rows}
+        assert actions == {n: "same" if n in held else "untouched" for n in names}
+        assert (await _apply(part, format="yaml")).applied.written == 0
+
+
+def _cut(terms: list[dict[str, Any]], *names: str) -> str:
+    """A part: the document of the terms of `terms` named `names`."""
+    return _doc(*(t for t in terms if t["name"] in names))
+
+
+async def test_a_part_s_base_cut_from_the_earlier_whole_version_follows_a_moved_term(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when a term that moved to another part between two versions is retired by the
+    part it left or conflicts in the part it joined, under the documented base: the
+    earlier version, all its parts, cut to the terms the part holds now, and in one part
+    also the earlier terms no part holds now, which that part alone retires."""
+    v1 = [{"name": n, "description": f"A {n} of the shop."} for n in ("customer", "invoice")]
+    v1 += [{"name": n, "description": f"A {n} of the shop."} for n in ("order", "refund")]
+    for part in (_cut(v1, "customer", "invoice"), _cut(v1, "order", "refund")):
+        assert (await _apply(part)).applied.written == 2
+    # an edit made in Loom since, which only Loom changed
+    said = {"description": "A invoice of the shop.", "usage_notes": "Billed monthly."}
+    await _register(kind="entity_type", name="invoice", **said)
+    # v2: customer grew, so invoice moved to the second part with a new description, and
+    # refund left the file
+    v2 = [
+        {"name": "customer", "description": "A paying account, with its plan and its seats."},
+        {"name": "invoice", "description": "A bill sent to a customer."},
+        {"name": "order", "description": "A order of the shop."},
+    ]
+    first, second = _cut(v2, "customer"), _cut(v2, "invoice", "order")
+    # each part's earlier part as its base retires invoice from the first part, and plans
+    # it both_added in the second
+    naive = await _plan(first, base=_cut(v1, "customer", "invoice"), prune=True)
+    assert {r.name: r.action for r in naive.rows}["invoice"] == "retire"
+    naive = await _plan(second, base=_cut(v1, "order", "refund"))
+    [row] = [r for r in naive.rows if r.name == "invoice"]
+    assert (row.action, row.cause) == ("conflict", "both_added")
+    # the documented bases: v1 cut to each part's terms, refund in the first alone
+    out = await _apply(first, base=_cut(v1, "customer", "refund"), prune=True)
+    assert out.totals == {"change": 1, "retire": 1, "untouched": 2}
+    out = await _apply(second, base=_cut(v1, "invoice", "order"), prune=True)
+    assert out.totals == {"change": 1, "same": 1, "untouched": 2}
+    stored = _stored(table)
+    assert stored["invoice"]["description"] == "A bill sent to a customer."
+    assert stored["invoice"]["usage_notes"] == "Billed monthly."
+    assert stored["customer"]["description"] == v2[0]["description"]
+    assert (stored["refund"]["status"], stored["order"]["status"]) == ("tombstoned", "accepted")
+
+
+async def _in_passes(parts: list[str]) -> list[list[str]]:
+    """The terms each pass refuses, applying `parts` in turn with `on_refusal: skip` until
+    a pass refuses no term."""
+    refused_by_pass: list[list[str]] = []
+    while not refused_by_pass or refused_by_pass[-1]:
+        refused: list[str] = []
+        for part in parts:
+            out = await _apply(part, on_refusal="skip")
+            refused += [t.name for t in out.applied.skipped]
+        refused_by_pass.append(refused)
+        assert len(refused_by_pass) <= len(parts)
+    return refused_by_pass
+
+
+async def test_parts_whose_writes_need_each_other_apply_in_passes_until_none_is_refused(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when a part whose term needs another part's write first is not refused alone,
+    or when applying the parts in turn with `on_refusal: skip` until a pass refuses no term
+    does not land a parent chain split over three parts, the child first."""
+    chain = [
+        {"name": "a_leaf", "parent_type": "b_mid"},
+        {"name": "b_mid", "parent_type": "c_root"},
+        {"name": "c_root"},
+    ]
+    assert await _in_passes([_doc(term) for term in chain]) == [["a_leaf", "b_mid"], ["a_leaf"], []]
+    stored = _stored(table)
+    assert {n: (r["status"], r["parent_type"]) for n, r in stored.items()} == {
+        "a_leaf": ("accepted", "b_mid"),
+        "b_mid": ("accepted", "c_root"),
+        "c_root": ("accepted", ""),
+    }
+
+
+async def test_an_alias_moved_to_a_term_of_an_earlier_part_lands_in_the_second_pass(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when an alias the file moves from a term of the second part to a term of the
+    first is not refused alone in the first pass, while the term that holds it in Loom
+    still does, or does not land once the second part freed it."""
+    await _apply(_doc({"name": "customer"}, {"name": "invoice", "aliases": ["bill"]}))
+    parts = [_doc({"name": "customer", "aliases": ["bill"]}), _doc({"name": "invoice"})]
+    [row] = [r for r in (await _plan(parts[0])).rows if r.name == "customer"]
+    assert row.refusal is not None and row.refusal.reason == "alias_taken"
+    assert await _in_passes(parts) == [["customer"], []]
+    stored = _stored(table)
+    assert (list(stored["customer"]["aliases"]), list(stored["invoice"]["aliases"])) == (
+        ["bill"],
+        [],
+    )
+
+
+def _seed_state(table: Ontology, name: str) -> tuple[Any, ...]:
+    """A seed relation's stored row as a prune moves it: its status, its relation fields
+    and its usage notes."""
+    row = _stored(table)[name]
+    return (row["status"], row["inverse"], list(row["aliases"]), row["usage_notes"])
+
+
+async def test_a_prune_sent_again_with_its_base_leaves_a_followed_copy_as_it_left_it(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when a prune applied again under the same base, as a pass of a file in parts
+    or the rerun `files_unrecorded` asks for, steps a seed copy it already followed on to
+    a follow without its usage notes: the second apply writes nothing, and the namespace
+    holds what one apply left."""
+    copy = {"kind": "relation_verb", "name": "references", "copy_of": "seed"}
+    copy |= {"inverse": "cites", "usage_notes": "Only for citations."}
+    base = _doc({"name": "customer"}, copy)
+    assert (await _apply(base)).applied.written == 2
+    dropped = _doc({"name": "customer"})
+    first = await _apply(dropped, base=base, prune=True)
+    assert (first.applied.written, first.totals["follow"]) == (1, 1)
+    once = _seed_state(table, "references")
+    assert once == ("follows", "", [], "Only for citations.")
+    again = await _apply(dropped, base=base, prune=True)
+    assert (again.applied.written, "follow" in again.totals) == (0, False)
+    assert _seed_state(table, "references") == once
+
+
+async def test_a_dropped_hide_applied_three_times_shows_once(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when each apply of a prune under the same base moves a dropped hide a step
+    further: shown as a copy, then followed, then followed without its usage notes."""
+    hide = {"kind": "relation_verb", "name": "blocks", "hide": "seed"}
+    hide |= {"inverse": "held_up_by", "usage_notes": "Only for work items."}
+    base = _doc({"name": "customer"}, hide)
+    assert (await _apply(base)).applied.written == 2
+    dropped = _doc({"name": "customer"})
+    first = await _apply(dropped, base=base, prune=True)
+    assert (first.applied.written, first.totals["show"]) == (1, 1)
+    once = _seed_state(table, "blocks")
+    # shown as a copy: a seed row that follows the seed with relation fields of its own
+    assert once == ("follows", "held_up_by", [], "Only for work items.")
+    for _ in range(2):
+        again = await _apply(dropped, base=base, prune=True)
+        assert again.applied.written == 0
+        assert _seed_state(table, "blocks") == once

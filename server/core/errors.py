@@ -1444,8 +1444,10 @@ class PreconditionFailedError(LoomServerError):
     `knowledge.suites.decision_label` answers it with `reason: "task_closed"` for an
     action other than `list` while the namespace has no open task, or naming a closed
     one; `"item_changed"` for a label of an item whose document changed after it was
-    labelled, or, with each pinned revision by item in `revisions`, of an item the label
-    is read from that is pinned at another revision than the one it was read at;
+    labelled, or with a pointer to such an item or to one whose document is gone, each
+    named in `items`, or, with each pinned revision by item in `revisions`, of an item
+    the label is read from that is pinned at another revision than the one it was read
+    at;
     `"stale"`, with the current `label_version`, for an `if_version` of another version;
     `"both_labelled"` for a label that would replace one once the item's other label is
     in; `"not_disputed"` for an adjudication of an item whose labels agree; and
@@ -2295,11 +2297,12 @@ class OverloadedError(LoomServerError):
     replica does not read public grants, a live source's add, rotate or remove while a
     live replica lacks the live source tables, a `decision.record` that sends `owner`,
     `due` or `evidence`, a person erasure (`erasure.request`, scope `speaker`) whose
-    preview record holds a derived document, memory or shadow row, and a
+    preview record holds a derived document, memory or shadow row, a
     group consent (`delegation.admin_consent.set`) or a member's opt-out of one
-    (`delegation.revoke`), and a `content.screen_terms.set` while a live replica lacks the
-    outbound screen's terms table; a live source's add, rotate or remove while another change of
-    the namespace's live sources holds their claim (`retry_after_s` 1; nothing was
+    (`delegation.revoke`), a `content.screen_terms.set` while a live replica lacks the
+    outbound screen's terms table, and a `learnings.review` promote of a proposed live
+    operation, which a later build approves; a live source's add, rotate or remove while
+    another change of the namespace's live sources holds their claim (`retry_after_s` 1; nothing was
     written); an archive import
     while the org already runs `knowledge_source_archive_jobs_max_per_org` jobs (`reason: "busy"`,
     `retry_after_s` 60; nothing was written); an archive import's undo while a document
@@ -2351,8 +2354,8 @@ class OverloadedError(LoomServerError):
     `knowledge.source.update` that sends mail fields while a store of people's addresses
     the personal-mailbox guard reads cannot be read (`reason: "person_stores_unread"`,
     `retry_after_s` 5; nothing was written).
-    Safe to resend on an idempotent op, when it came before the handler ran, or when it
-    names `retryable`; `retry_after_s` is the wait."""
+    Safe to resend on an idempotent op, when it came before the handler ran, or when the
+    raise names `retryable` itself; `retry_after_s` is the wait."""
 
     code = "OVERLOADED"
     status_code = 503
@@ -2494,6 +2497,8 @@ class BackendUnavailableError(LoomServerError):
     moved again after the read had read the directory a second time, and a namespace's
     writer with `reason: "namespace_restoring"` and a 30 s wait while its namespace is being
     restored: resend the call.
+    `memory.instructions_plan` answers it when each of its two passes read a memory
+    that changed between the pass's two reads of it: resend the call.
     `code.draft_doc` answers it with `reason: "index_unread"` when the repository's index
     could not be read before anything was drafted: resend the call.
     `facts.list`, `facts.related` and `facts.traverse` with a type filter, and
@@ -3249,6 +3254,19 @@ def error_class(code: str, status: int) -> tuple[ErrorCategory, bool]:
     if status >= 500:
         return "internal", False
     return "input", False
+
+
+def coded_statuses() -> dict[str, int]:
+    """Every `LoomServerError` code and its HTTP status, for a failure recorded by its
+    code alone. Walked on each call, not cached: a subclass imported later must not read
+    as a code no class declares."""
+    out: dict[str, int] = {}
+    stack: list[type[LoomServerError]] = [LoomServerError]
+    while stack:
+        cls = stack.pop()
+        out[cls.code] = int(cls.status_code)
+        stack.extend(cls.__subclasses__())
+    return out
 
 
 def classified(detail: dict[str, Any], status: int) -> dict[str, Any]:

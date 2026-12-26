@@ -27,6 +27,8 @@ from server.core.errors import (
     OverloadedError,
     PreconditionFailedError,
     ValidationError,
+    classified,
+    handler_failure_detail,
 )
 from server.knowledge.api.models_archive_import import KnowledgeSourceImportArchiveInput
 from server.knowledge.app import archive_import, sources
@@ -514,6 +516,10 @@ async def test_an_unknown_or_foreign_job_reads_as_a_cancel_s_unknown_one(w: Worl
 async def test_an_owed_publication_answers_retry_before_anything_is_counted(
     w: World, monkeypatch: pytest.MonkeyPatch, dry_run: bool
 ) -> None:
+    """Fails when the op, which is not idempotent, answers an undo's dry run or confirm
+    that waits on a publication as a call that may have written (`retryable: false`), or
+    when the refused call counts, takes a claim, or writes a decision or an audit row. The
+    body is built as HTTP builds it."""
     job = _done(w)
     _write(w, job, *_addresses(1))
     if dry_run:
@@ -530,11 +536,17 @@ async def test_an_owed_publication_answers_retry_before_anything_is_counted(
 
     e = await _refused(undo_job=job.job_id, **mode)
 
-    assert isinstance(e, OverloadedError)
-    assert e.extra == {"retry_after_s": 30, "reason": "publication_pending"}
+    assert isinstance(e, OverloadedError) and e.status_code == 503
+    assert e.extra == {"retry_after_s": 30, "reason": "publication_pending", "retryable": True}
+    op = OPERATIONS_BY_NAME["knowledge.source.import_archive"]
+    body = classified(handler_failure_detail(e.to_detail(), 503, op.idempotent), 503)
+    assert (op.idempotent, body["code"]) == (False, "OVERLOADED")
+    assert (body["reason"], body["retryable"]) == ("publication_pending", True)
+    # The reason has no row of its own: the body names the wait and no step.
+    assert (body["retry_after_s"], body.get("next_step")) == (30, None)
     assert asked == [(ORG, NS, PREFIX, SYNC_WORKER_ACTOR, "", 1, {"tombstones": True})]
-    assert not w.jobs.copy_reads and not w.jobs.inserts
-    assert not any(s.startswith("claim") for s in w.order)
+    assert not w.jobs.copy_reads and not w.jobs.inserts and not w.audits
+    assert w.order == ["fleet", "source"]
 
 
 # ---- the modes and a cancel ------------------------------------------------------------------

@@ -2,12 +2,14 @@
 
 `content.screen` runs the outbound screen (`outbound_screen.screen`) over a host's text
 for a destination wider than the caller, under the caller's org's terms; for the caller
-alone it screens nothing. An org admin keeps the terms with the two term ops, which refuse
-an org argument that names no one org (`org_admin.one_org`): a set is refused until every
-live replica runs the terms table's migration, and refused whole when a term is invalid or
-it grows the list past `outbound_screen_terms_max`; one that shrinks a list the limit was
-lowered under passes. No answer, refusal or log line quotes a term: a refused term is
-named by its index.
+alone it screens nothing. A screen that could not run is refused 503 `screen_unavailable`
+with a retry hint, except one whose classifier is set under `LOOM_LLM_PROVIDER=none`,
+refused 409 `LLM_DISABLED`, which no retry ends. An org admin keeps the terms with the two
+term ops, which refuse an org argument that names no one org (`org_admin.one_org`): a set
+is refused until every live replica runs the terms table's migration, and refused whole
+when a term is invalid or it grows the list past `outbound_screen_terms_max`; one that
+shrinks a list the limit was lowered under passes. No answer, refusal or log line quotes a
+term: a refused term is named by its index.
 """
 
 from __future__ import annotations
@@ -17,7 +19,7 @@ from dataclasses import replace
 from server.auth import machines, reach
 from server.auth.context import current_auth
 from server.core.ch import get_client
-from server.core.errors import BackendUnavailableError, ValidationError
+from server.core.errors import BackendUnavailableError, LLMDisabledError, ValidationError
 from server.identity.app.org_admin import one_org
 from server.knowledge.api.models_content_screen import (
     ContentScreenInput,
@@ -61,13 +63,18 @@ async def handle_content_screen(inp: ContentScreenInput) -> ContentScreenOutput:
             reason="screen_text_too_long",
             field="text",
         )
-    destination = reach.parse_audience(inp.destination)
+    destination = reach.parse_audience(inp.destination, field="destination")
     enabled = bool(settings.outbound_screen_enabled)
     if not beyond_caller(inp.org, destination):
         return ContentScreenOutput(
             verdict="pass", screened=False, redacted=inp.text, enabled=enabled
         )
     out = await outbound_screen.screen(inp.org, [inp.text])
+    if out.reason == "llm_disabled":
+        raise LLMDisabledError(
+            "The outbound screen's classifier (outbound_screen_classifier_model) needs the "
+            "server's LLM, and LOOM_LLM_PROVIDER=none runs no server-side LLM job"
+        )
     if out.verdict == "unavailable":
         raise BackendUnavailableError(
             "The outbound screen could not run; retry, or ask an org admin to check it",
@@ -92,7 +99,7 @@ async def handle_content_screen_terms_set(
     for i, t in enumerate(inp.add):
         if problem := term_problem(t.term):
             raise ValidationError(f"add[{i}]: {problem}", reason="term_invalid", field="add")
-    live = await outbound_screen.held(inp.org)
+    live = await outbound_screen.current_terms(inp.org)
     current: dict[str, tuple[str, Action]] = {t.term_id: (t.term, t.action) for t in live.terms}
     wanted = {term_id(t.term): (t.term.strip(), t.action) for t in inp.add}
     removed = {i for i in inp.remove if i in current and i not in wanted}
@@ -127,7 +134,7 @@ async def handle_content_screen_terms_list(
     inp: ContentScreenTermsListInput,
 ) -> ContentScreenTermsListOutput:
     one_org(inp.org)
-    live = await outbound_screen.held(inp.org)
+    live = await outbound_screen.current_terms(inp.org)
     rows = await store.page(inp.org, after=inp.after, limit=inp.limit + 1, contains=inp.contains)
     more = len(rows) > inp.limit
     rows = rows[: inp.limit]

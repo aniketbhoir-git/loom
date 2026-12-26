@@ -290,6 +290,297 @@ def test_window_follows_query_terms_then_the_nearest_hit() -> None:
     assert [line.number for line in anchor.lines] == [1, *range(25, 56)]
 
 
+@pytest.mark.parametrize(
+    ("query", "target"),
+    [
+        ("When is the region cached for Game-Region data?", 'return fields["game-region"]'),
+        ("When is the region cached for hex-encoded data?", "return hexencode(value)"),
+        (
+            "When is the region cached for local games with alternate codes?",
+            '"""Read local games."""\n    return self.alternate_code',
+        ),
+    ],
+)
+def test_a_phrase_in_the_implementation_can_outweigh_the_hit(query: str, target: str) -> None:
+    source = f"""def region():
+    return default
+def cached_region():
+    return cache
+def load():
+    {target}
+"""
+    result = python_edit_excerpt(query, [("a.py", 1)], {"a.py": source})
+    assert "load" in {line.method for line in result.lines}
+    assert "local games" not in result.context
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '"""Read local games."""\n    # alternate_code\n    return default',
+        '"""Read local games."""\n    return "alternate_code"',
+        '"""Read local games."""\n    def nested():\n        return alternate_code\n    return default',
+        '"""Read local games."""\n    return default',
+        "return alternate_code",
+    ],
+)
+def test_a_phrase_needs_support_from_code_and_docs(body: str) -> None:
+    source = f"""def region():
+    return default
+def cached_region():
+    return cache
+def load():
+    {body}
+"""
+    question = "When is the region cached for local games with alternate codes?"
+    result = python_edit_excerpt(question, [("a.py", 1)], {"a.py": source})
+    assert "load" not in {line.method for line in result.lines}
+
+
+def test_an_explicit_name_keeps_priority_over_an_unrelated_literal() -> None:
+    source = """def first():
+    return data
+def second():
+    return "game-region"
+def third():
+    return "game-region"
+"""
+    result = python_edit_excerpt("Check first() for Game-Region", [("a.py", 3)], {"a.py": source})
+    assert "first" in {line.method for line in result.lines}
+
+
+@pytest.mark.parametrize(
+    ("target", "methods"),
+    [
+        ("GET", {"Handler.GET", "metadata"}),
+        ("GET()", {"Handler.GET", "metadata"}),
+        ("Handler", {"Handler.GET", "Handler.POST"}),
+        ("API", {"metadata"}),
+    ],
+)
+def test_a_literal_preserves_a_named_declaration_or_owner(target: str, methods: set[str]) -> None:
+    source = """class Handler:
+    def GET(self):
+        return self.region
+    def POST(self):
+        return self.region
+def metadata():
+    return headers["game-region"]
+"""
+    query = f"How does {target} process the Game-Region?"
+    result = python_edit_excerpt(query, [("a.py", 2)], {"a.py": source})
+    assert {line.method for line in result.lines} == methods
+
+
+@pytest.mark.parametrize(
+    ("phrase", "partner"),
+    [
+        ("How does Handler process Game-Region?", "Handler.region"),
+        ("How does GET in Handler process Game-Region?", "Handler.GET"),
+    ],
+)
+def test_a_label_selects_a_method_within_a_named_owner(phrase: str, partner: str) -> None:
+    source = """class Handler:
+    def region(self):
+        return self.value
+    def game(self):
+        return self.value
+    def metadata(self):
+        return headers["game-region"]
+    def GET(self):
+        return self.value
+class Client:
+    def game_region(self):
+        return headers["game-region"]
+"""
+    result = python_edit_excerpt(phrase, [("a.py", 2)], {"a.py": source})
+    assert {line.method for line in result.lines} == {"Handler.metadata", partner}
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Check the parse method in Handler for Game-Region",
+        "Fix `parse` in Handler for Game-Region",
+        "Use parse in Handler for Game-Region",
+        "Fix parse for Game-Region",
+        "Check `parse` with Game-Region",
+        'Check "parse" for Game-Region',
+    ],
+)
+def test_a_lowercase_method_keeps_priority_over_labels(query: str) -> None:
+    source = """class Handler:
+    def region(self):
+        return self.value
+    def parse(self):
+        return self.value
+    def metadata(self):
+        return headers["game-region"]
+    def other(self):
+        return headers["game-region"]
+"""
+    result = python_edit_excerpt(query, [("a.py", 2)], {"a.py": source})
+    assert {line.method for line in result.lines} == {"Handler.parse", "Handler.metadata"}
+
+
+@pytest.mark.parametrize("label", ["Game-Region", "Remote-Game-Region", "Region-Game"])
+def test_a_label_component_is_an_owner_only_when_named_separately(label: str) -> None:
+    source = f"""class Handler:
+    def region(self):
+        return self.value
+    def game(self):
+        return self.value
+class Game:
+    def send(self):
+        return headers["{label.lower()}"]
+    def decode(self):
+        return headers["{label.lower()}"]
+"""
+    for target, expected in (
+        ("Handler", {"Handler.region", "Handler.game"}),
+        ("Game", {"Game.send", "Game.decode"}),
+    ):
+        query = f"How does {target} process {label}?"
+        result = python_edit_excerpt(query, [("a.py", 2)], {"a.py": source})
+        assert {line.method for line in result.lines} == expected
+
+
+@pytest.mark.parametrize(
+    ("expression", "method"),
+    [
+        ("1-discount()", "discount"),
+        ("base-discount()", "discount"),
+        ("value - discount()", "discount"),
+        ("1-Savings.rate()", "Savings.rate"),
+        ("price-Savings.rate()", "Savings.rate"),
+        ("1-Savings.rate", "Savings.rate"),
+    ],
+)
+def test_subtraction_preserves_an_explicit_reference(expression: str, method: str) -> None:
+    source = """def discount():
+    return 0.3
+def read():
+    return fields["unit-price"]
+def save():
+    return fields["unit-price"]
+class Savings:
+    def rate(self):
+        return self.value
+class Bill:
+    def rate(self):
+        return fields["unit-price"]
+"""
+    query = f"Why does {expression} give the wrong Unit-Price?"
+    result = python_edit_excerpt(query, [("a.py", 1)], {"a.py": source})
+    assert method in {line.method for line in result.lines}
+    if method == "Savings.rate":
+        assert {line.method for line in result.lines} == {method}
+
+
+@pytest.mark.parametrize(
+    "expression",
+    ["1-discount()", "discount()-Savings.rate()", "`discount` and Savings.rate()"],
+)
+def test_an_explicit_function_survives_competing_names_and_calls(expression: str) -> None:
+    source = """def discount():
+    return 0.3
+def calculate_wrong_unit_price():
+    return fields["unit-price"]
+def wrong_unit_price():
+    return fields["unit-price"]
+class Savings:
+    def rate(self):
+        return self.value
+"""
+    query = f"Why does {expression} calculate the wrong Unit-Price?"
+    result = python_edit_excerpt(query, [("a.py", 5)], {"a.py": source})
+    methods = {line.method for line in result.lines}
+    assert "discount" in methods
+    if "Savings" in expression:
+        assert methods == {"discount", "Savings.rate"}
+
+
+@pytest.mark.parametrize("name", ["`parse`", "'parse'", '"parse"'])
+def test_quoted_function_stays_with_the_label_on_its_result(name: str) -> None:
+    source = """def parse(data):
+    return Handler(data).metadata()
+class Handler:
+    def __init__(self, data):
+        self.data = data
+    def metadata(self):
+        return self.data["game-region"]
+"""
+    query = f"Why does {name} miss Game-Region on a Handler?"
+    result = python_edit_excerpt(query, [("a.py", 1)], {"a.py": source})
+    assert {line.method for line in result.lines} == {
+        "parse",
+        "Handler.metadata",
+        "Handler.__init__",
+    }
+
+
+def test_a_quoted_homonym_on_the_named_type_keeps_priority() -> None:
+    source = """def parse(data):
+    return data
+class Handler:
+    def parse(self):
+        return self.data
+    def metadata(self):
+        return self.data["game-region"]
+"""
+    query = "Why does `parse` miss Game-Region on a Handler?"
+    result = python_edit_excerpt(query, [("a.py", 1)], {"a.py": source})
+    assert {line.method for line in result.lines} == {"Handler.parse", "Handler.metadata"}
+
+
+def test_a_literal_on_a_homonym_cannot_replace_a_qualified_method() -> None:
+    source = """class Client:
+    def GET(self):
+        return self.headers["game-region"]
+class Handler:
+    def GET(self):
+        return self.region
+"""
+    query = "How does Handler.GET process the Game-Region?"
+    result = python_edit_excerpt(query, [("a.py", 2)], {"a.py": source})
+    assert {line.method for line in result.lines} == {"Handler.GET"}
+
+
+def test_repeated_method_name_needs_the_owner() -> None:
+    source = """class Window:
+    def save(self):
+        return self.parent
+    def open(self):
+        return self.parent
+class Dialog:
+    def open(self):
+        return self.window.open()
+class Panel:
+    def open(self):
+        return self.window.open()
+"""
+    question = "After saving a panel window, open it twice. Does open reuse the parent?"
+    result = python_edit_excerpt(question, [("a.py", 2)], {"a.py": source})
+    assert "Panel.open" in {line.method for line in result.lines}
+    assert "Window.open" not in {line.method for line in result.lines}
+    assert "Dialog.open" not in {line.method for line in result.lines}
+
+
+def test_a_window_keeps_evidence_before_the_strongest_line() -> None:
+    source = (
+        "def parse():\n    left = width[0]\n    right = width[1]\n"
+        + "    step()\n" * 22
+        + "    check_range_bounds()\n"
+        + "    step()\n" * 50
+    )
+    question = "Check range bounds after reading width"
+    result = python_edit_excerpt(question, [("a.py", 1)], {"a.py": source})
+    assert len(result.lines) == 32
+    assert "left = width[0]" in result.context
+    assert "right = width[1]" in result.context
+    assert "check_range_bounds()" in result.context
+
+
 def test_long_and_control_lines_are_omitted_without_splitting_or_rewriting_source() -> None:
     source = "def label():\n    a = 'a\x1bb'\n    b = '" + ("b" * 221) + "'\n    return a + b  "
     excerpt = python_edit_excerpt("label", [("a.py", 1)], {"a.py": source})
@@ -404,3 +695,280 @@ def test_sources_cover_exactly_the_ranked_paths(sources: Any) -> None:
 def test_invalid_query(query: Any) -> None:
     with pytest.raises(ValueError):
         python_edit_excerpt(query, [("a.py", 1)], {"a.py": "pass"})
+
+
+@pytest.mark.parametrize("invalid", [None, 0, 1, "false"])
+def test_compact_requires_a_boolean(invalid: Any) -> None:
+    with pytest.raises(ValueError, match="compact"):
+        python_edit_excerpt("read", [("a.py", 1)], {"a.py": "pass"}, compact=invalid)
+
+
+def test_compact_omits_a_weak_alternative_only_when_the_pair_is_long() -> None:
+    path = "reader.py"
+    first = "def read():\n    return fetch()\n"
+    second = "def nearby():\n    return 1\n"
+    hits = [(path, 1)]
+    short = {path: first + second}
+    assert python_edit_excerpt("read()", hits, short, compact=True) == python_edit_excerpt(
+        "read()", hits, short
+    )
+    long = {path: first + "def nearby():\n" + "    step()\n" * 40 + "    return 1\n"}
+    default = python_edit_excerpt("read()", hits, long)
+    assert len(default.lines) == 32
+    assert default == python_edit_excerpt("read()", hits, long, compact=False)
+    result = python_edit_excerpt("read()", hits, long, compact=True)
+    assert result.lines == default.lines[:2]
+    assert result.context == "# reader.py\n# read\n" + first.rstrip()
+
+
+def test_compact_keeps_two_named_methods_even_if_they_do_not_fit_together() -> None:
+    source = (
+        "class Reader:\n    def load(self):\n"
+        + "        step()\n" * 40
+        + "    def save(self):\n        return self.value\n"
+    )
+    result = python_edit_excerpt(
+        "Compare Reader.load and Reader.save", [("a.py", 2)], {"a.py": source}, compact=True
+    )
+    assert {line.method for line in result.lines} == {"Reader.load", "Reader.save"}
+    assert result.lines[-1].text == "        return self.value"
+
+
+def test_compact_keeps_a_helper_that_explains_the_error_in_a_short_caller() -> None:
+    source = """class Reader:
+    def run(self, text):
+        data = text.strip()
+        return self.decode(data)
+    def decode(self, data):
+        if not data:
+            raise ValueError("empty input")
+        if data == "null":
+            return None
+        if data == "0":
+            return 0
+        return int(data)
+"""
+    result = python_edit_excerpt(
+        "Reader.run fails on empty input. Return zero for empty input.",
+        [("reader.py", 2)],
+        {"reader.py": source},
+        compact=True,
+    )
+    assert {line.method for line in result.lines} == {"Reader.run", "Reader.decode"}
+    assert 'raise ValueError("empty input")' in result.context
+
+
+def test_compact_keeps_the_guard_and_finishes_a_multiline_statement() -> None:
+    source = (
+        "def transfer(balance, amount):\n"
+        + "    prepare()\n" * 20
+        + """    if amount:
+        return max(
+            balance - amount,
+            0,
+        )
+"""
+        + "    cleanup()\n" * 40
+    )
+    query = "Subtract the amount from the balance when the amount is positive"
+    hits = [("account.py", 1)]
+    sources = {"account.py": source}
+    assert len(python_edit_excerpt(query, hits, sources).lines) == 32
+    result = python_edit_excerpt(query, hits, sources, compact=True)
+    assert [line.number for line in result.lines] == [1, 22, 23, 24, 25, 26]
+    assert [line.text for line in result.lines] == [
+        source.splitlines()[line.number - 1] for line in result.lines
+    ]
+    assert result.context.count("# ...") == 2
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Check range bounds after reading width. Preserve width.",
+        "Check range bounds after reading left width and right width.",
+    ],
+)
+def test_compact_repetition_cannot_displace_a_stronger_match(query: str) -> None:
+    source = (
+        "def parse():\n    left = width[0]\n    right = width[1]\n"
+        + "    step()\n" * 22
+        + "    check_range_bounds()\n"
+        + "    step()\n" * 50
+    )
+    result = python_edit_excerpt(
+        query,
+        [("a.py", 1)],
+        {"a.py": source},
+        compact=True,
+    )
+    assert {2, 3, 26} <= {line.number for line in result.lines if line.editable}
+
+
+def test_compact_preserves_a_distant_check_with_its_arguments() -> None:
+    source = (
+        "def parse():\n    left = width[0]\n    right = width[1]\n"
+        + "    step()\n" * 18
+        + "    check_range_bounds(\n        left,\n        right,\n    )\n"
+        + "    step()\n" * 40
+    )
+    result = python_edit_excerpt(
+        "Check range bounds after reading left width and right width.",
+        [("a.py", 1)],
+        {"a.py": source},
+        compact=True,
+    )
+    assert [line.number for line in result.lines] == [1, 2, 3, 22, 23, 24, 25]
+    assert result.context.count("# ...") == 2
+
+
+def test_a_keyword_does_not_make_a_second_branch_stronger() -> None:
+    source = (
+        "def parse():\n    left = width[0]\n    right = width[1]\n"
+        + "    step()\n" * 18
+        + "    if offline:\n        raise NetworkError()\n"
+        + "    step()\n" * 40
+    )
+    result = python_edit_excerpt(
+        "Read left width and right width. Raise a network error if invalid.",
+        [("a.py", 1)],
+        {"a.py": source},
+        compact=True,
+    )
+    assert [line.number for line in result.lines] == [1, 2, 3]
+
+
+@pytest.mark.parametrize(
+    ("question", "line", "hit"),
+    [
+        ("Read width twice then check width", "    verify()", 12),
+        ("Read width twice then check width for Game-Region", '    read("game-region")', 1),
+        ("Read width twice then check width for X-Id", '    field = headers["x-id"]', 1),
+        (
+            "Read left width and right width in parse() for Game-Region",
+            '    field = headers["game-region"]',
+            1,
+        ),
+        ("Read width twice then check width with verify()", "    verify()", 1),
+        (
+            "Read left width and right width in parse() for row.limit",
+            "    sorted(rows, key=lambda row: row.limit)",
+            1,
+        ),
+        (
+            "Read left width and right width in parse() for X-Id",
+            '    sorted(rows, key=lambda row: row["x-id"])',
+            1,
+        ),
+    ],
+)
+def test_compact_retains_hits_labels_and_named_calls(question: str, line: str, hit: int) -> None:
+    source = (
+        "def parse():\n    left = width[0]\n    right = width[1]\n"
+        + "    step()\n" * 8
+        + line
+        + "\n"
+        + "    step()\n" * 50
+    )
+    result = python_edit_excerpt(question, [("a.py", hit)], {"a.py": source}, compact=True)
+    assert ExcerptLine("a.py", 12, line, "parse", True) in result.lines
+
+
+def test_compact_keeps_short_protocols_on_a_named_type() -> None:
+    source = """class Token:
+    def __str__(self):
+        return self.name
+    def __eq__(self, other):
+        return self.name == other.name
+    def __hash__(self):
+        return hash(self.name)
+    def __repr__(self):
+        return str(self)
+"""
+    result = python_edit_excerpt("Token equality", [("a.py", 1)], {"a.py": source}, compact=True)
+    assert {line.method for line in result.lines} == {
+        "Token.__str__",
+        "Token.__eq__",
+        "Token.__hash__",
+        "Token.__repr__",
+    }
+
+
+@pytest.mark.parametrize(
+    ("name", "field"),
+    [
+        ("USER_NAME", "USER_NAME"),
+        ("config.limit", "config.limit"),
+        ("X-Id", 'headers["x-id"]'),
+        ("row.limit", "sorted(rows, key=lambda row: row.limit)"),
+        ("X-Id", 'sorted(rows, key=lambda row: row["x-id"])'),
+        ("verify()", "verify(value)"),
+    ],
+)
+def test_compact_keeps_the_only_mention_of_a_named_field(name: str, field: str) -> None:
+    source = (
+        "def read():\n    return settings\n"
+        + f"def validate():\n    if not {field}:\n        raise ValueError()\n"
+        + "    step()\n" * 40
+    )
+    result = python_edit_excerpt(
+        f"Why does read() lose {name}?", [("a.py", 1)], {"a.py": source}, compact=True
+    )
+    assert "def read():" in result.context
+    assert f"if not {field}:" in result.context
+
+
+def test_compact_keeps_the_call_to_a_displayed_helper_without_compressing_the_caller() -> None:
+    source = (
+        "def parse():\n    left = width[0]\n    right = width[1]\n"
+        + "    step()\n" * 8
+        + "    verify()\n"
+        + "    step()\n" * 40
+    )
+    result = python_edit_excerpt(
+        "Read width twice then check width in parse()",
+        [("a.py", 1), ("b.py", 1)],
+        {"a.py": source, "b.py": "def verify():\n    return ready\n"},
+        compact=True,
+        compress_callers=False,
+    )
+    assert {line.method for line in result.lines} == {"parse", "verify"}
+    assert {2, 3, 12} <= {line.number for line in result.lines if line.method == "parse"}
+
+
+@pytest.mark.parametrize("field", ["config.limit", "self.limit", "self.config.limit"])
+def test_compact_keeps_a_qualified_field_outside_the_repeated_terms(field: str) -> None:
+    source = (
+        "class Parser:\n    def parse(self, width, config):\n"
+        "        left = width[0]\n        right = width[1]\n"
+        + "        step()\n" * 8
+        + f"        if left > {field}:\n            raise ValueError()\n"
+        + "        step()\n" * 50
+    )
+    query = f"Check left width and right width against {field} in Parser.parse"
+    result = python_edit_excerpt(query, [("a.py", 2)], {"a.py": source}, compact=True)
+    assert (
+        ExcerptLine("a.py", 13, f"        if left > {field}:", "Parser.parse", True) in result.lines
+    )
+
+
+@pytest.mark.parametrize(
+    ("clue", "check"),
+    [
+        ("self.limit", "value <= self.limit"),
+        ("verify()", "verify(value)"),
+        ("`verify`", "verify(value)"),
+        ("verify()", "any(map(lambda x: verify(x), value))"),
+    ],
+)
+def test_compact_keeps_a_helper_with_named_evidence(clue: str, check: str) -> None:
+    source = (
+        "class Parser:\n    def parse(self, value):\n"
+        + "        step()\n" * 6
+        + "        return self.validate(value)\n"
+        "    def validate(self, value):\n" + "        step()\n" * 6 + f"        return {check}\n"
+    )
+    result = python_edit_excerpt(
+        f"Check Parser.parse against {clue}", [("a.py", 2)], {"a.py": source}, compact=True
+    )
+    assert f"return {check}" in result.context

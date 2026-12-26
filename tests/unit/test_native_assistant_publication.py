@@ -16,6 +16,7 @@ from server.assistant.api.models import AssistantCompletion, AssistantUsage
 from server.assistant.app import routes, runtime, tools
 from server.assistant.domain.answer_set import AnswerSet
 from server.core import request_tail
+from server.observability import invocation
 from server.operations.base import Role
 from server.settings import settings
 
@@ -226,7 +227,9 @@ def test_stream_terminal_renews_nested_proofs_after_accounting(
         answer=runtime.Answer(state.ticket.answer_set, mirrored=mirrored),
         close=close,
         finished=False,
-        row=SimpleNamespace(request_id="stream-publication"),
+        row=SimpleNamespace(
+            request_id="stream-publication", call=invocation.OpenCall(None, None, {})
+        ),
     )
 
     async def app(scope, receive, send):
@@ -299,7 +302,9 @@ def test_stream_never_sends_private_content_after_source_proof_loss(publication,
         ticket=state.ticket,
         close=close,
         finished=False,
-        row=SimpleNamespace(request_id="stream-source-proof"),
+        row=SimpleNamespace(
+            request_id="stream-source-proof", call=invocation.OpenCall(None, None, {})
+        ),
         answer=SimpleNamespace(ignored_args=[]),
     )
 

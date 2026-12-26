@@ -7,10 +7,11 @@ and upstream spellings (aliases). A namespace entry of a seed name replaces the 
 entry; one whose relation fields are all at their defaults (a memory verb registered
 under a seed name) takes the seed's fields with its own status, description and
 cardinality. A memory verb's aliases count for declared cardinality, for a closure and for
-the ontology warnings, and a closure also accepts its inverse (`relation_map`); the other
-relation fields apply to links only. An entry with a derived rule (`derived`) names links
-computed at read from a path of stored relations, never links stored under its name. A
-reserved seed relation (the decision relations, `is_reserved`) is the one
+the ontology notes, a fact a write states under one is stored under the verb's own form
+(`RelationMap.fold_for_write`), and a closure also accepts its inverse (`relation_map`);
+the other relation fields apply to links only. An entry with a derived rule (`derived`)
+names links computed at read from a path of stored relations, never links stored under
+its name. A reserved seed relation (the decision relations, `is_reserved`) is the one
 exception: no namespace entry replaces it or takes its spellings, and only decision
 lineage writes links under it (`normalise`'s `lineage`).
 

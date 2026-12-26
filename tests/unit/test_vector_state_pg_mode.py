@@ -306,11 +306,10 @@ async def _reads_hnsw() -> None:
 async def test_the_admission_counts_the_graphs_of_both_stores(
     ch: RecordingCH, db: FakePg, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The document index's ready graphs are summed by Postgres, the memory index's and
+    """The document index's ready graphs are summed by Postgres, the memory indexes' and
     the class indexes' by ClickHouse, and the asking namespace's own graph is replaced,
-    not added. The
-    refusal reads three sums of the ready graphs, of the deployment, the org and the
-    namespace, and no row."""
+    not added. The refusal reads three sums of the ready graphs of each index, of the
+    deployment, the org and the namespace, and no row."""
     for ns, size in (("a", 5), ("b", 7)):
         db.put(ORG, ns, vi.METHOD, vi.HNSW)
         db.put(ORG, ns, vi.BUILD, vi.READY, {"graph_bytes": size})

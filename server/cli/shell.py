@@ -19,11 +19,15 @@ from server.cli._client import (
     json_headers,
     jwt_claims,
     not_signed_in,
+    option,
     print_notes,
+    printed_command,
     refusal_code,
+    refusal_detail,
     refused_for_agent,
     renewed,
     run_notes,
+    sdk_words,
     server_shown,
     undeclared_hint,
 )
@@ -85,6 +89,9 @@ def _cmd_memory_search(args: argparse.Namespace) -> int:
                 )
                 return 1
             if r.status_code != 200:
+                if refused := _type_refusal(args, r.status_code, r.content):
+                    print(f"  ✗ memory.search: {refused}", file=sys.stderr)
+                    return 1
                 line = error_line(r.status_code, r.reason_phrase, r.content)
                 print(f"  ✗ memory.search returned {line}", file=sys.stderr)
                 if r.status_code == 401 and not token:
@@ -141,6 +148,39 @@ def _search_body(args: argparse.Namespace, org: str) -> dict[str, Any]:
     if args.explain:
         body["explain"] = True
     return body
+
+
+# What the server's entity-type refusals (`server.memory.app.type_filter`) name as the way
+# to list, add or accept entity types, each said here as the `loom ontology` command.
+_LIST_TYPES = 'namespace.list_ontology {kind: "entity_type"}'
+_ADD_TYPES = "namespace.register_ontology"
+_ACCEPT_TYPE = "an admin accepts it"
+
+
+def _type_refusal(args: argparse.Namespace, status: int, raw: bytes) -> str:
+    """The server's text of an `--entity-type` that names no accepted entity type in the
+    addressed namespace (422 `entity_type_unknown` or `entity_type_pending`), with the ops
+    it names and a pending type's accept said as `loom ontology` commands; '' for any other
+    answer. The rest of the text, the accepted types among it, is the server's."""
+    if status != 422:
+        return ""
+    detail = refusal_detail(raw)
+    if detail.get("reason") not in ("entity_type_unknown", "entity_type_pending"):
+        return ""
+    session, where = sdk_words(args), option("--namespace", args.namespace)
+    kind, apply = ["--kind", "entity_type"], [*where, "--apply"]
+    listing = printed_command(["loom", "ontology", "list", *kind], session, where)
+    add = printed_command(["loom", "ontology", "set", "NAME", *kind], session, apply)
+    accept = ["loom", "ontology", "accept", args.entity_type, *kind]
+    said_as = {
+        _LIST_TYPES: f"`{listing}`",
+        _ADD_TYPES: f"`{add}`",
+        _ACCEPT_TYPE: f"{_ACCEPT_TYPE} with `{printed_command(accept, session, apply)}`",
+    }
+    text = _one_line(detail.get("message"))
+    for said, command in said_as.items():
+        text = text.replace(said, command)
+    return text
 
 
 def _print_answer(data: dict[str, Any], args: argparse.Namespace) -> None:
@@ -380,7 +420,7 @@ def _print_home(results: list[dict[str, Any]], args: argparse.Namespace) -> None
 def _hit_label(h: dict[str, Any]) -> str:
     """The one parenthetical a hit's line carries, as `loom_search` prints it
     (`served_label.line_label`): out of date, contradicted by a user, refuted or set
-    aside, undecided, an unconfirmed meeting or chat decision, or the hit's scope; "" for
+    aside, undecided, an unconfirmed discussion decision, or the hit's scope; "" for
     none."""
     from server.memory.domain import served_label
 

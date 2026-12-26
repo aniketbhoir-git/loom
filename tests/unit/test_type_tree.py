@@ -3,7 +3,8 @@ in the vocabulary's comparison space; to a pending type where no accepted one ho
 to several where two accepted types claim it; else to none. A type expands to the types
 below it, at most three levels down; a broken chain reads as cut; a register refuses a
 parent type that is unknown, loops, nests too deep or is pending under an accepted type,
-and a retire of a type live types name as their parent type."""
+a retire of a type live types name as their parent type, and a retire's parent type that
+loops."""
 
 from __future__ import annotations
 
@@ -178,6 +179,28 @@ def test_a_parent_type_that_leads_back_to_the_type_is_refused_with_the_loop() ->
     selfish = _types(TypeEntry("service", "accepted", parent="service"))
     assert type_tree.check_parent(*_indexed(selfish), "service") == type_tree.Refusal(
         "parent_type_cycle", chain=("service", "service")
+    )
+
+
+def test_a_retired_types_parent_type_is_refused_a_loop_alone() -> None:
+    types = _types(
+        TypeEntry("system", "accepted"),
+        TypeEntry("component", "accepted", parent="system"),
+        TypeEntry("service", "accepted", parent="component"),
+        TypeEntry("microservice", "accepted", parent="service"),
+        TypeEntry("legacy", "tombstoned", parent="microservice"),
+    )
+    # Four parent types above it, and below a parent type that is not live: the restore
+    # that makes it live checks those.
+    assert type_tree.check_loop(types, "legacy") is None
+    types["legacy"] = types["legacy"]._replace(parent="retired_too")
+    assert type_tree.check_loop(types, "legacy") is None
+    # The loop runs through the type the write retires.
+    types["system"] = types["system"]._replace(parent="microservice")
+    types["microservice"] = types["microservice"]._replace(status="tombstoned")
+    assert type_tree.check_loop(types, "microservice") == type_tree.Refusal(
+        "parent_type_cycle",
+        chain=("microservice", "system", "component", "service", "microservice"),
     )
 
 

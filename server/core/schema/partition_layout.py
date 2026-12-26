@@ -28,6 +28,8 @@ TENANT_PARTITIONED = {
         for table in INDEX_TABLES
         if table.endswith(("_hnsw", "_hnsw_staging"))
     },
+    "memory_chunk_vectors": "(org, namespace, embedding_model)",
+    "memory_chunk_vectors_staging": "(org, namespace, embedding_model)",
     "entity_canonical_map": "org",
     "namespace_grants": "org",
     "namespace_ontology": "org",

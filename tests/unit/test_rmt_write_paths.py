@@ -312,6 +312,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "session_summaries": ("gap", "memory"),
     "shared": ("builder", "test_shared_and_documents_list_repo.py"),
     "shared_versions": ("view", "shared_versions_mv"),
+    "stored_advice": ("builder", "test_repository_column_sets_match_schema.py"),
     "task_inboxes": ("builder", "test_repository_column_sets_match_schema.py"),
     "task_poster_policies": ("builder", "test_repository_column_sets_match_schema.py"),
     "task_webhook_cursor": ("builder", "test_repository_column_sets_match_schema.py"),

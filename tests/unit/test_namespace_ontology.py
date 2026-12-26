@@ -3229,7 +3229,8 @@ async def test_a_spelling_a_decision_relations_row_holds_is_refused_naming_no_hi
     table: Ontology, fleet: list[int], clock: list[datetime]
 ) -> None:
     """Fails when a refusal over the spellings of a decision relation's row, which an
-    earlier build stored with an alias, names a hide of it as the way out."""
+    earlier build stored with an alias, names a hide of it as the way out, or does not
+    mark the holder `other_reserved`, which a client reads to name no hide."""
     # Removing the alias leaves the row an inverse, which a decision relation's name
     # refuses, so no command on the row frees the alias.
     legacy = {"inverse": "replaced_by", "aliases": ["related_to"], "derived_json": ""}
@@ -3252,6 +3253,8 @@ async def test_a_spelling_a_decision_relations_row_holds_is_refused_naming_no_hi
         await _register(name="references", inverse="")
     assert "; stop using supersedes for memory facts, or " in form.value.message
     assert "hide" not in form.value.message
+    # The holder is marked as one no hide frees, as a name or alias refusal marks it.
+    assert (form.value.extra["other"], form.value.extra["other_reserved"]) == ("supersedes", True)
 
 
 async def test_a_seed_change_over_a_decision_relations_spelling_names_no_hide(

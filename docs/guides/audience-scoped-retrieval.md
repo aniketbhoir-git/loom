@@ -210,9 +210,7 @@ answers `pass` (post the text), `redact` (post `redacted`, where each span reads
 screen could not run: post nothing, and retry after `retry_after_s`.
 
 ```python
-check = await reader.call(
-    "content.screen", {"text": reply, "destination": "group:support"}
-)
+check = await reader.call("content.screen", {"text": reply, "destination": "group:support"})
 if check["verdict"] != "block":
     await post(check["redacted"])
 ```
