@@ -275,6 +275,21 @@ characters. It compares whole files, 48-term passages and declarations.
 Keep the live lookup for an empty tuple. Verify the source before relying
 on a suggestion, especially for questions that span files.
 
+For a question about two locations, pass the result of `with_sources`
+as `sources` to `await agent.code.file_selection(question, namespace=ns, sources=local)`.
+The live call sends the usual query. The client can check an undecided
+preview against the local ranking without sending source, hashes or paths.
+Use the same authorized reader, repository and checkout throughout.
+
+For example, “Where does checkout record the invoice currency and where
+does the notification queue resume delivery?” asks about two operations.
+This check handles plain prose. It skips calls and quoted expressions.
+The rankings must agree on the first two files. The live reply must match
+the catalog scope and commit. Both files need matching declarations and
+support for the two operations. If the same words appear in both files,
+a relevant link can distinguish the pair. A suggestion follows the live
+ranking. Check the code before inferring a call or its direction.
+
 `source_paths` lists the required implementation files. It returns `()`
 for unsupported file types or missing size information. `with_sources`
 returns `None` on a commit mismatch, missing or extra paths, invalid text
@@ -374,8 +389,18 @@ to its signature and call site. Names alone cannot establish a call
 relationship. Pass `compress_callers=False` to keep more of the caller.
 
 Pass `compact=True` to omit weak matches for a second method or a called
-helper. In a long body, repeated words in the question can narrow the
-window around matching identifiers. This can hide useful context, and
+helper. When you describe a class in prose, the helper can pick a single
+method whose docstring agrees with the code. It looks for a repeated term
+in the method name and a value the method reads, or a phrase from the
+question in an error the method raises. If several methods match, it keeps
+the usual ranking.
+
+If the window misses all calls to a helper shown in the same file,
+compact mode can show the calls and their guards alongside the matching
+lines when both fit.
+
+In a long body, repeated words in the question can narrow the window
+around matching identifiers. This can hide useful context, and
 reallocating space between methods can yield a longer excerpt. Leave
 `compact` off for the usual selection. The `compress_callers` option
 works independently.

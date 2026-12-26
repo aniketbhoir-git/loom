@@ -116,6 +116,10 @@ export interface AssistantAskInput {
   live?: boolean | null;
   /** Charts in this answer: false offers no chart tool; true (the default) lets the answer declare charts over the rows of its own queries. */
   charts?: boolean;
+  /** Give the answer one turn to fix a citation or name that fails its check; true by default. */
+  citation_retry?: boolean;
+  /** Refuse the answer when a doc, memory or live citation carries no verified quote; false by default. */
+  require_quotes?: boolean;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -124,6 +128,7 @@ export interface AssistantCitation {
   text: string;
   verified?: boolean;
   reason?: string;
+  quote?: string;
   ref?: string;
   anchor?: string;
   /** The cited item's title; for a decision, the title of the source its quote is from, which a `search.query` hit serves. */
@@ -24357,7 +24362,8 @@ export interface NamespaceApplyOntologyInput {
   audience?: string | null;
   org: string;
   namespace: string;
-  document: string;
+  document?: string | null;
+  starter?: string | null;
   format?: "yaml" | "json";
   base?: string | null;
   mode?: "create_update" | "create_only";
@@ -24419,6 +24425,7 @@ export interface AppliedCounts {
   written: number;
   skipped?: TermRef[];
   recorded?: boolean;
+  starter?: string;
 }
 
 export interface NamespaceApplyOntologyOutput {
@@ -24434,6 +24441,7 @@ export interface NamespaceApplyOntologyOutput {
   first_types?: string | null;
   types_accepted?: number;
   offered_per_input?: number;
+  version?: string | null;
   applied: AppliedCounts;
 }
 
@@ -25233,6 +25241,35 @@ export interface NamespaceListOntologyOutput {
   files_truncated?: boolean;
 }
 
+export interface NamespaceListOntologyStartersInput {
+  reply_chars?: number | null;
+  reply_offset?: number | null;
+  reply_item_offset?: number | null;
+  reply_set?: string | null;
+  org?: string;
+}
+
+export interface OntologyStarter {
+  name: string;
+  version: number;
+  latest: number;
+  title: string;
+  summary: string;
+  terms: StarterTerm[];
+}
+
+export interface StarterTerm {
+  kind: "entity_type" | "relation_verb" | "attribute";
+  name: string;
+  description: string;
+  aliases?: string[];
+  follow?: "" | "seed";
+}
+
+export interface NamespaceListOntologyStartersOutput {
+  starters: OntologyStarter[];
+}
+
 export interface NamespaceMarkSeenInput {
   org: string;
   namespace: string;
@@ -25279,7 +25316,8 @@ export interface NamespacePlanOntologyInput {
   audience?: string | null;
   org: string;
   namespace: string;
-  document: string;
+  document?: string | null;
+  starter?: string | null;
   format?: "yaml" | "json";
   base?: string | null;
   mode?: "create_update" | "create_only";
@@ -25310,6 +25348,7 @@ export interface NamespacePlanOntologyOutput {
   first_types?: string | null;
   types_accepted?: number;
   offered_per_input?: number;
+  version?: string | null;
 }
 
 export interface NamespaceRetrievalDefaults {
@@ -31556,6 +31595,7 @@ export type OpName =
   | "namespace.list_categories"
   | "namespace.list_mine"
   | "namespace.list_ontology"
+  | "namespace.list_ontology_starters"
   | "namespace.mark_seen"
   | "namespace.ontology_verbs"
   | "namespace.plan_ontology"
@@ -32185,6 +32225,7 @@ export interface OpMap {
   "namespace.list_categories": { input: NamespaceListCategoriesInput; output: NamespaceListCategoriesOutput };
   "namespace.list_mine": { input: NamespaceListMineInput; output: NamespaceListMineOutput };
   "namespace.list_ontology": { input: NamespaceListOntologyInput; output: NamespaceListOntologyOutput };
+  "namespace.list_ontology_starters": { input: NamespaceListOntologyStartersInput; output: NamespaceListOntologyStartersOutput };
   "namespace.mark_seen": { input: NamespaceMarkSeenInput; output: NamespaceMarkSeenOutput };
   "namespace.ontology_verbs": { input: NamespaceOntologyVerbsInput; output: NamespaceOntologyVerbsOutput };
   "namespace.plan_ontology": { input: NamespacePlanOntologyInput; output: NamespacePlanOntologyOutput };
@@ -32356,7 +32397,7 @@ export interface OpMap {
 export const OPS: readonly OpSpec[] = [
   { name: "admin.users", group: "admin", method: "users", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, replays: false },
   { name: "agents.connected", group: "agents", method: "connected", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
-  { name: "assistant.ask", group: "assistant", method: "ask", idempotent: false, role: "viewer", maturity: "stable", contract: 1, budgetP99Ms: 30000, audit: false, readOnly: false, replays: false, appliedFields: {"live": "live", "namespaces": "namespaces_read", "audience": "audience", "answer_chars": "", "charts": "", "effort": "", "history": "", "history_budget_chars": "", "include_per_item": "", "question": "", "turn_key": ""} },
+  { name: "assistant.ask", group: "assistant", method: "ask", idempotent: false, role: "viewer", maturity: "stable", contract: 1, budgetP99Ms: 30000, audit: false, readOnly: false, replays: false, appliedFields: {"live": "live", "namespaces": "namespaces_read", "audience": "audience", "answer_chars": "", "charts": "", "citation_retry": "", "effort": "", "history": "", "history_budget_chars": "", "include_per_item": "", "question": "", "require_quotes": "", "turn_key": ""} },
   { name: "assistant.feedback.close", group: "assistant", method: "feedbackClose", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "assistant.feedback.list", group: "assistant", method: "feedbackList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false, replays: false, appliedFields: {"audience": "audience"} },
   { name: "assistant.feedback.submit", group: "assistant", method: "feedbackSubmit", idempotent: true, role: "viewer", maturity: "stable", contract: 1, budgetP99Ms: 400, audit: false, readOnly: false, replays: false, appliedFields: {"label": "", "note": ""} },
@@ -32814,6 +32855,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.list_categories", group: "namespace", method: "listCategories", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "namespace.list_mine", group: "namespace", method: "listMine", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"include_review_counts": "", "reply_offset": "", "audience": "audience"} },
   { name: "namespace.list_ontology", group: "namespace", method: "listOntology", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true, appliedFields: {"counts": "", "files_source": "", "names": "", "reply_offset": "", "audience": "audience"} },
+  { name: "namespace.list_ontology_starters", group: "namespace", method: "listOntologyStarters", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 20, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "namespace.mark_seen", group: "namespace", method: "markSeen", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "namespace.ontology_verbs", group: "namespace", method: "ontologyVerbs", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "namespace.plan_ontology", group: "namespace", method: "planOntology", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
@@ -33332,6 +33374,7 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_namespace_list_categories": "namespace.list_categories",
   "loom_namespace_list_mine": "namespace.list_mine",
   "loom_namespace_list_ontology": "namespace.list_ontology",
+  "loom_namespace_list_ontology_starters": "namespace.list_ontology_starters",
   "loom_namespace_mark_seen": "namespace.mark_seen",
   "loom_namespace_ontology_verbs": "namespace.ontology_verbs",
   "loom_namespace_plan_ontology": "namespace.plan_ontology",

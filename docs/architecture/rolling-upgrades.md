@@ -22507,10 +22507,63 @@ in ClickHouse as before.
      the same by both builds. A rollback needs no step.
      `tests/unit/test_decision_strata_label.py` checks N; the mixed-version gate does not
      check this rule.
+925. **Keyword search splits a run of a script written without spaces into words**
+     (`460_unspaced_word_split.sql`, [the word split](clickhouse.md#the-word-split);
+     `bm25.words_sql`). The migration changes the select of the four views that count
+     memory and knowledge terms and the expression of `loom.chunks.doc_len`, and adds the
+     `MATERIALIZED` column `loom.chunks.unspaced_words`, which no build names on insert
+     and N-1 never reads. The views and the column run in ClickHouse on N's schema, so a
+     row N-1 inserts is split as one N inserts. What N-1 computes in its own code keeps
+     whole runs: its query words, its `loom lexical-stats-rebuild` and the postings its
+     fill writes through its own copy of the view's select. N's search finds such a row by
+     a word inside a run all the same, memory by substring and a knowledge text ranking by
+     the chunk's stored words; only a word's document frequency (an unseen word weighs as
+     the rarest) and, in a namespace ranked from its postings, the chunks N-1's fill wrote
+     miss it. N-1's search sends a whole run, which matches a stored whole run alone, so
+     it finds a row the views split only by its vector, as it found text of these scripts
+     before unless the query was a whole run of it. No row is wrong and nothing is gated.
+     Rebuild the statistics, the postings, the stored words and the stored lengths
+     ([upgrades](../operations/upgrades.md#keyword-search-in-chinese-japanese-and-thai))
+     once no process of N-1 runs workers or commands; on the upgrade from 1.4, a full
+     stop, that is once the new build has booted. After a rollback the views keep N's
+     select: N-1's text ranking counts whole runs where postings the view writes hold
+     words, so on such text its two rankings differ; the column stays and N-1 does not
+     read it. `tests/unit/test_chunk_terms_view.py` holds the view's select as the last
+     migration leaves it to `VIEW_SELECT_SQL`, `tests/unit/test_chunk_doc_len.py` checks
+     that a stored length keeps its value until `MATERIALIZE COLUMN` and that a chunk
+     inserted without naming the new column, before or after it, reads the words the split
+     gives, and the mixed-version gate does not check this rule.
 
-925. **A namespace's graph link format** (`179_graph_writes_link_format.sql` under the
+926. **Assistant citation quotes and the correction turn** (no migration, nothing stored;
+     wire change). N's `assistant.ask` takes `citation_retry`, on by default, and
+     `require_quotes`, off by default; its chat route reads `loom.citation_retry` and
+     `loom.require_quotes` and runs the correction turn only when the request sets
+     `loom.citation_retry` to true. N's citations carry `quote`, and a stream with a
+     correction turn sends `loom.text_retry`, pinned at contract 1. N-1 names
+     `citation_retry` and `require_quotes` in `ignored_args` on `assistant.ask`, and
+     `loom.citation_retry` and `loom.require_quotes` in the chat route's `ignored_args`; it
+     runs no correction turn, never sends `loom.text_retry`, serves no `quote`, which a
+     client reads as `""`, and its instructions never teach the quote. It reads a quoted
+     memory or live marker as no citation, and a quoted doc marker as a citation of a
+     source or section the answer did not read, marked unverified. While both builds serve,
+     one request may get a correction turn on N and none on N-1, and its quotes are checked
+     on N alone. The Python and TypeScript SDKs send each option only when it is set, and
+     raise `NotAppliedError` when `require_quotes` was sent and the answer carries a doc,
+     memory or live citation without a quote, as every such citation N-1 serves is. An SDK
+     or a dashboard bundle a release behind sets no `loom.citation_retry`, so N's chat
+     route never sends it `loom.text_retry` and it reads N's stream as it did. The answer's
+     ledger facts `out_quote_checks`, `out_correction_turns` and `out_correction_ended` are
+     keys of the row's existing map, with no DDL, and a row an N-1 replica writes lacks
+     them; N exports `loom.assistant.quote_checks` and N-1 does not. No table holds a quote
+     or a correction turn, so erasure is unchanged and a rollback needs no step
+     ([assistant](assistant.md#rolling-upgrades)).
+     `tests/unit/test_assistant_correction.py`, `tests/unit/test_assistant_contract.py`,
+     `tests/unit/test_sdk_assistant_client.py` and `sdk/typescript/src/assistant.test.ts`
+     check N's side; the mixed-version gate does not check this rule.
+
+927. **A namespace's graph link format** (`179_graph_writes_link_format.sql` under the
      Postgres authority; one more key per namespace in `loom.graph_projections` under the
-     ClickHouse authority; `460_graph_link_formats.sql` under both): before its first key link or row
+     ClickHouse authority; `461_graph_link_formats.sql` under both): before its first key link or row
      link into a namespace, N records the namespace's link format once, `LINK_FORMAT`
      when it holds no key link or row link yet and `LEGACY` when it does
      (`server/memory/app/graph_support.py`); a claim that fails fails the projection

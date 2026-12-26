@@ -758,6 +758,145 @@ def test_compact_keeps_a_helper_that_explains_the_error_in_a_short_caller() -> N
     assert 'raise ValueError("empty input")' in result.context
 
 
+def test_compact_keeps_guarded_helper_calls_and_the_stronger_match() -> None:
+    body = (
+        """    values = []
+    if arg0:
+        values.append(encode(
+            arg0,
+        ))
+    if arg1:
+        values.append(encode(arg1))
+"""
+        + "    step()\n" * 25
+        + """    if audit_trail:
+        record(audit_trail)
+    return values
+"""
+    )
+    source = _wide("deliver", 16, body) + "def encode(item):\n    return str(item)\n"
+    args = ("Keep the audit trail in deliver()", [("a.py", 2)], {"a.py": source})
+    default = python_edit_excerpt(*args)
+    assert "values.append" not in default.context
+    result = python_edit_excerpt(*args, compact=True)
+    assert len(result.lines) <= 32
+    assert body.split("    step()")[0] in result.context
+    assert "    if audit_trail:\n        record(audit_trail)\n    return values" in result.context
+    assert "def encode(item):\n    return str(item)" in result.context
+    assert all(line.text == source.splitlines()[line.number - 1] for line in result.lines)
+
+
+def test_hidden_helper_is_considered_even_when_a_second_helper_is_visible() -> None:
+    source = (
+        "class Send:\n    def deliver(self, item):\n        data = encode(item)\n"
+        + "        step()\n" * 35
+        + """        self.audit_trail(data)
+        return data
+    def audit_trail(self, data):
+        record(data)
+def encode(item):
+    return str(item)
+"""
+    )
+    result = python_edit_excerpt(
+        "Keep the audit trail in Send.deliver() after encode()",
+        [("a.py", 41)],
+        {"a.py": source},
+        compact=True,
+    )
+    assert "data = encode(item)" in result.context
+    assert "self.audit_trail(data)" in result.context
+    assert "def encode(item)" in result.context and "def audit_trail(self, data)" in result.context
+    assert len(result.lines) <= 32
+
+
+@pytest.mark.parametrize("steps", [3, 26])
+def test_restoring_a_call_preserves_the_focus_on_repeated_names(steps: int) -> None:
+    source = (
+        "def deliver(items):\n    encode(items)\n"
+        + "    step()\n" * (3 if steps == 26 else 35)
+        + '    if headers["x-id"]:\n        left = width[0]\n        right = width[1]\n'
+        + "        step()\n" * steps
+        + "        return audit_trail\ndef encode(items):\n    return str(items)\n"
+    )
+    result = python_edit_excerpt(
+        "Keep left width and right width and the audit trail in deliver() for X-Id",
+        [("a.py", 6)],
+        {"a.py": source},
+        compact=True,
+    )
+    assert (
+        '    if headers["x-id"]:\n        left = width[0]\n        right = width[1]'
+        in result.context
+    )
+    assert "return audit_trail" in result.context
+    assert ("    encode(items)" in result.context) is (steps == 3)
+    assert len(result.lines) <= 32
+
+
+@pytest.mark.parametrize("gap", ["", "            # a comment\n\n", "            .normalize()\n"])
+def test_linked_call_requires_visible_code_in_the_whole_statement(gap: str) -> None:
+    source = (
+        "class Send:\n    def deliver(self, item):\n        data = (self\n"
+        + gap
+        + "            .encode(item)  # "
+        + "-" * (220 if not gap else 1)
+        + "\n        )\n"
+        + "        step()\n" * 35
+        + "        return audit_trail\n    def encode(self, item):\n        return str(item)\n"
+    )
+    result = python_edit_excerpt(
+        "Keep the audit trail in Send.deliver()", [("a.py", 2)], {"a.py": source}, compact=True
+    )
+    assert "return audit_trail" in result.context
+    assert ("data = (self" in result.context) is gap.lstrip().startswith("#")
+    if gap.lstrip().startswith("#"):
+        assert ".encode(item)" in result.context
+
+
+def test_linked_statements_on_one_physical_line_are_shown_once() -> None:
+    call = "    saved = item; encode(item)"
+    source = (
+        "def deliver(item):\n"
+        + call
+        + "\n"
+        + "    step()\n" * 35
+        + "    return audit_trail\ndef encode(item):\n    return str(item)\n"
+    )
+    result = python_edit_excerpt(
+        "Keep the audit trail in deliver()", [("a.py", 1)], {"a.py": source}, compact=True
+    )
+    assert [line.text for line in result.lines].count(call) == 1
+
+
+@pytest.mark.parametrize("args", [23, 24])
+@pytest.mark.parametrize(
+    ("clue", "line", "hit"),
+    [
+        ("", "    snapshot()", True),
+        ("and X-Id", '    read("x-id")', False),
+        ("and data.id", "    read(data.id)", False),
+        ("and `ID`", "    read(ID)", False),
+    ],
+)
+def test_a_linked_call_cannot_displace_exact_evidence(
+    args: int, clue: str, line: str, hit: bool
+) -> None:
+    body = "    if arg0:\n        encode(arg0)\n" + "    step()\n" * 30
+    source = _wide("deliver", args, body + line + "\n    return audit_trail\n")
+    source += "def encode(item):\n    return str(item)\n"
+    anchor = source.splitlines().index(line) + 1 if hit else 2
+    result = python_edit_excerpt(
+        f"Keep the audit trail in deliver() {clue}",
+        [("a.py", anchor)],
+        {"a.py": source},
+        compact=True,
+    )
+    assert line in result.context and "    return audit_trail" in result.context
+    assert ("    if arg0:\n        encode(arg0)" in result.context) is (args == 23)
+    assert len(result.lines) <= 32
+
+
 def test_compact_keeps_the_guard_and_finishes_a_multiline_statement() -> None:
     source = (
         "def transfer(balance, amount):\n"
@@ -972,3 +1111,154 @@ def test_compact_keeps_a_helper_with_named_evidence(clue: str, check: str) -> No
         f"Check Parser.parse against {clue}", [("a.py", 2)], {"a.py": source}, compact=True
     )
     assert f"return {check}" in result.context
+
+
+def _compact_report(query: str, source: str, *, compact: bool = True) -> PythonExcerpt:
+    text = "def scan():\n    return 1\ndef probe():\n    return 2\n" + source
+    return python_edit_excerpt(
+        query,
+        [("service.py", 1), ("service.py", 3)],
+        {"service.py": text},
+        compact=compact,
+        compress_callers=True,
+    )
+
+
+def test_compact_recognizes_a_repeated_term_in_a_documented_member() -> None:
+    source = '''class WorkScheduler:
+    def reserve_slot(self, jobs):
+        """The scheduler reserves one slot per job."""
+        return allocate(self.slots, jobs)
+'''
+    query = "A scheduler skips the first slot and reuses the second slot."
+    assert "reserve_slot" not in _compact_report(query, source, compact=False).context
+    result = _compact_report(query, source)
+    assert result.lines[-1] == ExcerptLine(
+        "service.py",
+        8,
+        "        return allocate(self.slots, jobs)",
+        "WorkScheduler.reserve_slot",
+        True,
+    )
+    assert "per job" not in result.context
+
+
+def test_compact_recognizes_a_documented_diagnostic_on_a_class_named_in_prose() -> None:
+    source = '''class BatchWriter:
+    def emit(self, row):
+        """Write a quoted field."""
+        if not row:
+            raise ValueError("missing quoted field")
+        return row
+'''
+    query = "A batch writer should accept a quoted field without a value."
+    assert "emit" not in _compact_report(query, source, compact=False).context
+    result = _compact_report(query, source)
+    assert (
+        ExcerptLine(
+            "service.py",
+            9,
+            '            raise ValueError("missing quoted field")',
+            "BatchWriter.emit",
+            True,
+        )
+        in result.lines
+    )
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '"""Find a slot."""\n        return self.slots',
+        '"""The scheduler reserves a slot."""\n        return "slots"',
+        '"""The scheduler reserves a slot."""\n        self.slots = []',
+        '"""The scheduler reserves a slot."""\n        return lambda: self.slots',
+        '"""The scheduler reserves a slot."""\n        return self.slots_remaining',
+        '"""The scheduler reserves a slot."""\n        return self.reserve_slot',
+        '"""The scheduler reserves a slot."""\n        return (self\n' + " " * 220 + ".slots)",
+    ],
+)
+def test_compact_needs_a_visible_read_of_the_documented_term(body: str) -> None:
+    source = f"class WorkScheduler:\n    def reserve_slot(self):\n        {body}\n"
+    result = _compact_report("A scheduler skips one slot and reuses another slot.", source)
+    assert {line.method for line in result.lines} == {"scan", "probe"}
+
+
+@pytest.mark.parametrize(
+    ("owner", "doc", "action"),
+    [
+        ("BatchReader", "Parse a quoted field.", 'raise ValueError("missing quoted field")'),
+        ("BatchWriter", "Write a blank cell.", 'raise ValueError("missing quoted field")'),
+        ("BatchWriter", "Use the batch writer.", 'raise ValueError("batch writer")'),
+        ("BatchWriter", "Write a quoted field.", 'raise ValueError("missing value")'),
+        ("BatchWriter", "Write a quoted field.", 'return "missing quoted field"'),
+    ],
+)
+def test_compact_requires_the_class_and_a_matching_diagnostic(
+    owner: str, doc: str, action: str
+) -> None:
+    source = f'class {owner}:\n    def emit(self):\n        """{doc}"""\n        {action}\n'
+    result = _compact_report("A batch writer should accept a quoted field without a value.", source)
+    assert {line.method for line in result.lines} == {"scan", "probe"}
+
+
+def test_compact_ambiguous_member_clues_and_direct_names_keep_the_ranked_hits() -> None:
+    source = '''class WorkScheduler:
+    def reserve_slot(self):
+        """The scheduler reserves a slot."""
+        return self.slots
+'''
+    query = "A scheduler skips one slot and reuses another slot."
+    ambiguous = source + source.replace("WorkScheduler", "JobScheduler")
+    assert _compact_report(query, ambiguous) == _compact_report(query, ambiguous, compact=False)
+    assert "scan" in _compact_report(query + " Check scan.", source).context
+
+
+def test_compact_needs_an_operation_term_beyond_the_class_name() -> None:
+    source = '''class Queue:
+    def select_queue(self):
+        """Choose a queue."""
+        return self.queues
+'''
+    result = _compact_report("A queue sometimes chooses the wrong queue.", source)
+    assert {line.method for line in result.lines} == {"scan", "probe"}
+
+
+def test_documented_member_keeps_its_high_ranking_caller() -> None:
+    source = '''class WorkScheduler:
+    def allocate(self, jobs):
+        return self.reserve_slot(jobs)
+
+    def reserve_slot(self, jobs):
+        """The scheduler reserves one slot per job."""
+        return self.slots.pop()
+'''
+    result = python_edit_excerpt(
+        "A scheduler skips the first slot and reuses the second slot.",
+        [("service.py", 2)],
+        {"service.py": source},
+        compact=True,
+        compress_callers=True,
+    )
+    assert "return self.reserve_slot(jobs)" in result.context
+    assert "return self.slots.pop()" in result.context
+
+
+@pytest.mark.parametrize(("label", "value"), [("LIMIT", "LIMIT"), ("X-Id", 'headers["x-id"]')])
+def test_compact_documented_member_cannot_displace_named_values(label: str, value: str) -> None:
+    source = f'''def scan():
+    return {value}
+def probe():
+    return 2
+class WorkScheduler:
+    def reserve_slot(self):
+        """The scheduler reserves a slot."""
+        return self.slots
+'''
+    result = python_edit_excerpt(
+        f"A scheduler ignores {label} after skipping one slot and reusing another slot.",
+        [("service.py", 1), ("service.py", 3)],
+        {"service.py": source},
+        compact=True,
+    )
+    assert f"return {value}" in result.context

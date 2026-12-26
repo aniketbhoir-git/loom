@@ -1834,6 +1834,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["org"],
         &["namespace"],
     ),
+    (
+        "namespace.list_ontology_starters",
+        true,
+        true,
+        &["org"],
+        &[],
+    ),
     ("mentor.brief", true, true, &["namespace", "org"], &[]),
     ("mentor.guide", true, true, &["org"], &[]),
     ("ops.capabilities", true, true, &["org"], &[]),
@@ -3141,11 +3148,13 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("audience", "audience"),
             ("answer_chars", ""),
             ("charts", ""),
+            ("citation_retry", ""),
             ("effort", ""),
             ("history", ""),
             ("history_budget_chars", ""),
             ("include_per_item", ""),
             ("question", ""),
+            ("require_quotes", ""),
             ("turn_key", ""),
         ],
     ),
@@ -4554,6 +4563,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         "namespace.list_categories",
         &[("reply_offset", ""), ("audience", "audience")],
     ),
+    ("namespace.list_ontology_starters", &[("reply_offset", "")]),
     (
         "namespace.ontology_verbs",
         &[("reply_offset", ""), ("audience", "audience")],
@@ -16537,6 +16547,8 @@ pub struct AssistantCitation {
     pub verified: bool,
     #[serde(default = "default_assistant_citation_reason")]
     pub reason: String,
+    #[serde(default = "default_assistant_citation_quote")]
+    pub quote: String,
     #[serde(rename = "ref", default = "default_assistant_citation_ref")]
     pub r#ref: String,
     #[serde(default = "default_assistant_citation_anchor")]
@@ -16940,6 +16952,18 @@ pub struct AssistantAskInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub citation_retry: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub require_quotes: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -16959,6 +16983,8 @@ impl AssistantAskInput {
             namespaces: None,
             live: None,
             charts: None,
+            citation_retry: None,
+            require_quotes: None,
             include_per_item: None,
         }
     }
@@ -17028,6 +17054,14 @@ impl AssistantAskInput {
     }
     pub fn charts(mut self, charts: bool) -> Self {
         self.charts = Some(charts);
+        self
+    }
+    pub fn citation_retry(mut self, citation_retry: bool) -> Self {
+        self.citation_retry = Some(citation_retry);
+        self
+    }
+    pub fn require_quotes(mut self, require_quotes: bool) -> Self {
+        self.require_quotes = Some(require_quotes);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -125400,6 +125434,8 @@ pub struct AppliedCounts {
     pub skipped: Vec<TermRef>,
     #[serde(default = "default_applied_counts_recorded")]
     pub recorded: bool,
+    #[serde(default = "default_applied_counts_starter")]
+    pub starter: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -125423,6 +125459,8 @@ pub struct NamespaceApplyOntologyOutput {
     pub types_accepted: Integer,
     #[serde(default = "default_namespace_apply_ontology_output_offered_per_input")]
     pub offered_per_input: Integer,
+    #[serde(default = "default_namespace_apply_ontology_output_version")]
+    pub version: Option<String>,
     pub applied: AppliedCounts,
 }
 
@@ -125541,7 +125579,18 @@ pub struct NamespaceApplyOntologyInput {
         deserialize_with = "present_value"
     )]
     pub namespace: Option<String>,
-    pub document: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub document: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub starter: Option<Option<String>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -125633,13 +125682,19 @@ pub struct NamespaceApplyOntologyInput {
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
+impl Default for NamespaceApplyOntologyInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 impl NamespaceApplyOntologyInput {
-    pub fn new(document: impl Into<String>) -> Self {
+    pub fn new() -> Self {
         Self {
             audience: None,
             org: None,
             namespace: None,
-            document: document.into(),
+            document: None,
+            starter: None,
             format: None,
             base: None,
             mode: None,
@@ -125671,6 +125726,22 @@ impl NamespaceApplyOntologyInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn document(mut self, document: impl Into<String>) -> Self {
+        self.document = Some(Some(document.into()));
+        self
+    }
+    pub fn document_null(mut self) -> Self {
+        self.document = Some(None);
+        self
+    }
+    pub fn starter(mut self, starter: impl Into<String>) -> Self {
+        self.starter = Some(Some(starter.into()));
+        self
+    }
+    pub fn starter_null(mut self) -> Self {
+        self.starter = Some(None);
         self
     }
     pub fn format(mut self, format: NamespaceApplyOntologyInputFormat) -> Self {
@@ -129555,6 +129626,151 @@ impl NamespaceListOntologyInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum StarterTermKind {
+    #[serde(rename = "entity_type")]
+    EntityType,
+    #[serde(rename = "relation_verb")]
+    RelationVerb,
+    #[serde(rename = "attribute")]
+    Attribute,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum StarterTermFollow {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "seed")]
+    Seed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct StarterTerm {
+    pub kind: StarterTermKind,
+    pub name: String,
+    pub description: String,
+    #[serde(default = "default_starter_term_aliases")]
+    pub aliases: Vec<String>,
+    #[serde(default = "default_starter_term_follow")]
+    pub follow: StarterTermFollow,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OntologyStarter {
+    pub name: String,
+    pub version: Integer,
+    pub latest: Integer,
+    pub title: String,
+    pub summary: String,
+    pub terms: Vec<StarterTerm>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NamespaceListOntologyStartersOutput {
+    pub starters: Vec<OntologyStarter>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NamespaceListOntologyStartersInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_chars: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_offset: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_item_offset: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_set: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+}
+impl Default for NamespaceListOntologyStartersInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl NamespaceListOntologyStartersInput {
+    pub fn new() -> Self {
+        Self {
+            reply_chars: None,
+            reply_offset: None,
+            reply_item_offset: None,
+            reply_set: None,
+            org: None,
+        }
+    }
+    pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
+        self.reply_chars = Some(Some(reply_chars.into()));
+        self
+    }
+    pub fn reply_chars_null(mut self) -> Self {
+        self.reply_chars = Some(None);
+        self
+    }
+    pub fn reply_offset(mut self, reply_offset: impl Into<Integer>) -> Self {
+        self.reply_offset = Some(Some(reply_offset.into()));
+        self
+    }
+    pub fn reply_offset_null(mut self) -> Self {
+        self.reply_offset = Some(None);
+        self
+    }
+    pub fn reply_item_offset(mut self, reply_item_offset: impl Into<Integer>) -> Self {
+        self.reply_item_offset = Some(Some(reply_item_offset.into()));
+        self
+    }
+    pub fn reply_item_offset_null(mut self) -> Self {
+        self.reply_item_offset = Some(None);
+        self
+    }
+    pub fn reply_set(mut self, reply_set: impl Into<String>) -> Self {
+        self.reply_set = Some(Some(reply_set.into()));
+        self
+    }
+    pub fn reply_set_null(mut self) -> Self {
+        self.reply_set = Some(None);
+        self
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<NamespaceListOntologyStartersOutput>, crate::CallFailure> {
+        client
+            .call("namespace.list_ontology_starters", &self, options)
+            .await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct NamespaceMarkSeenOutput {
@@ -129837,6 +130053,8 @@ pub struct NamespacePlanOntologyOutput {
     pub types_accepted: Integer,
     #[serde(default = "default_namespace_plan_ontology_output_offered_per_input")]
     pub offered_per_input: Integer,
+    #[serde(default = "default_namespace_plan_ontology_output_version")]
+    pub version: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -129922,7 +130140,18 @@ pub struct NamespacePlanOntologyInput {
         deserialize_with = "present_value"
     )]
     pub namespace: Option<String>,
-    pub document: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub document: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub starter: Option<Option<String>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -130014,13 +130243,19 @@ pub struct NamespacePlanOntologyInput {
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
+impl Default for NamespacePlanOntologyInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 impl NamespacePlanOntologyInput {
-    pub fn new(document: impl Into<String>) -> Self {
+    pub fn new() -> Self {
         Self {
             audience: None,
             org: None,
             namespace: None,
-            document: document.into(),
+            document: None,
+            starter: None,
             format: None,
             base: None,
             mode: None,
@@ -130052,6 +130287,22 @@ impl NamespacePlanOntologyInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn document(mut self, document: impl Into<String>) -> Self {
+        self.document = Some(Some(document.into()));
+        self
+    }
+    pub fn document_null(mut self) -> Self {
+        self.document = Some(None);
+        self
+    }
+    pub fn starter(mut self, starter: impl Into<String>) -> Self {
+        self.starter = Some(Some(starter.into()));
+        self
+    }
+    pub fn starter_null(mut self) -> Self {
+        self.starter = Some(None);
         self
     }
     pub fn format(mut self, format: NamespacePlanOntologyInputFormat) -> Self {
@@ -165753,6 +166004,9 @@ fn default_assistant_citation_verified() -> bool {
 fn default_assistant_citation_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_assistant_citation_quote() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_assistant_citation_ref() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -183503,11 +183757,17 @@ fn default_namespace_apply_ontology_output_types_accepted() -> Integer {
 fn default_namespace_apply_ontology_output_offered_per_input() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_namespace_apply_ontology_output_version() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_applied_counts_skipped() -> Vec<TermRef> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_applied_counts_recorded() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_applied_counts_starter() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_namespace_audit_summary_live_rows() -> Integer {
     serde_json::from_str("0").expect("schema default")
@@ -184268,6 +184528,12 @@ fn default_namespace_list_ontology_output_files() -> Vec<AppliedFile> {
 fn default_namespace_list_ontology_output_files_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_starter_term_aliases() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_starter_term_follow() -> StarterTermFollow {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_namespace_ontology_verbs_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -184302,6 +184568,9 @@ fn default_namespace_plan_ontology_output_types_accepted() -> Integer {
 }
 fn default_namespace_plan_ontology_output_offered_per_input() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_namespace_plan_ontology_output_version() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_register_output_created() -> bool {
     serde_json::from_str("false").expect("schema default")

@@ -399,6 +399,45 @@ def _explicit_functions(ranked: list[_Method], query: _Question) -> list[_Method
     return [m for m in matches if not m.owner and counts[m.fn.name] == 1]
 
 
+def _documented_member(method: _Method, query: _Question) -> bool:
+    """Corroborate a class described in prose with a visible read or diagnostic."""
+    owner = _tokens(method.owner) & query.words
+    if not owner:
+        return False
+    doc = ast.get_docstring(method.fn, clean=False)
+    if not doc:
+        return False
+
+    # A repeated word must name both the operation and a value it reads.
+    described = _tokens(doc)
+    terms = (_tokens(method.fn.name) - owner) & query.repeated & described
+    if not owner & described:
+        terms.clear()
+    # An error can name the operation even when the method abbreviates it.
+    title = _phrases(method.owner) & query.phrases
+    phrases = (_phrases(doc) & query.phrases) - title if title else set()
+    if not terms and not phrases:
+        return False
+
+    visible = set(method.body)
+    for node in _nodes(method.fn):
+        if terms and isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load):
+            name = node.id if isinstance(node, ast.Name) else node.attr
+            if (node.end_lineno or node.lineno) in visible and _singular(name) in terms:
+                return True
+        if phrases and isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call):
+            if any(
+                isinstance(arg, ast.Constant)
+                and isinstance(arg.value, str)
+                and arg.lineno == arg.end_lineno
+                and arg.lineno in visible
+                and _phrases(arg.value) & phrases
+                for arg in node.exc.args
+            ):
+                return True
+    return False
+
+
 def _seeds(ranked: list[_Method], query: _Question) -> list[_Method]:
     functions = _explicit_functions(ranked, query)
     qualified = [m for m in ranked if m.qualified]
@@ -406,6 +445,20 @@ def _seeds(ranked: list[_Method], query: _Question) -> list[_Method]:
         return (qualified + functions)[:2]
     clues = [m for m in ranked if _mentioned(m, query)]
     if not clues:
+        if (
+            query.compact
+            and query.phrases
+            and not query.explicit
+            and not any(
+                m.type_query or m.fn.name in query.names or _identified(m, query)
+                for m in ranked[:2]
+            )
+        ):
+            members = [m for m in ranked if _documented_member(m, query)]
+            # Keep the usual helper selection when the leading hit calls it.
+            # The call site explains the input.
+            if len(members) == 1 and not _calls_method(ranked[0], members[0]):
+                return members
         return list(dict.fromkeys(functions + ranked[:2]))[:2]
 
     local = [m for m in clues if m.type_query]
@@ -636,17 +689,81 @@ def _statement_span(
     return [n for n in method.body if begin <= n <= end]
 
 
+def _linked_window(method: _Method, width: int, needed: set[int]) -> list[int] | None:
+    """Reconnect a displayed helper without losing the evidence in the original window."""
+    # Whole statements keep the guard and all arguments of a split call.
+    retained: set[int] = set()
+    for node in method.fn.body:
+        start = bisect_left(method.body, node.lineno)
+        stop = bisect_right(method.body, node.end_lineno or node.lineno)
+        lines = method.body[start:stop]
+        if needed.isdisjoint(lines):
+            continue
+        if len(lines) > width:
+            return None
+        # The receiver can fit on one line while the method name or an argument is hidden.
+        for n in range(node.lineno, (node.end_lineno or node.lineno) + 1):
+            text = method.file.lines[n].lstrip()
+            if text and not text.startswith("#") and n not in lines:
+                return None
+        retained.update(lines)
+        if len(retained) > width:
+            return None
+    if not needed.issubset(retained):
+        return None
+    # Include the setup and final result when they fit.
+    first = bisect_left(method.body, min(retained))
+    last = bisect_right(method.body, max(retained))
+    if len(retained) + first <= width:
+        retained.update(method.body[:first])
+    if len(retained) + len(method.body) - last <= width:
+        retained.update(method.body[last:])
+    return sorted(retained)
+
+
 def _focus(method: _Method, width: int, query: _Question, shown: dict[_Method, int]) -> list[int]:
     window = _window(method, width, query.words)
-    # A repeated name in code gives a more precise location than a word
-    # in a diagnostic string. Complete bodies need no second pass.
-    budget = _PER_FILE // 2
-    if not query.repeated or len(window) <= budget or len(window) == len(method.body):
+    if not query.compact or len(window) == len(method.body):
         return window
-    hits: Counter[int] = Counter()
-    ranges: list[tuple[int, int]] = []
     keep = {hit for _, hit in method.file.hits}
+    local: set[int] = set()
+    for helper in shown:
+        if _calls_method(method, helper):
+            calls = {c.lineno for c in method.calls[helper.owner, helper.fn.name]}
+            keep.update(calls)
+            if method is not helper and method.file is helper.file and calls.isdisjoint(window):
+                local.update(calls)
+    narrow = bool(query.repeated) and len(window) > _PER_FILE // 2
+    if not local and not narrow:
+        return window
+    keep.update(_named_lines(method, query))
+    exact = query.specific | query.explicit
+    keep.update(
+        n for n in window if exact.intersection(re.findall(rf"\b{_NAME}\b", method.file.lines[n]))
+    )
+    focused = _repeated_window(method, window, query, keep) if narrow else window
+    if not local:
+        return focused
+    needed = local | keep.intersection(window)
+    needed.update(n for n in window if _tokens(method.file.lines[n]) & query.words)
+    if focused != window:
+        # Narrowing can restore a guard just beyond the initial window.
+        needed.update(focused)
+    return _linked_window(method, width, needed) or focused
+
+
+def _repeated_window(
+    method: _Method, window: list[int], query: _Question, keep: set[int]
+) -> list[int]:
+    width, budget = len(window), _PER_FILE // 2
+    # A repeated name in code gives a more precise location than a word
+    # in a diagnostic string.
+    hits: Counter[int] = Counter()
+    results: set[int] = set()
+    ranges: list[tuple[int, int]] = []
     for node in _nodes(method.fn):
+        if isinstance(node, ast.Return) and node.lineno == node.end_lineno:
+            results.add(node.lineno)
         if isinstance(node, (ast.Name, ast.Attribute)):
             identifier = node.id if isinstance(node, ast.Name) else node.attr
             if _tokens(identifier) & query.repeated:
@@ -687,15 +804,14 @@ def _focus(method: _Method, width: int, query: _Question, shown: dict[_Method, i
             retained.update(_statement_span(method, width - len(retained), ranges, n, n))
             if len(retained) > width:
                 return window
-    for helper in shown:
-        if _calls_method(method, helper):
-            keep.update(c.lineno for c in method.calls[helper.owner, helper.fn.name])
-    keep.update(_named_lines(method, query))
-    exact = query.specific | query.explicit
-    keep.update(
-        n for n in window if exact.intersection(re.findall(rf"\b{_NAME}\b", method.file.lines[n]))
-    )
-    return sorted(retained) if keep.intersection(window) <= retained else window
+    if not keep.intersection(window) <= retained:
+        return window
+    # A result can match as many words as its inputs. Keep a tied return
+    # when it fits without displacing a stronger check.
+    for n in window:
+        if len(retained) < width and n in results and strength(n) == peak > 0:
+            retained.update(_statement_span(method, width - len(retained), ranges, n, n))
+    return sorted(retained)
 
 
 def _editable(text: str) -> bool:
@@ -784,8 +900,10 @@ def python_edit_excerpt(
     revision. A unique call to a named helper hit can shorten a caller to
     its signature and call site. Names alone cannot establish a call edge.
 
-    With compact=True, omit weak alternatives and narrow long bodies around
-    identifiers that repeat words in the question. This can omit useful context.
+    With compact=True, a class described in prose can identify one method
+    through its docstring and code. Compact selection drops weak alternatives
+    and can narrow a long body around repeated identifiers. This can hide
+    useful context.
 
     Invalid inputs raise ValueError. No eligible body gives an empty excerpt.
     """
